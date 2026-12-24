@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "solder-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+description = "Solder in the terminal: edit, check, build, upload and simulate ESP32 projects."
+
+[[bin]]
+name = "solder-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+solder-core = { path = "../core" }
+termite-tui = { version = "=1.0.0", features = ["syntax"] }
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = true

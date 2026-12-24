@@ -1,0 +1,442 @@
+//! Finds which GPIOs a project uses and flags wiring that will not work.
+
+use crate::board::{Board, Chip};
+use crate::source::{LineIndex, arguments, mask};
+use regex::Regex;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Role {
+    Output,
+    Pwm,
+    Servo,
+    Dac,
+    Input,
+    InputPull,
+    Analog,
+    Touch,
+    I2c,
+    Spi,
+    Uart,
+    /// Used in a way the scanner cannot classify.
+    Other,
+}
+
+impl Role {
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Output => "output",
+            Role::Pwm => "PWM",
+            Role::Servo => "servo",
+            Role::Dac => "DAC",
+            Role::Input => "input",
+            Role::InputPull => "input, pull resistor",
+            Role::Analog => "analog in",
+            Role::Touch => "touch",
+            Role::I2c => "I2C",
+            Role::Spi => "SPI",
+            Role::Uart => "UART",
+            Role::Other => "GPIO",
+        }
+    }
+
+    fn drives(self) -> bool {
+        matches!(self, Role::Output | Role::Pwm | Role::Servo | Role::Dac)
+    }
+}
+
+/// A source range on one line. Zero-based, in characters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub path: PathBuf,
+    pub line: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PinUse {
+    pub gpio: u8,
+    /// The constant naming this pin, when the code uses one.
+    pub name: Option<String>,
+    pub role: Role,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug)]
+pub struct Issue {
+    pub gpio: u8,
+    pub severity: Severity,
+    pub message: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub uses: Vec<PinUse>,
+    pub issues: Vec<Issue>,
+    pub wireless: bool,
+}
+
+impl Report {
+    /// A short label for a pin: the name the code gives it, or its role.
+    pub fn label(&self, gpio: u8) -> Option<String> {
+        let mut uses = self.uses.iter().filter(|u| u.gpio == gpio).peekable();
+        let first = uses.peek()?.role;
+        Some(uses.find_map(|u| u.name.clone()).unwrap_or_else(|| first.label().into()))
+    }
+
+    pub fn severity(&self, gpio: u8) -> Option<Severity> {
+        self.issues.iter().filter(|i| i.gpio == gpio).map(|i| i.severity).min()
+    }
+}
+
+macro_rules! re {
+    ($name:ident, $pat:expr) => {
+        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).unwrap());
+    };
+}
+re!(DEFINE, r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+\(?(?:GPIO_NUM_)?(\d+)\)?[ \t]*\r?$");
+re!(CONSTANT, r"\b(?:const|constexpr|static|int|u?int8_t|u?int16_t|u?int32_t|byte|short|gpio_num_t)\b[^;(){}=\n]*?\b(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
+re!(CALL, r"(?:\b(\w+)\s*(?:\.|->)\s*)?\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|analogReadMilliVolts|dacWrite|touchRead|ledcAttach|ledcAttachPin|ledcWriteTone|tone|pulseIn|digitalPinToInterrupt|neopixelWrite|rgbLedWrite|gpio_set_direction|gpio_set_level|gpio_get_level|attach|begin|setPins)\s*\(");
+re!(RUST_GPIO, r"\bGPIO(\d+)\b");
+re!(WIRELESS, r"\b(?:WiFi|esp_now_\w+|esp_wifi_\w+|esp_radio|esp_wifi)\b|<(?:WiFi|esp_now|esp_wifi)\w*\.h>");
+
+/// Scans C++ and Rust sources. Named constants resolve across files, so pins
+/// kept in a `config.h` are found too.
+pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
+    let masked: Vec<(&Path, &str, String)> =
+        files.iter().map(|(p, s)| (p.as_path(), s.as_str(), mask(s))).collect();
+
+    let mut global: HashMap<String, u8> = HashMap::new();
+    let mut local: Vec<HashMap<String, u8>> = Vec::new();
+    for (_, _, m) in &masked {
+        let mut names = HashMap::new();
+        for c in DEFINE.captures_iter(m).chain(CONSTANT.captures_iter(m)) {
+            if let Ok(n) = c[2].parse::<u8>() {
+                names.insert(c[1].to_string(), n);
+                global.entry(c[1].to_string()).or_insert(n);
+            }
+        }
+        local.push(names);
+    }
+
+    let mut report = Report::default();
+    for ((path, src, m), names) in masked.iter().zip(&local) {
+        report.wireless |= WIRELESS.is_match(m);
+        let index = LineIndex::new(src);
+        let is_rust = path.extension().is_some_and(|e| e == "rs");
+        let mut add = |range: std::ops::Range<usize>, gpio: u8, name: Option<String>, role| {
+            let (line, start) = index.position(range.start);
+            let (_, end) = index.position(range.end);
+            report.uses.push(PinUse {
+                gpio,
+                name,
+                role,
+                span: Span { path: path.to_path_buf(), line, start, end },
+            });
+        };
+
+        if is_rust {
+            for c in RUST_GPIO.captures_iter(m) {
+                let whole = c.get(0).unwrap();
+                if let Ok(n) = c[1].parse::<u8>() {
+                    add(whole.range(), n, rust_binding(m, whole.start()), rust_role(m, whole.start()));
+                }
+            }
+            continue;
+        }
+
+        for c in CALL.captures_iter(m) {
+            let args = arguments(m, c.get(0).unwrap().end());
+            let object = c.get(1).map(|o| o.as_str());
+            let func = &c[2];
+            for (i, role) in roles(object, func, &args, m) {
+                let Some(range) = args.get(i) else { continue };
+                let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
+                if let Ok(n) = text.parse::<u8>() {
+                    add(range.clone(), n, None, role);
+                } else if let Some(n) = names.get(text).or_else(|| global.get(text)) {
+                    add(range.clone(), *n, Some(text.to_string()), role);
+                }
+            }
+        }
+    }
+    report.issues = lint(&report.uses, report.wireless, board);
+    report
+}
+
+/// Which arguments of a call are pins, and what the call does with them.
+fn roles(obj: Option<&str>, func: &str, args: &[std::ops::Range<usize>], m: &str) -> Vec<(usize, Role)> {
+    let arg = |i: usize| args.get(i).map(|r| &m[r.clone()]).unwrap_or("");
+    match func {
+        // `attach` and `begin` belong to so many classes that only the
+        // well-known shapes are read as pins.
+        "attach" => return if obj.is_some() && args.len() != 2 || args.len() == 1 {
+            vec![(0, Role::Servo)]
+        } else {
+            vec![]
+        },
+        "begin" | "setPins" => {
+            let obj = obj.unwrap_or("");
+            return if obj.starts_with("Wire") && args.len() >= 2 {
+                vec![(0, Role::I2c), (1, Role::I2c)]
+            } else if obj.starts_with("SPI") && args.len() >= 3 {
+                (0..args.len().min(4)).map(|i| (i, Role::Spi)).collect()
+            } else if obj.starts_with("Serial") && args.len() >= 4 {
+                vec![(2, Role::Uart), (3, Role::Uart)]
+            } else {
+                vec![]
+            };
+        }
+        _ if obj.is_some() => return vec![],
+        _ => {}
+    }
+    let role = match func {
+        "pinMode" => match arg(1) {
+            "OUTPUT" | "OUTPUT_OPEN_DRAIN" => Role::Output,
+            "INPUT_PULLUP" | "INPUT_PULLDOWN" => Role::InputPull,
+            "INPUT" => Role::Input,
+            _ => Role::Other,
+        },
+        "gpio_set_direction" => {
+            if arg(1).contains("OUTPUT") { Role::Output } else { Role::Input }
+        }
+        "digitalWrite" | "gpio_set_level" | "neopixelWrite" | "rgbLedWrite" => Role::Output,
+        "analogWrite" | "ledcAttach" | "ledcAttachPin" | "ledcWriteTone" | "tone" => Role::Pwm,
+        "analogRead" | "analogReadMilliVolts" => Role::Analog,
+        "dacWrite" => Role::Dac,
+        "touchRead" => Role::Touch,
+        _ => Role::Input,
+    };
+    vec![(0, role)]
+}
+
+fn rust_statement(m: &str, at: usize) -> &str {
+    let start = m[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+    &m[start..at]
+}
+
+fn rust_role(m: &str, at: usize) -> Role {
+    let before = rust_statement(m, at);
+    [
+        ("Output::new", Role::Output),
+        ("InputConfig", Role::Input),
+        ("Input::new", Role::Input),
+        ("AdcPin", Role::Analog),
+        ("enable_pin", Role::Analog),
+        ("with_sda", Role::I2c),
+        ("with_scl", Role::I2c),
+        ("with_mosi", Role::Spi),
+        ("with_miso", Role::Spi),
+        ("with_sck", Role::Spi),
+        ("with_tx", Role::Uart),
+        ("with_rx", Role::Uart),
+    ]
+    .iter()
+    .filter_map(|(pat, role)| before.rfind(pat).map(|i| (i, *role)))
+    .max_by_key(|(i, _)| *i)
+    .map_or(Role::Other, |(_, r)| r)
+}
+
+fn rust_binding(m: &str, at: usize) -> Option<String> {
+    let s = rust_statement(m, at).trim_start().strip_prefix("let ")?.trim_start();
+    let s = s.strip_prefix("mut ").unwrap_or(s).trim_start();
+    let name: String = s.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    (!name.is_empty()).then_some(name)
+}
+
+fn lint(uses: &[PinUse], wireless: bool, board: &Board) -> Vec<Issue> {
+    let chip = board.chip;
+    let mut issues: Vec<Issue> = Vec::new();
+    let mut by_pin: BTreeMap<u8, Vec<&PinUse>> = BTreeMap::new();
+    for u in uses {
+        by_pin.entry(u.gpio).or_default().push(u);
+    }
+
+    for (gpio, uses) in &by_pin {
+        let gpio = *gpio;
+        let mut report = |u: &PinUse, severity, message: String| {
+            // One pin is often touched on many lines; say each thing once.
+            if !issues.iter().any(|i| i.gpio == gpio && i.message == message) {
+                issues.push(Issue { gpio, severity, message, span: u.span.clone() });
+            }
+        };
+        let first = uses[0];
+
+        if !chip.has_gpio(gpio) {
+            report(first, Severity::Error, format!("GPIO{gpio} does not exist on the {}.", chip.name()));
+            continue;
+        }
+        if chip.flash(gpio) {
+            report(first, Severity::Error, format!(
+                "GPIO{gpio} is wired to the module's flash chip. Using it crashes the board."));
+            continue;
+        }
+        for u in uses {
+            if chip.input_only(gpio) && u.role.drives() {
+                report(u, Severity::Error, format!(
+                    "GPIO{gpio} is input-only, so it cannot drive anything. Move this to another pin."));
+            }
+            if chip.input_only(gpio) && u.role == Role::InputPull {
+                report(u, Severity::Error, format!(
+                    "GPIO{gpio} has no internal pull resistor. Add an external one or use another pin."));
+            }
+            match (u.role, chip.adc(gpio)) {
+                (Role::Analog, None) => report(u, Severity::Error, format!(
+                    "GPIO{gpio} has no ADC, so analogRead will not work. {}", adc_hint(chip))),
+                (Role::Analog, Some((2, _))) if chip == Chip::Esp32C3 => report(u, Severity::Warning, format!(
+                    "GPIO{gpio} is on ADC2, which is unreliable on the ESP32-C3. {}", adc_hint(chip))),
+                (Role::Analog, Some((2, _))) if wireless => report(u, Severity::Error, format!(
+                    "GPIO{gpio} is on ADC2, which WiFi takes over. Readings fail while WiFi is on. {}",
+                    adc_hint(chip))),
+                _ => {}
+            }
+            if u.role == Role::Dac && !chip.dac(gpio) {
+                report(u, Severity::Error, match chip {
+                    Chip::Esp32 => format!("GPIO{gpio} has no DAC. Use GPIO25 or GPIO26."),
+                    _ => format!("The {} has no DAC. Use PWM with a low-pass filter.", chip.name()),
+                });
+            }
+            if u.role == Role::Touch && !chip.touch(gpio) {
+                report(u, Severity::Error, format!("GPIO{gpio} is not touch-capable."));
+            }
+        }
+
+        // The board's own LED already accounts for its strapping resistor.
+        let onboard_led = match board.led {
+            crate::board::Led::Plain { gpio: g, .. } | crate::board::Led::Rgb(g) => g == gpio,
+            crate::board::Led::None => false,
+        };
+        if let Some(why) = chip.strapping(gpio).filter(|_| !onboard_led) {
+            report(first, Severity::Warning, format!("GPIO{gpio} is a strapping pin: {why}."));
+        }
+        let (tx, rx) = chip.uart0();
+        if (gpio == tx || gpio == rx) && uses.iter().any(|u| u.role != Role::Uart) {
+            report(first, Severity::Warning, format!(
+                "GPIO{gpio} carries the UART0 {} signal, which prints the boot log and can block uploads.",
+                if gpio == tx { "TX" } else { "RX" }));
+        }
+        if chip.usb().is_some_and(|(a, b)| gpio == a || gpio == b) {
+            report(first, Severity::Warning, format!(
+                "GPIO{gpio} is a USB data line. Using it disconnects the board's native USB port."));
+        }
+
+        let mut names: Vec<(&str, &PinUse)> = Vec::new();
+        for u in uses {
+            if let Some(n) = u.name.as_deref()
+                && !names.iter().any(|(m, _)| *m == n)
+            {
+                names.push((n, u));
+            }
+        }
+        // Rust moves peripherals, so the compiler already rejects double use.
+        let is_rust = first.span.path.extension().is_some_and(|e| e == "rs");
+        if let [(a, _), (b, second), ..] = names[..]
+            && !is_rust
+        {
+            report(second, Severity::Error, format!("{a} and {b} are both assigned to GPIO{gpio}."));
+        }
+    }
+    issues.sort_by_key(|i| (i.severity, i.gpio));
+    issues
+}
+
+fn adc_hint(chip: Chip) -> &'static str {
+    match chip {
+        Chip::Esp32 => "Use GPIO32-39.",
+        Chip::Esp32S3 => "Use GPIO1-10.",
+        Chip::Esp32C3 => "Use GPIO0-4.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::by_id;
+
+    fn run(board: &str, src: &str) -> Report {
+        analyze(&[("main.cpp".into(), src.into())], by_id(board).unwrap())
+    }
+    fn messages(r: &Report) -> Vec<&str> {
+        r.issues.iter().map(|i| i.message.as_str()).collect()
+    }
+
+    #[test]
+    fn resolves_names_and_positions() {
+        let r = run("esp32-devkit-v1", "const int LED = 4;\n  pinMode(LED, OUTPUT);\n");
+        assert_eq!(r.uses.len(), 1);
+        assert_eq!((r.uses[0].gpio, r.uses[0].role), (4, Role::Output));
+        assert_eq!((r.uses[0].span.line, r.uses[0].span.start, r.uses[0].span.end), (1, 10, 13));
+        assert_eq!(r.label(4).as_deref(), Some("LED"));
+        assert!(r.issues.is_empty());
+    }
+
+    #[test]
+    fn names_resolve_across_files() {
+        let files = [
+            ("config.h".into(), "#define MOTOR 34 // left motor\n".into()),
+            ("main.cpp".into(), "analogWrite(MOTOR, 10);".into()),
+        ];
+        let r = analyze(&files, by_id("esp32-devkit-v1").unwrap());
+        assert!(messages(&r)[0].contains("input-only"));
+        assert_eq!(r.issues[0].span.path, PathBuf::from("main.cpp"));
+    }
+
+    #[test]
+    fn adc2_only_matters_with_wifi() {
+        assert!(run("esp32-devkit-v1", "analogRead(27);").issues.is_empty());
+        let r = run("esp32-devkit-v1", "#include <WiFi.h>\nanalogRead(27);");
+        assert!(messages(&r)[0].contains("ADC2"));
+        let r = run("esp32-devkit-v1", "// WiFi later\nanalogRead(27);");
+        assert!(r.issues.is_empty(), "comments are not code");
+    }
+
+    #[test]
+    fn same_pin_depends_on_the_chip() {
+        assert!(messages(&run("esp32-devkitc-v4", "pinMode(6, OUTPUT);"))[0].contains("flash"));
+        assert!(run("esp32-c3-devkitm-1", "pinMode(6, OUTPUT);").issues.is_empty());
+        assert!(messages(&run("esp32-c3-devkitm-1", "pinMode(25, OUTPUT);"))[0].contains("does not exist"));
+    }
+
+    #[test]
+    fn detects_double_assignment_and_strapping() {
+        let r = run("esp32-devkit-v1", "#define A 12\n#define B 12\npinMode(A,OUTPUT);pinMode(A,OUTPUT);pinMode(B,INPUT);");
+        assert_eq!(r.issues.len(), 2, "{:?}", messages(&r));
+        assert!(messages(&r)[0].contains("A and B"));
+        assert!(messages(&r)[1].contains("strapping"));
+    }
+
+    #[test]
+    fn buses_and_servos() {
+        let r = run("esp32-devkit-v1",
+            "Wire.begin(21, 22); Serial2.begin(9600, SERIAL_8N1, 16, 17); arm.attach(13); SPI.begin(18,19,23,5); radio.begin(3,4); Serial.begin(115200);");
+        let got: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
+        assert_eq!(got, [(21, Role::I2c), (22, Role::I2c), (16, Role::Uart), (17, Role::Uart),
+            (13, Role::Servo), (18, Role::Spi), (19, Role::Spi), (23, Role::Spi), (5, Role::Spi)]);
+    }
+
+    #[test]
+    fn ticker_attach_is_not_a_servo() {
+        let r = run("esp32-devkit-v1", "const int period = 5; ticker.attach(period, onTick);");
+        assert!(r.uses.is_empty());
+    }
+
+    #[test]
+    fn rust_sources() {
+        let src = "let mut led = Output::new(peripherals.GPIO8, Level::High, OutputConfig::default());\nlet b = Input::new(peripherals.GPIO9, InputConfig::default());";
+        let r = analyze(&[("main.rs".into(), src.into())], by_id("esp32-c3-devkitm-1").unwrap());
+        assert_eq!(r.uses[0].name.as_deref(), Some("led"));
+        assert_eq!(r.uses[0].role, Role::Output);
+        assert_eq!(r.uses[1].role, Role::Input);
+        assert_eq!(r.issues.len(), 1, "GPIO8 is the onboard LED, GPIO9 straps");
+    }
+}

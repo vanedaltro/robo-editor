@@ -1,0 +1,966 @@
+//! A small nonlinear circuit solver (nodal analysis with Newton's method) and
+//! the slower physics of motors on top of it.
+
+use crate::board::{Board, Led};
+use crate::check::{Pads, pads};
+use crate::circuit::{Circuit, Device, Kind, Nets, Part};
+use crate::engine::{Engine, Frame, PartState, Pin, Sensed};
+use std::collections::{BTreeMap, HashMap};
+
+const VT: f64 = 0.02585;
+const GMIN: f64 = 1e-9;
+const NONE: usize = usize::MAX;
+/// Rising edges per output shaft turn, as in the motor template.
+const COUNTS: f64 = 330.;
+/// Back-EMF in volts per rpm, and winding resistance, of a common 6 V gear motor.
+const KE: f64 = 6. / 210.;
+const MOTOR_OHMS: f64 = 4.;
+const MOTOR_HENRY: f64 = 0.002;
+
+struct System {
+    n: usize,
+    g: Vec<f64>,
+    i: Vec<f64>,
+}
+
+impl System {
+    fn new(n: usize) -> Self {
+        Self { n, g: vec![0.; n * n], i: vec![0.; n] }
+    }
+    fn clear(&mut self) {
+        self.g.fill(0.);
+        self.i.fill(0.);
+        for k in 0..self.n {
+            self.g[k * self.n + k] = GMIN;
+        }
+    }
+    fn at(&mut self, r: usize, c: usize, v: f64) {
+        if r != NONE && c != NONE {
+            self.g[r * self.n + c] += v;
+        }
+    }
+    fn conductance(&mut self, a: usize, b: usize, g: f64) {
+        self.at(a, a, g);
+        self.at(b, b, g);
+        self.at(a, b, -g);
+        self.at(b, a, -g);
+    }
+    /// A fixed current leaving `a` and entering `b`.
+    fn current(&mut self, a: usize, b: usize, i: f64) {
+        if a != NONE {
+            self.i[a] -= i;
+        }
+        if b != NONE {
+            self.i[b] += i;
+        }
+    }
+    /// A source of `v` volts from `minus` to `plus` behind a small resistance.
+    fn supply(&mut self, plus: usize, minus: usize, v: f64, ohms: f64) {
+        self.conductance(plus, minus, 1. / ohms);
+        self.current(minus, plus, v / ohms);
+    }
+    /// Current `gm * (c - d)` from `a` to `b`.
+    fn transfer(&mut self, a: usize, b: usize, c: usize, d: usize, gm: f64) {
+        self.at(a, c, gm);
+        self.at(a, d, -gm);
+        self.at(b, c, -gm);
+        self.at(b, d, gm);
+    }
+    /// Gaussian elimination with partial pivoting. Leaves the answer in `i`.
+    fn solve(&mut self) -> bool {
+        let n = self.n;
+        for k in 0..n {
+            let p = (k..n).max_by(|a, b| self.g[a * n + k].abs().total_cmp(&self.g[b * n + k].abs())).unwrap();
+            if self.g[p * n + k].abs() < 1e-18 {
+                return false;
+            }
+            if p != k {
+                for c in k..n {
+                    self.g.swap(k * n + c, p * n + c);
+                }
+                self.i.swap(k, p);
+            }
+            for r in k + 1..n {
+                let f = self.g[r * n + k] / self.g[k * n + k];
+                if f != 0. {
+                    for c in k..n {
+                        self.g[r * n + c] -= f * self.g[k * n + c];
+                    }
+                    self.i[r] -= f * self.i[k];
+                }
+            }
+        }
+        for k in (0..n).rev() {
+            let s: f64 = (k + 1..n).map(|c| self.g[k * n + c] * self.i[c]).sum();
+            self.i[k] = (self.i[k] - s) / self.g[k * n + k];
+        }
+        true
+    }
+}
+
+/// Solver elements, with node numbers. `NONE` is ground.
+#[derive(Clone, Copy, Debug)]
+enum El {
+    Resistor(usize, usize, f64),
+    /// plus, minus, volts, ohms
+    Supply(usize, usize, f64, f64),
+    /// anode, cathode, saturation current, emission coefficient
+    Junction(usize, usize, f64, f64),
+    /// collector, base, emitter, beta, +1 for NPN or -1 for PNP
+    Bjt(usize, usize, usize, f64, f64),
+    /// drain, gate, source, threshold, k, +1 for N or -1 for P
+    Fet(usize, usize, usize, f64, f64, f64),
+    /// out, supply, ground, [pwm, in1, in2, standby], logic supply. The other output swaps in1 and in2.
+    Bridge(usize, usize, usize, [usize; 4], usize),
+}
+
+fn volt(v: &[f64], n: usize) -> f64 {
+    if n == NONE { 0. } else { v[n] }
+}
+
+/// Keeps a junction's exponential from exploding between iterations.
+fn limit(new: f64, old: f64, nvt: f64) -> f64 {
+    if new > 10. * nvt && (new - old).abs() > 2. * nvt {
+        if old > 0. { old + (new - old).signum() * nvt * (1. + (new - old).abs() / nvt).ln() } else { nvt * (new / nvt).ln() }
+    } else {
+        new
+    }
+}
+
+/// Junction current and conductance.
+fn junction(v: f64, is: f64, nvt: f64) -> (f64, f64) {
+    let e = (v / nvt).min(80.).exp();
+    (is * (e - 1.), (is * e / nvt).max(1e-12))
+}
+
+/// Square-law channel for vds >= 0: current, gm, gds.
+fn channel(vgs: f64, vds: f64, vth: f64, k: f64) -> (f64, f64, f64) {
+    let ov = vgs - vth;
+    if ov <= 0. {
+        (0., 0., 1e-9)
+    } else if vds < ov {
+        (k * (ov * vds - vds * vds / 2.), k * vds, k * (ov - vds) + 1e-9)
+    } else {
+        (k * ov * ov / 2., k * ov, 1e-6)
+    }
+}
+
+/// Whether the high-side and low-side switches of one half bridge conduct.
+fn half_bridge(v: &[f64], c: [usize; 4], logic: usize, gnd: usize) -> (bool, bool) {
+    let on = |n: usize| n != NONE && volt(v, n) - volt(v, gnd) > 1.5;
+    if !on(logic) || !on(c[3]) {
+        return (false, false);
+    }
+    let (pwm, a, b) = (on(c[0]), on(c[1]), on(c[2]));
+    match (a, b) {
+        (false, false) => (false, false),
+        (true, false) if pwm => (true, false),
+        _ => (false, true),
+    }
+}
+
+/// Channel current from drain to source of an N (+1) or P (-1) device.
+fn fet_amps(vgs: f64, vds: f64, vth: f64, k: f64, sign: f64) -> f64 {
+    let (gs, ds) = (sign * vgs, sign * vds);
+    if ds >= 0. { channel(gs, ds, vth, k).0 } else { -channel(gs - ds, -ds, vth, k).0 }
+}
+
+/// Current into the collectors tied to node `c`. A Darlington has two.
+fn collector_amps(els: &[El], v: &[f64], c: usize) -> f64 {
+    els.iter()
+        .filter_map(|el| match *el {
+            El::Bjt(n, b, e, _, s) if n == c => {
+                let ie = junction(s * (volt(v, b) - volt(v, e)), 1e-14, VT).0;
+                let ic = junction(s * (volt(v, b) - volt(v, c)), 1e-14, VT).0;
+                Some(ie - ic * 1.5)
+            }
+            _ => None,
+        })
+        .sum()
+}
+
+struct Solution {
+    v: Vec<f64>,
+    settled: bool,
+}
+
+fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
+    let mut sys = System::new(n);
+    let mut v = guess.to_vec();
+    v.resize(n, 0.);
+    // Remembered junction or gate voltages, up to two per element.
+    let mut mem: Vec<[f64; 2]> = vec![[0.; 2]; els.len()];
+    for round in 0..150 {
+        sys.clear();
+        // While a device is held back, small voltage changes do not mean the end.
+        let mut held = false;
+        let mut hold = |wanted: f64, used: f64| held |= (wanted - used).abs() > 1e-4;
+        for (el, mem) in els.iter().zip(&mut mem) {
+            match *el {
+                El::Resistor(a, b, r) => sys.conductance(a, b, 1. / r),
+                El::Supply(p, m, volts, r) => sys.supply(p, m, volts, r),
+                El::Junction(a, k, is, ne) => {
+                    let wanted = volt(&v, a) - volt(&v, k);
+                    let vd = limit(wanted, mem[0], ne * VT);
+                    hold(wanted, vd);
+                    mem[0] = vd;
+                    let (i, g) = junction(vd, is, ne * VT);
+                    sys.conductance(a, k, g);
+                    sys.current(a, k, i - g * vd);
+                }
+                El::Bjt(c, b, e, beta, s) => {
+                    let is = 1e-14;
+                    let (wbe, wbc) = (s * (volt(&v, b) - volt(&v, e)), s * (volt(&v, b) - volt(&v, c)));
+                    let (be, bc) = (limit(wbe, mem[0], VT), limit(wbc, mem[1], VT));
+                    hold(wbe, be);
+                    hold(wbc, bc);
+                    *mem = [be, bc];
+                    let (ie, ge) = junction(be, is, VT);
+                    let (ic, gc) = junction(bc, is, VT);
+                    // Base current through the two junctions, reverse beta 2.
+                    for (n, vj, i, g, div) in [(e, be, ie, ge, beta), (c, bc, ic, gc, 2.)] {
+                        sys.conductance(b, n, g / div);
+                        sys.current(b, n, s * (i - g * vj) / div);
+                    }
+                    sys.transfer(c, e, b, e, ge);
+                    sys.transfer(c, e, b, c, -gc);
+                    sys.current(c, e, s * ((ie - ic) - ge * be + gc * bc));
+                }
+                El::Fet(d, g, src, vth, k, s) => {
+                    // The channel conducts both ways; the lower end acts as the source.
+                    let (d, src) = if s * (volt(&v, d) - volt(&v, src)) < 0. { (src, d) } else { (d, src) };
+                    let wanted = s * (volt(&v, g) - volt(&v, src));
+                    let gs = mem[0] + (wanted - mem[0]).clamp(-1.5, 1.5);
+                    hold(wanted, gs);
+                    let ds = s * (volt(&v, d) - volt(&v, src));
+                    mem[0] = gs;
+                    let (i, gm, gds) = channel(gs, ds, vth, k);
+                    sys.conductance(d, src, gds);
+                    sys.transfer(d, src, g, src, gm);
+                    sys.current(d, src, s * (i - gm * gs - gds * ds));
+                }
+                El::Bridge(out, vm, gnd, inputs, logic) => {
+                    let (high, low) = half_bridge(&v, inputs, logic, gnd);
+                    sys.conductance(out, vm, if high { 4. } else { 1e-7 });
+                    sys.conductance(out, gnd, if low { 4. } else { 1e-7 });
+                }
+            }
+        }
+        if !sys.solve() {
+            return Solution { v, settled: false };
+        }
+        let change = sys.i.iter().zip(&v).map(|(a, b)| (a - b).abs()).fold(0., f64::max);
+        v.copy_from_slice(&sys.i);
+        if change < 1e-5 && !held && round > 2 {
+            return Solution { v, settled: true };
+        }
+    }
+    Solution { v, settled: false }
+}
+
+impl Engine for World {
+    fn set_circuit(&mut self, circuit: Circuit) {
+        World::set_circuit(self, circuit);
+    }
+    fn set_pressed(&mut self, buttons: std::collections::HashSet<u32>) {
+        self.pressed = buttons;
+    }
+    fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
+        World::step(self, pins, dt)
+    }
+}
+
+/// A circuit prepared for repeated solving, with its moving parts.
+pub struct World {
+    circuit: Circuit,
+    board: &'static Board,
+    nets: Nets,
+    pads: Pads,
+    /// Net number to solver node.
+    node: Vec<usize>,
+    nodes: usize,
+    guess: Vec<f64>,
+    states: HashMap<u32, PartState>,
+    capacitors: HashMap<u32, f64>,
+    /// Winding current at this point of the PWM period.
+    windings: HashMap<u32, f64>,
+    /// Fractional encoder counts, LED overload time and ESC arming time.
+    fraction: HashMap<u32, f64>,
+    /// Nodes of each resistor, and phase nodes of each ESC.
+    resistors: Vec<(usize, usize)>,
+    escs: Vec<(u32, [usize; 3])>,
+    has_motor: bool,
+    pressed: std::collections::HashSet<u32>,
+}
+
+impl World {
+    pub fn new(circuit: Circuit, board: &'static Board) -> Self {
+        let mut w = Self {
+            nets: Nets::default(),
+            pads: Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None },
+            node: Vec::new(),
+            nodes: 0,
+            guess: Vec::new(),
+            states: HashMap::new(),
+            capacitors: HashMap::new(),
+            windings: HashMap::new(),
+            fraction: HashMap::new(),
+            resistors: Vec::new(),
+            escs: Vec::new(),
+            has_motor: false,
+            pressed: Default::default(),
+            circuit: Circuit::default(),
+            board,
+        };
+        w.set_circuit(circuit);
+        w
+    }
+
+    /// Takes edits while running. Parts that remain keep their motion.
+    pub fn set_circuit(&mut self, circuit: Circuit) {
+        self.nets = circuit.nets(self.board);
+        self.pads = pads(&circuit, &self.nets, self.board);
+        self.node = vec![NONE; self.nets.count];
+        self.nodes = 0;
+        for p in circuit.parts.iter().filter(|p| p.kind.columns().is_none()) {
+            for t in 0..p.terminal_count(self.board) {
+                let net = self.nets.of(p.id, t);
+                if Some(net) != self.pads.gnd && self.node[net] == NONE {
+                    self.node[net] = self.nodes;
+                    self.nodes += 1;
+                }
+            }
+        }
+        self.guess = Vec::new();
+        self.states.retain(|id, _| circuit.part(*id).is_some());
+        self.circuit = circuit;
+        let of = |kind| self.circuit.parts.iter().filter(move |p| p.kind == kind);
+        self.has_motor = of(Kind::DcMotor).chain(of(Kind::EncoderMotor)).next().is_some();
+        self.resistors = of(Kind::Resistor).map(|p| (self.n(p, "1"), self.n(p, "2"))).collect();
+        self.escs = of(Kind::Esc).map(|p| (p.id, [self.n(p, "U"), self.n(p, "V"), self.n(p, "W")])).collect();
+    }
+
+    fn n(&self, p: &Part, name: &str) -> usize {
+        p.terminal(name, self.board).map_or(NONE, |t| self.node[self.nets.of(p.id, t)])
+    }
+
+    fn gpio_at(&self, node: usize) -> Option<u8> {
+        if node == NONE {
+            return None;
+        }
+        self.pads.gpio.iter().find(|(_, net)| self.node[**net] == node).map(|(g, _)| *g)
+    }
+
+    /// A motor as (volts, ohms) over a stretch of `h` seconds: back-EMF and
+    /// winding resistance, plus the inductance as a backward Euler step.
+    fn motor(&self, id: u32, h: Option<f64>) -> (f64, f64) {
+        let back = KE * self.states.get(&id).map_or(0., |s| s.rpm as f64);
+        let Some(h) = h else { return (back, MOTOR_OHMS) };
+        let i = self.windings.get(&id).copied().unwrap_or(0.);
+        (back - MOTOR_HENRY / h * i, MOTOR_OHMS + MOTOR_HENRY / h)
+    }
+
+    /// Everything except the GPIO drivers. Returns the elements and the node count,
+    /// which grows by one for each Darlington.
+    fn elements(&self, dt: f64, h: Option<f64>) -> (Vec<El>, usize) {
+        let (mut els, mut nodes) = (Vec::new(), self.nodes);
+        let rail = |net: Option<usize>| net.map_or(NONE, |n| self.node[n]);
+        for (net, volts) in [(self.pads.v3, 3.3), (self.pads.v5, 5.0)] {
+            if rail(net) != NONE {
+                els.push(El::Supply(rail(net), NONE, volts, 0.15));
+            }
+        }
+        for p in &self.circuit.parts {
+            let n = |name: &str| self.n(p, name);
+            let state = self.states.get(&p.id).copied().unwrap_or_default();
+            match (p.kind, p.device()) {
+                (Kind::Battery, _) => els.push(El::Supply(n("+"), n("-"), p.value, 0.1)),
+                (Kind::Resistor, _) => els.push(El::Resistor(n("1"), n("2"), p.value.max(0.1))),
+                (Kind::Buzzer, _) => els.push(El::Resistor(n("+"), n("-"), 150.)),
+                (Kind::Button, _) => {
+                    let ohms = if self.pressed.contains(&p.id) { 0.1 } else { 1e9 };
+                    els.push(El::Resistor(n("1"), n("2"), ohms));
+                }
+                (Kind::Potentiometer, _) => {
+                    let x = (p.value / 100.).clamp(0., 1.);
+                    els.push(El::Resistor(n("1"), n("W"), 10_000. * x + 1.));
+                    els.push(El::Resistor(n("W"), n("2"), 10_000. * (1. - x) + 1.));
+                }
+                // From 1 MΩ in the dark to 500 Ω in bright light.
+                (Kind::LightSensor, _) => {
+                    els.push(El::Resistor(n("1"), n("2"), 1e6 * (5e-4f64).powf((p.value / 100.).clamp(0., 1.))));
+                }
+                (Kind::Capacitor, _) => {
+                    // Backward Euler: a resistor in series with the remembered charge.
+                    let ohms = (dt / (p.value * 1e-6)).max(0.05);
+                    els.push(El::Supply(n("+"), n("-"), self.capacitors.get(&p.id).copied().unwrap_or(0.), ohms));
+                }
+                (Kind::Led, Device::Led { vf, .. }) if !state.burnt => {
+                    els.push(El::Junction(n("A"), n("K"), 0.01 / (vf / (2. * VT)).exp(), 2.));
+                }
+                (Kind::Diode, Device::Diode { vf }) => {
+                    els.push(El::Junction(n("A"), n("K"), 0.1 / (vf / (1.5 * VT)).exp(), 1.5));
+                }
+                (Kind::Npn | Kind::Pnp, Device::Bjt { beta, darlington }) => {
+                    let s = if p.kind == Kind::Npn { 1. } else { -1. };
+                    if darlington {
+                        let middle = nodes;
+                        nodes += 1;
+                        els.push(El::Bjt(n("C"), n("B"), middle, beta, s));
+                        els.push(El::Bjt(n("C"), middle, n("E"), beta, s));
+                        els.push(El::Resistor(middle, n("E"), 1000.));
+                    } else {
+                        els.push(El::Bjt(n("C"), n("B"), n("E"), beta, s));
+                    }
+                }
+                (Kind::NMosfet | Kind::PMosfet, Device::Mosfet { vth, k }) => {
+                    let (d, g, s) = (n("D"), n("G"), n("S"));
+                    let sign = if p.kind == Kind::NMosfet { 1. } else { -1. };
+                    els.push(El::Fet(d, g, s, vth, k, sign));
+                    let (a, c) = if sign > 0. { (s, d) } else { (d, s) };
+                    els.push(El::Junction(a, c, 1e-12, 1.));
+                }
+                (Kind::NJfet | Kind::PJfet, Device::Jfet { idss, vp }) => {
+                    let (d, g, s) = (n("D"), n("G"), n("S"));
+                    let sign = if p.kind == Kind::NJfet { 1. } else { -1. };
+                    els.push(El::Fet(d, g, s, -vp, 2. * idss / (vp * vp), sign));
+                    for end in [d, s] {
+                        els.push(if sign > 0. { El::Junction(g, end, 1e-14, 1.) } else { El::Junction(end, g, 1e-14, 1.) });
+                    }
+                }
+                (Kind::DcMotor, _) => {
+                    let (volts, ohms) = self.motor(p.id, h);
+                    els.push(El::Supply(n("+"), n("-"), volts, ohms));
+                }
+                (Kind::EncoderMotor, _) => {
+                    let (volts, ohms) = self.motor(p.id, h);
+                    els.push(El::Supply(n("M+"), n("M-"), volts, ohms));
+                    els.push(El::Resistor(n("VCC"), n("GND"), 330.));
+                }
+                (Kind::MotorDriver, _) => {
+                    let bridge = |out, pwm, a, b| {
+                        El::Bridge(n(out), n("VM"), n("GND"), [n(pwm), n(a), n(b), n("STBY")], n("VCC"))
+                    };
+                    els.push(bridge("AO1", "PWMA", "AIN1", "AIN2"));
+                    els.push(bridge("AO2", "PWMA", "AIN2", "AIN1"));
+                    els.push(bridge("BO1", "PWMB", "BIN1", "BIN2"));
+                    els.push(bridge("BO2", "PWMB", "BIN2", "BIN1"));
+                    for t in ["PWMA", "AIN1", "AIN2", "PWMB", "BIN1", "BIN2", "STBY"] {
+                        els.push(El::Resistor(n(t), n("GND"), 200_000.));
+                    }
+                }
+                // Moving a servo takes several times its holding current.
+                (Kind::Servo, _) => els.push(El::Resistor(n("V+"), n("GND"), if state.level > 0.5 { 12. } else { 500. })),
+                (Kind::Esc, _) => {
+                    let load = 1. / (0.002 + state.level as f64 * 0.4);
+                    els.push(El::Resistor(n("BAT+"), n("BAT-"), load));
+                    els.push(El::Resistor(n("BAT-"), n("GND"), 0.05));
+                }
+                (Kind::Ultrasonic, _) => {
+                    els.push(El::Resistor(n("VCC"), n("GND"), 330.));
+                    els.push(El::Resistor(n("ECHO"), n("GND"), 1000.));
+                }
+                _ => {}
+            }
+        }
+        (els, nodes)
+    }
+
+    /// Advances by `dt` seconds with the sketch's pins held as given.
+    pub fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
+        // Within a PWM period the circuit only changes when some pin switches,
+        // so one solve per stretch gives exact averages.
+        let mut cuts: Vec<f64> = pins
+            .values()
+            .filter_map(|p| if let Pin::Drive { duty, .. } = p { Some(*duty) } else { None })
+            .filter(|d| (0.002..0.998).contains(d))
+            .collect();
+        cuts.extend([0., 1.]);
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|a, b| (*a - *b).abs() < 0.002);
+
+        // While something switches, motors need their inductance, in short steps.
+        let hz = pins.values().filter_map(|p| match p {
+            Pin::Drive { duty, hz } if (0.002..0.998).contains(duty) => Some(*hz),
+            _ => None,
+        });
+        let period = hz.reduce(f64::max).filter(|_| self.has_motor).map(|hz| 1. / hz.max(1.));
+        if period.is_some() {
+            let long: Vec<(f64, f64)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
+            for (a, b) in long {
+                let parts = ((b - a) / 0.34).ceil() as i32;
+                cuts.extend((1..parts).map(|k| a + (b - a) * k as f64 / parts as f64));
+            }
+            cuts.sort_by(f64::total_cmp);
+        }
+
+        let mut average = Vec::new();
+        let mut amps: HashMap<u32, f64> = HashMap::new();
+        let mut pin_amps: BTreeMap<u8, f64> = BTreeMap::new();
+        let mut rail_amps = 0.;
+        let mut settled = true;
+        // A tick spans many periods, so only the steady one matters. Repeating finds it.
+        for _ in 0..if period.is_some() { 3 } else { 1 } {
+            let first = self.windings.clone();
+            (average, amps, pin_amps, rail_amps) = (Vec::new(), HashMap::new(), BTreeMap::new(), 0.);
+            for w in cuts.windows(2) {
+                let (span, middle) = (w[1] - w[0], (w[0] + w[1]) / 2.);
+                let h = period.map(|t| t * span);
+                let (mut els, nodes) = self.elements(dt, h);
+                average.resize(nodes, 0.);
+                for (g, net) in &self.pads.gpio {
+                    let node = self.node[*net];
+                    match pins.get(g).copied().unwrap_or(Pin::Input) {
+                        _ if node == NONE => {}
+                        Pin::Input => els.push(El::Resistor(node, NONE, 1e8)),
+                        Pin::PullUp => els.push(El::Supply(node, NONE, 3.3, 45_000.)),
+                        Pin::PullDown => els.push(El::Resistor(node, NONE, 45_000.)),
+                        Pin::Drive { duty, .. } => els.push(El::Supply(node, NONE, if middle < duty { 3.3 } else { 0. }, 30.)),
+                        Pin::Volts(v) => els.push(El::Supply(node, NONE, v, 250.)),
+                    }
+                }
+                let s = newton(&els, nodes, &self.guess);
+                settled &= s.settled;
+                for (a, v) in average.iter_mut().zip(&s.v) {
+                    *a += v * span;
+                }
+                for (g, net) in &self.pads.gpio {
+                    let node = self.node[*net];
+                    if let Some(Pin::Drive { duty, .. }) = pins.get(g)
+                        && node != NONE
+                    {
+                        let i = (if middle < *duty { 3.3 } else { 0. } - volt(&s.v, node)) / 30.;
+                        let worst = pin_amps.entry(*g).or_default();
+                        *worst = worst.max(i.abs());
+                    }
+                }
+                if let Some(n) = self.pads.v5.map(|n| self.node[n]) {
+                    rail_amps += (5. - volt(&s.v, n)) / 0.15 * span;
+                }
+                for p in &self.circuit.parts {
+                    let across = |a: &str, b: &str| volt(&s.v, self.n(p, a)) - volt(&s.v, self.n(p, b));
+                    let (back, ohms) = self.motor(p.id, h);
+                    let i = match (p.kind, p.device()) {
+                        (Kind::Led, Device::Led { vf, .. }) => {
+                            junction(across("A", "K"), 0.01 / (vf / (2. * VT)).exp(), 2. * VT).0
+                        }
+                        (Kind::DcMotor, _) => (across("+", "-") - back) / ohms,
+                        (Kind::EncoderMotor, _) => (across("M+", "M-") - back) / ohms,
+                        (Kind::Resistor, _) => across("1", "2") / p.value.max(0.1),
+                        (Kind::Battery, _) => (p.value - across("+", "-")) / 0.1,
+                        (Kind::Buzzer, _) => across("+", "-") / 150.,
+                        (Kind::Diode, Device::Diode { vf }) => {
+                            junction(across("A", "K"), 0.1 / (vf / (1.5 * VT)).exp(), 1.5 * VT).0
+                        }
+                        (Kind::NMosfet | Kind::PMosfet, Device::Mosfet { vth, k }) => {
+                            let sign = if p.kind == Kind::NMosfet { 1. } else { -1. };
+                            fet_amps(across("G", "S"), across("D", "S"), vth, k, sign)
+                        }
+                        (Kind::NJfet | Kind::PJfet, Device::Jfet { idss, vp }) => {
+                            let sign = if p.kind == Kind::NJfet { 1. } else { -1. };
+                            fet_amps(across("G", "S"), across("D", "S"), -vp, 2. * idss / (vp * vp), sign)
+                        }
+                        // Whatever the emitter resistor and base leave: read at the collector.
+                        (Kind::Npn | Kind::Pnp, _) => collector_amps(&els, &s.v, self.n(p, "C")),
+                        _ => 0.,
+                    };
+                    if matches!(p.kind, Kind::DcMotor | Kind::EncoderMotor) {
+                        self.windings.insert(p.id, i);
+                    }
+                    *amps.entry(p.id).or_default() += i * span;
+                }
+                self.guess = s.v;
+            }
+            // Between periods the current closes in on its steady value by a known
+            // factor, so jump there. A current that stopped within the period is steady.
+            if let Some(t) = period {
+                let step = 1. - (1. + MOTOR_OHMS * t / MOTOR_HENRY).recip();
+                for (id, end) in &mut self.windings {
+                    let start = first.get(id).copied().unwrap_or(0.);
+                    let steady = start + (*end - start) / step;
+                    if end.abs() > 1e-3 && steady * *end > 0. {
+                        *end = steady;
+                    }
+                }
+            }
+        }
+
+        let mut frame = Frame::default();
+        if !settled {
+            frame.alerts.push((0, "The solver could not settle this circuit, so readings may be wrong. Look for shorted parts.".into()));
+        }
+        let board_id = self.circuit.board_part().map_or(0, |b| b.id);
+        for (g, i) in &pin_amps {
+            if *i > 0.04 {
+                frame.alerts.push((board_id, format!("GPIO{g} is overloaded at {:.0} mA. The limit is 40 mA.", i * 1000.)));
+            }
+        }
+        if rail_amps > 0.9 {
+            frame.alerts.push((board_id, format!("The 5V pin supplies {rail_amps:.1} A. USB gives about 0.5 A, so a real board would reset.")));
+        }
+        for (g, net) in &self.pads.gpio {
+            let v = volt(&average, self.node[*net]);
+            if v > 3.7 {
+                frame.alerts.push((board_id, format!("GPIO{g} is at {v:.1} V. ESP32 pins tolerate 3.3 V.")));
+            }
+            frame.gpio.insert(*g, v);
+        }
+
+        let mut sensed = Sensed { gpio: frame.gpio.clone(), ..Default::default() };
+        let parts = std::mem::take(&mut self.circuit.parts);
+        for p in &parts {
+            self.advance(p, pins, &average, amps.get(&p.id).copied().unwrap_or(0.), dt, &mut frame, &mut sensed);
+        }
+        self.circuit.parts = parts;
+        frame.parts = self.states.clone();
+        frame.onboard = match self.board.led {
+            Led::Plain { gpio, active_low } => match pins.get(&gpio) {
+                Some(Pin::Drive { duty, .. }) => if active_low { 1. - *duty as f32 } else { *duty as f32 },
+                _ => 0.,
+            },
+            _ => 0.,
+        };
+        (frame, sensed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn advance(&mut self, p: &Part, pins: &BTreeMap<u8, Pin>, v: &[f64], amps: f64, dt: f64, frame: &mut Frame, sensed: &mut Sensed) {
+        let across = |w: &Self, a: &str, b: &str| volt(v, w.n(p, a)) - volt(v, w.n(p, b));
+        let mut s = self.states.get(&p.id).copied().unwrap_or_default();
+        s.amps = amps as f32;
+        // The pulse length on a signal wire, as servos and ESCs read it.
+        let pulse = |w: &Self| {
+            let g = w.gpio_at(w.n(p, "SIG"))?;
+            match pins.get(&g) {
+                Some(Pin::Drive { duty, hz }) if (30. ..=500.).contains(hz) => {
+                    Some(duty / hz * 1e6).filter(|us| (400. ..=2600.).contains(us))
+                }
+                _ => None,
+            }
+        };
+        match p.kind {
+            Kind::Led => {
+                s.volts = across(self, "A", "K") as f32;
+                s.level = if s.burnt { 0. } else { ((amps / 0.02).clamp(0., 1.) as f32).powf(0.6) };
+                let hot = self.fraction.entry(p.id).or_default();
+                *hot = if amps > 0.05 { *hot + dt } else { 0. };
+                if *hot > 0.3 {
+                    s.burnt = true;
+                }
+                if s.burnt {
+                    frame.alerts.push((p.id, "This LED burned out from too much current. Add a resistor and restart the simulation.".into()));
+                }
+            }
+            Kind::Buzzer => {
+                s.volts = across(self, "+", "-") as f32;
+                s.level = (s.volts.abs() / 3.3).clamp(0., 1.);
+            }
+            Kind::Resistor => {
+                s.volts = across(self, "1", "2") as f32;
+                let watts = (s.volts * s.volts) as f64 / p.value.max(0.1);
+                if watts > 0.5 {
+                    frame.alerts.push((p.id, format!("This resistor dissipates {watts:.1} W. A common one takes 0.25 W.")));
+                }
+            }
+            Kind::Capacitor => {
+                let across = across(self, "+", "-");
+                s.volts = across as f32;
+                self.capacitors.insert(p.id, across);
+            }
+            Kind::Battery => s.volts = across(self, "+", "-") as f32,
+            Kind::DcMotor | Kind::EncoderMotor => {
+                s.volts = if p.kind == Kind::DcMotor { across(self, "+", "-") } else { across(self, "M+", "M-") } as f32;
+                // Torque in rpm it could sustain, less friction worth 10 rpm.
+                let drive = amps * MOTOR_OHMS / KE;
+                let rpm = s.rpm as f64;
+                let friction = if rpm.abs() > 0.5 { 10. * rpm.signum() } else { drive.clamp(-10., 10.) };
+                let next = rpm + (drive - friction) * dt / 0.1;
+                s.rpm = if rpm != 0. && next.signum() != rpm.signum() && drive.abs() < 10. { 0. } else { next } as f32;
+                s.angle = (s.angle + s.rpm * 6. * dt as f32).rem_euclid(360.);
+                if s.volts.abs() > 12. {
+                    frame.alerts.push((p.id, format!("{:.0} V is too much for this 6 V motor.", s.volts.abs())));
+                }
+                if p.kind == Kind::EncoderMotor && across(self, "VCC", "GND") > 2.5 {
+                    let total = self.fraction.get(&p.id).copied().unwrap_or(0.) + s.rpm as f64 / 60. * COUNTS * dt;
+                    self.fraction.insert(p.id, total.fract());
+                    if let (Some(a), Some(b)) = (self.gpio_at(self.n(p, "A")), self.gpio_at(self.n(p, "B")))
+                        && total.trunc() != 0.
+                    {
+                        sensed.encoders.push((a, b, total.trunc() as i32));
+                    }
+                }
+            }
+            Kind::Servo => {
+                s.volts = across(self, "V+", "GND") as f32;
+                s.level = 0.;
+                if s.volts > 4. && s.volts < 7.5
+                    && let Some(us) = pulse(self)
+                {
+                    let target = ((us - 500.) / 2000. * 180.).clamp(0., 180.) as f32;
+                    let most = 500. * dt as f32; // 60 degrees in 0.12 s
+                    let change = (target - s.angle).clamp(-most, most);
+                    s.level = if change.abs() > 0.5 { 1. } else { 0. };
+                    s.angle += change;
+                } else if s.volts >= 7.5 {
+                    frame.alerts.push((p.id, format!("{:.1} V is too much for this servo. It takes 4.8 to 6 V.", s.volts)));
+                }
+            }
+            Kind::Esc => {
+                s.volts = across(self, "BAT+", "BAT-") as f32;
+                let us = pulse(self).filter(|_| s.volts > 6.);
+                // Real ESCs refuse to start until they have seen zero throttle.
+                let armed = self.fraction.entry(p.id).or_default();
+                *armed = match us {
+                    None => 0.,
+                    Some(us) if us < 1080. => *armed + dt,
+                    Some(_) if *armed < 1. => 0.,
+                    Some(_) => *armed,
+                };
+                let throttle = us.map_or(0., |us| ((us - 1050.) / 950.).clamp(0., 1.));
+                if throttle > 0. && *armed < 1. {
+                    frame.alerts.push((p.id, "The ESC is not armed. Send 1000 µs for a second before any throttle.".into()));
+                }
+                s.level = if *armed >= 1. { throttle as f32 } else { 0. };
+            }
+            Kind::Brushless => {
+                let phases = [self.n(p, "U"), self.n(p, "V"), self.n(p, "W")];
+                let esc = self.circuit_esc(&phases);
+                let target = esc.map_or(0., |(level, volts, direction)| level * volts * p.value as f32 * 0.8 * direction);
+                s.rpm += (target - s.rpm) * (dt as f32 / 0.15).min(1.);
+                s.angle = (s.angle + s.rpm * 6. * dt as f32).rem_euclid(360.);
+            }
+            Kind::Ultrasonic => {
+                s.volts = across(self, "VCC", "GND") as f32;
+                if s.volts > 4. && self.gpio_at(self.n(p, "TRIG")).is_some() {
+                    let echo = self.n(p, "ECHO");
+                    // Directly, or through the resistor of a divider.
+                    let pin = self.gpio_at(echo).or_else(|| self.through_resistor(echo));
+                    if let Some(g) = pin {
+                        sensed.echoes.push((g, (p.value * 58.) as u32));
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.states.insert(p.id, s);
+    }
+
+    fn through_resistor(&self, node: usize) -> Option<u8> {
+        self.resistors.iter().find_map(|(a, b)| match (*a == node, *b == node) {
+            (true, _) => self.gpio_at(*b),
+            (_, true) => self.gpio_at(*a),
+            _ => None,
+        })
+    }
+
+    /// Throttle, battery voltage and direction of the ESC wired to all three phases.
+    fn circuit_esc(&self, phases: &[usize; 3]) -> Option<(f32, f32, f32)> {
+        self.escs.iter().find_map(|(id, out)| {
+            let at = |n: usize| out.iter().position(|o| *o == n);
+            let order = [at(phases[0])?, at(phases[1])?, at(phases[2])?];
+            let state = self.states.get(id)?;
+            // Swapping any two phase wires reverses a brushless motor.
+            let direction = match order {
+                [0, 1, 2] | [1, 2, 0] | [2, 0, 1] => 1.,
+                [0, 2, 1] | [2, 1, 0] | [1, 0, 2] => -1.,
+                _ => return None,
+            };
+            Some((state.level, state.volts, direction))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::by_id;
+    use crate::circuit::End;
+
+    struct Bench {
+        c: Circuit,
+        b: &'static Board,
+        esp: u32,
+        pins: BTreeMap<u8, Pin>,
+    }
+    impl Bench {
+        fn new() -> Self {
+            let b = by_id("esp32-devkit-v1").unwrap();
+            let c = Circuit::new(b);
+            let esp = c.board_part().unwrap().id;
+            Self { c, b, esp, pins: BTreeMap::new() }
+        }
+        fn add(&mut self, kind: Kind, model: usize, value: f64) -> u32 {
+            let id = self.c.add(kind, 40, 40 + 20 * self.c.parts.len() as i32);
+            let p = self.c.part_mut(id).unwrap();
+            p.model = model;
+            if value > 0. {
+                p.value = value;
+            }
+            id
+        }
+        fn wire(&mut self, a: (u32, &str), b: (u32, &str)) {
+            let e = |(part, n): (u32, &str)| End { part, terminal: self.c.part(part).unwrap().terminal(n, self.b).unwrap() };
+            let (a, b) = (e(a), e(b));
+            assert!(self.c.connect(a, b, 0));
+        }
+        fn duty(&mut self, pin: u8, duty: f64) {
+            self.pins.insert(pin, Pin::Drive { duty, hz: 1000. });
+        }
+        fn run(&self, seconds: f64) -> Frame {
+            let mut w = World::new(self.c.clone(), self.b);
+            let mut f = Frame::default();
+            for _ in 0..(seconds / 0.01) as usize {
+                f = w.step(&self.pins, 0.01).0;
+                assert!(!f.alerts.iter().any(|a| a.1.contains("settle")), "did not converge");
+            }
+            f
+        }
+    }
+
+    #[test]
+    fn led_current_follows_ohms_law_and_pwm() {
+        let mut t = Bench::new();
+        let (r, l) = (t.add(Kind::Resistor, 0, 220.), t.add(Kind::Led, 0, 0.));
+        t.wire((t.esp, "GPIO4"), (r, "1"));
+        t.wire((r, "2"), (l, "A"));
+        t.wire((l, "K"), (t.esp, "GND"));
+        t.duty(4, 1.);
+        let full = t.run(0.1).parts[&l].amps;
+        // (3.3 - about 1.9) / (220 + 30)
+        assert!((0.0048..0.0065).contains(&full), "{full}");
+        t.duty(4, 0.5);
+        assert!((t.run(0.1).parts[&l].amps / full - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn led_without_resistor_overloads_the_pin() {
+        let mut t = Bench::new();
+        let l = t.add(Kind::Led, 0, 0.);
+        t.wire((t.esp, "GPIO4"), (l, "A"));
+        t.wire((l, "K"), (t.esp, "GND"));
+        t.duty(4, 1.);
+        assert!(t.run(0.1).alerts.iter().any(|a| a.1.contains("overloaded")));
+    }
+
+    /// A motor on 7.4 V switched low-side by `kind`, driven through `ohms`.
+    fn switched(kind: Kind, model: usize, ohms: f64, terms: [&str; 3], duty: f64) -> f32 {
+        let mut t = Bench::new();
+        let (q, m, bat, r) = (t.add(kind, model, 0.), t.add(Kind::DcMotor, 0, 0.), t.add(Kind::Battery, 0, 7.4), t.add(Kind::Resistor, 0, ohms));
+        t.wire((bat, "+"), (m, "+"));
+        t.wire((m, "-"), (q, terms[1]));
+        t.wire((q, terms[2]), (bat, "-"));
+        let d = t.add(Kind::Diode, 0, 0.);
+        t.wire((d, "K"), (m, "+"));
+        t.wire((d, "A"), (m, "-"));
+        t.wire((bat, "-"), (t.esp, "GND"));
+        t.wire((t.esp, "GPIO25"), (r, "1"));
+        t.wire((r, "2"), (q, terms[0]));
+        t.pins.insert(25, Pin::Drive { duty, hz: 20_000. });
+        t.run(2.).parts[&m].rpm
+    }
+
+    #[test]
+    fn transistors_behave_like_their_datasheets() {
+        const FET: [&str; 3] = ["G", "D", "S"];
+        const BJT: [&str; 3] = ["B", "C", "E"];
+        let logic = switched(Kind::NMosfet, 0, 100., FET, 1.);
+        assert!((230. ..250.).contains(&logic), "IRLZ44N fully on: {logic}");
+        assert!(switched(Kind::NMosfet, 0, 100., FET, 0.) < 1.);
+        assert!(switched(Kind::NMosfet, 2, 100., FET, 1.) < 1., "IRF540N stays off at 3.3 V");
+        let half = switched(Kind::NMosfet, 0, 100., FET, 0.5);
+        assert!(half > 80. && half < 140., "PWM slows it: {half}");
+        let darlington = switched(Kind::Npn, 2, 1000., BJT, 1.);
+        assert!(darlington > 180. && darlington < logic - 10., "Darlington drops most of a volt: {darlington}");
+        assert!(switched(Kind::Npn, 0, 1000., BJT, 1.) > 150.);
+    }
+
+    #[test]
+    fn jfet_passes_idss_and_pinches_off() {
+        let mut t = Bench::new();
+        let (j, r) = (t.add(Kind::NJfet, 0, 0.), t.add(Kind::Resistor, 0, 100.));
+        t.wire((t.esp, "5V"), (r, "1"));
+        t.wire((r, "2"), (j, "D"));
+        t.wire((j, "S"), (t.esp, "GND"));
+        t.wire((j, "G"), (t.esp, "GPIO4"));
+        t.duty(4, 0.);
+        let on = t.run(0.05).parts[&r].amps;
+        assert!((0.0028..0.0032).contains(&on), "Idss: {on}");
+        // Source lifted 3.3 V above the gate: Vgs = -3.3 V, past pinch-off.
+        let mut t = Bench::new();
+        let (j, r) = (t.add(Kind::NJfet, 0, 0.), t.add(Kind::Resistor, 0, 100.));
+        t.wire((t.esp, "5V"), (r, "1"));
+        t.wire((r, "2"), (j, "D"));
+        t.wire((j, "S"), (t.esp, "3V3"));
+        t.wire((j, "G"), (t.esp, "GND"));
+        assert!(t.run(0.05).parts[&r].amps < 1e-5);
+    }
+
+    #[test]
+    fn p_channel_high_side_switch() {
+        let mut t = Bench::new();
+        let (q, r) = (t.add(Kind::PMosfet, 0, 0.), t.add(Kind::Resistor, 0, 100.));
+        t.wire((q, "S"), (t.esp, "3V3"));
+        t.wire((q, "D"), (r, "1"));
+        t.wire((r, "2"), (t.esp, "GND"));
+        t.wire((q, "G"), (t.esp, "GPIO4"));
+        t.duty(4, 0.);
+        assert!(t.run(0.05).parts[&r].volts > 3.1);
+        t.duty(4, 1.);
+        assert!(t.run(0.05).parts[&r].volts < 0.05);
+    }
+
+    #[test]
+    fn divider_reads_and_button_pulls() {
+        let mut t = Bench::new();
+        let p = t.add(Kind::Potentiometer, 0, 25.);
+        t.wire((p, "1"), (t.esp, "GND"));
+        t.wire((p, "2"), (t.esp, "3V3"));
+        t.wire((p, "W"), (t.esp, "GPIO34"));
+        let k = t.add(Kind::Button, 0, 0.);
+        t.wire((k, "1"), (t.esp, "GPIO4"));
+        t.wire((k, "2"), (t.esp, "GND"));
+        t.pins.insert(4, Pin::PullUp);
+        let mut w = World::new(t.c.clone(), t.b);
+        let f = w.step(&t.pins, 0.01).0;
+        assert!((f.gpio[&34] - 0.825).abs() < 0.01 && f.gpio[&4] > 3.2);
+        w.pressed.insert(k);
+        assert!(w.step(&t.pins, 0.01).0.gpio[&4] < 0.01);
+    }
+
+    #[test]
+    fn servo_follows_pulses_only_when_powered() {
+        let mut t = Bench::new();
+        let s = t.add(Kind::Servo, 0, 0.);
+        t.wire((s, "SIG"), (t.esp, "GPIO13"));
+        t.wire((s, "GND"), (t.esp, "GND"));
+        t.pins.insert(13, Pin::Drive { duty: 0.075, hz: 50. });
+        assert_eq!(t.run(1.).parts[&s].angle, 0.);
+        t.wire((s, "V+"), (t.esp, "5V"));
+        assert!((t.run(1.).parts[&s].angle - 90.).abs() < 1.);
+    }
+
+    #[test]
+    fn brushless_needs_arming_and_reverses_with_swapped_phases() {
+        for (order, sign) in [(["U", "V", "W"], 1.), (["V", "U", "W"], -1.)] {
+            let mut t = Bench::new();
+            let (e, m, bat) = (t.add(Kind::Esc, 0, 0.), t.add(Kind::Brushless, 0, 1000.), t.add(Kind::Battery, 0, 11.1));
+            t.wire((bat, "+"), (e, "BAT+"));
+            t.wire((bat, "-"), (e, "BAT-"));
+            t.wire((e, "GND"), (t.esp, "GND"));
+            t.wire((e, "SIG"), (t.esp, "GPIO13"));
+            for (a, b) in ["U", "V", "W"].into_iter().zip(order) {
+                t.wire((e, a), (m, b));
+            }
+            let us = |us: f64| Pin::Drive { duty: us / 20_000., hz: 50. };
+            t.pins.insert(13, us(1500.));
+            assert_eq!(t.run(2.).parts[&m].rpm, 0., "throttle before arming");
+            let mut w = World::new(t.c.clone(), t.b);
+            t.pins.insert(13, us(1000.));
+            (0..120).for_each(|_| drop(w.step(&t.pins, 0.01)));
+            t.pins.insert(13, us(1500.));
+            let f = (0..200).map(|_| w.step(&t.pins, 0.01).0).last().unwrap();
+            let rpm = f.parts[&m].rpm * sign;
+            assert!((3500. ..5000.).contains(&rpm), "{rpm}");
+        }
+    }
+}

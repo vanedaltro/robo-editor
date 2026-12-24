@@ -1,0 +1,642 @@
+//! Breadboard circuits: parts on a 0.1 inch grid, joined by wires and breadboard strips.
+
+use crate::board::{Board, Led, Pad};
+use crate::project::Template;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Board,
+    Breadboard,
+    LongBreadboard,
+    Battery,
+    Led,
+    Resistor,
+    Capacitor,
+    Diode,
+    Button,
+    Potentiometer,
+    LightSensor,
+    Npn,
+    Pnp,
+    NMosfet,
+    PMosfet,
+    NJfet,
+    PJfet,
+    DcMotor,
+    EncoderMotor,
+    MotorDriver,
+    Servo,
+    Esc,
+    Brushless,
+    Ultrasonic,
+    Buzzer,
+}
+
+/// Electrical data of a real part, for kinds that come in several.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Device {
+    None,
+    Led { vf: f64, rgb: u32 },
+    Diode { vf: f64 },
+    Bjt { beta: f64, darlington: bool },
+    /// `k` in A/V²: on-resistance is about 1 / (k * (Vgs - vth)).
+    Mosfet { vth: f64, k: f64 },
+    Jfet { idss: f64, vp: f64 },
+}
+
+#[derive(Debug)]
+pub struct Model {
+    pub name: &'static str,
+    /// Terminal names in leg order, seen from the front. Empty when the kind fixes them.
+    pub legs: &'static [&'static str],
+    pub device: Device,
+}
+
+/// The adjustable value of a part.
+#[derive(Clone, Copy, Debug)]
+pub struct Value {
+    pub label: &'static str,
+    pub unit: &'static str,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    /// Can be changed while the circuit runs, such as turning a knob.
+    pub live: bool,
+}
+
+#[derive(Debug)]
+pub struct Spec {
+    pub kind: Kind,
+    pub name: &'static str,
+    pub group: &'static str,
+    pub terminals: &'static [(&'static str, i32, i32)],
+    /// Body outline in grid units: left, top, right, bottom.
+    pub body: (f32, f32, f32, f32),
+    pub models: &'static [Model],
+    pub value: Option<Value>,
+}
+
+const fn m(name: &'static str, legs: &'static [&'static str], device: Device) -> Model {
+    Model { name, legs, device }
+}
+const fn v(label: &'static str, unit: &'static str, min: f64, max: f64, default: f64, live: bool) -> Option<Value> {
+    Some(Value { label, unit, min, max, default, live })
+}
+const TWO: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 4, 0)];
+const THREE: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 1, 0), ("3", 2, 0)];
+const LEGGED: (f32, f32, f32, f32) = (-0.6, -2.6, 2.6, -0.5);
+
+macro_rules! spec {
+    ($kind:ident, $name:literal, $group:literal, $terms:expr, $body:expr, $models:expr, $value:expr) => {
+        Spec { kind: Kind::$kind, name: $name, group: $group, terminals: $terms, body: $body, models: $models, value: $value }
+    };
+}
+
+pub static SPECS: &[Spec] = &[
+    spec!(Board, "ESP32 board", "", &[], (0., 0., 0., 0.), &[], None),
+    spec!(Breadboard, "Breadboard", "Basics", &[], (-1., -1., 30., 18.), &[], None),
+    spec!(LongBreadboard, "Long breadboard", "Basics", &[], (-1., -1., 63., 18.), &[], None),
+    spec!(Battery, "Battery", "Basics", &[("+", 0, 0), ("-", 0, 2)], (-6., -1., -0.4, 3.), &[],
+        v("Voltage", "V", 1.5, 24., 7.4, false)),
+    spec!(Resistor, "Resistor", "Basics", TWO, (0.7, -0.5, 3.3, 0.5), &[], v("Resistance", "Ω", 1., 1e6, 220., false)),
+    spec!(Capacitor, "Capacitor", "Basics", &[("+", 0, 0), ("-", 1, 0)], (-0.6, -2.6, 1.6, -0.4), &[],
+        v("Capacitance", "µF", 0.1, 4700., 470., false)),
+    spec!(Diode, "Diode", "Basics", &[("A", 0, 0), ("K", 4, 0)], (0.9, -0.5, 3.1, 0.5), &[
+        m("1N4007", &[], Device::Diode { vf: 0.75 }),
+        m("1N5819 Schottky", &[], Device::Diode { vf: 0.35 }),
+    ], None),
+    spec!(Led, "LED", "Lights and sound", &[("A", 0, 0), ("K", 1, 0)], (-0.5, -2.4, 1.5, -0.4), &[
+        m("Red", &[], Device::Led { vf: 1.9, rgb: 0xff4a3d }),
+        m("Green", &[], Device::Led { vf: 2.1, rgb: 0x4dff6a }),
+        m("Yellow", &[], Device::Led { vf: 2.0, rgb: 0xffd23d }),
+        m("Blue", &[], Device::Led { vf: 2.9, rgb: 0x4d8dff }),
+        m("White", &[], Device::Led { vf: 3.0, rgb: 0xf4f6ff }),
+    ], None),
+    spec!(Buzzer, "Buzzer", "Lights and sound", &[("+", 0, 0), ("-", 2, 0)], (-0.6, -3.2, 2.6, -0.4), &[], None),
+    spec!(Button, "Push button", "Inputs", &[("1", 0, 0), ("2", 2, 0)], (-0.5, -2.4, 2.5, -0.4), &[], None),
+    spec!(Potentiometer, "Potentiometer", "Inputs", &[("1", 0, 0), ("W", 1, 0), ("2", 2, 0)], (-0.7, -3.2, 2.7, -0.4), &[],
+        v("Position", "%", 0., 100., 50., true)),
+    spec!(LightSensor, "Light sensor", "Inputs", &[("1", 0, 0), ("2", 1, 0)], (-0.5, -2.2, 1.5, -0.4), &[],
+        v("Light", "%", 0., 100., 50., true)),
+    spec!(Ultrasonic, "Ultrasonic HC-SR04", "Inputs", &[("VCC", 0, 0), ("TRIG", 1, 0), ("ECHO", 2, 0), ("GND", 3, 0)],
+        (-3.5, -6., 6.5, -0.5), &[], v("Distance", "cm", 2., 400., 60., true)),
+    spec!(Npn, "NPN transistor", "Transistors", THREE, LEGGED, &[
+        m("2N2222", &["E", "B", "C"], Device::Bjt { beta: 150., darlington: false }),
+        m("BC547", &["C", "B", "E"], Device::Bjt { beta: 300., darlington: false }),
+        m("TIP120 Darlington", &["B", "C", "E"], Device::Bjt { beta: 50., darlington: true }),
+    ], None),
+    spec!(Pnp, "PNP transistor", "Transistors", THREE, LEGGED, &[
+        m("2N3906", &["E", "B", "C"], Device::Bjt { beta: 150., darlington: false }),
+        m("BC557", &["C", "B", "E"], Device::Bjt { beta: 300., darlington: false }),
+    ], None),
+    spec!(NMosfet, "N-channel MOSFET", "Transistors", THREE, LEGGED, &[
+        m("IRLZ44N", &["G", "D", "S"], Device::Mosfet { vth: 1.6, k: 12. }),
+        m("2N7000", &["S", "G", "D"], Device::Mosfet { vth: 2.1, k: 0.07 }),
+        m("IRF540N", &["G", "D", "S"], Device::Mosfet { vth: 3.5, k: 3.5 }),
+    ], None),
+    spec!(PMosfet, "P-channel MOSFET", "Transistors", THREE, LEGGED, &[
+        m("NDP6020P", &["G", "D", "S"], Device::Mosfet { vth: 0.7, k: 5. }),
+        m("IRF9540N", &["G", "D", "S"], Device::Mosfet { vth: 3.4, k: 1.3 }),
+    ], None),
+    spec!(NJfet, "N-channel JFET", "Transistors", THREE, LEGGED, &[
+        m("2N5457", &["D", "S", "G"], Device::Jfet { idss: 0.003, vp: 1.8 }),
+        m("J113", &["D", "S", "G"], Device::Jfet { idss: 0.01, vp: 1.5 }),
+    ], None),
+    spec!(PJfet, "P-channel JFET", "Transistors", THREE, LEGGED, &[
+        m("2N5460", &["D", "S", "G"], Device::Jfet { idss: 0.003, vp: 2.0 }),
+    ], None),
+    spec!(DcMotor, "DC motor", "Motors", &[("+", 0, 0), ("-", 2, 0)], (-2., -6., 4., -0.6), &[], None),
+    spec!(EncoderMotor, "DC motor with encoder", "Motors",
+        &[("M+", 0, 0), ("M-", 1, 0), ("VCC", 2, 0), ("GND", 3, 0), ("A", 4, 0), ("B", 5, 0)], (-1., -7., 6., -0.6), &[], None),
+    spec!(MotorDriver, "Motor driver TB6612", "Motors", &[
+        ("PWMA", 0, 0), ("AIN2", 1, 0), ("AIN1", 2, 0), ("STBY", 3, 0), ("BIN1", 4, 0), ("BIN2", 5, 0), ("PWMB", 6, 0), ("GND", 7, 0),
+        ("VM", 0, 6), ("VCC", 1, 6), ("GND", 2, 6), ("AO1", 3, 6), ("AO2", 4, 6), ("BO2", 5, 6), ("BO1", 6, 6), ("GND", 7, 6),
+    ], (-0.6, -0.6, 7.6, 6.6), &[], None),
+    spec!(Servo, "Servo", "Motors", &[("GND", 0, 0), ("V+", 1, 0), ("SIG", 2, 0)], (-2., -7., 4., -0.8), &[], None),
+    spec!(Esc, "ESC for brushless motor", "Motors",
+        &[("BAT+", 0, 0), ("BAT-", 0, 2), ("U", 8, 0), ("V", 8, 1), ("W", 8, 2), ("SIG", 3, 5), ("GND", 4, 5)],
+        (0.8, -1., 7.2, 3.6), &[], None),
+    spec!(Brushless, "Brushless motor", "Motors", &[("U", 0, 0), ("V", 0, 1), ("W", 0, 2)], (1.2, -2.5, 8.2, 4.5), &[],
+        v("Speed constant", "KV", 100., 3000., 1000., false)),
+];
+
+impl Kind {
+    pub fn spec(self) -> &'static Spec {
+        SPECS.iter().find(|s| s.kind == self).expect("every kind has a spec")
+    }
+
+    pub fn columns(self) -> Option<i32> {
+        match self {
+            Kind::Breadboard => Some(30),
+            Kind::LongBreadboard => Some(63),
+            _ => None,
+        }
+    }
+}
+
+/// Vertical positions of breadboard holes: rail pair, a-e, f-j, rail pair.
+pub const HOLE_ROWS: [i32; 14] = [0, 1, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 16, 17];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub id: u32,
+    pub kind: Kind,
+    pub x: i32,
+    pub y: i32,
+    /// Quarter turns clockwise.
+    #[serde(default)]
+    pub turns: u8,
+    #[serde(default)]
+    pub model: usize,
+    #[serde(default)]
+    pub value: f64,
+}
+
+/// One leg of a part, or one hole of a breadboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct End {
+    pub part: u32,
+    pub terminal: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wire {
+    pub id: u32,
+    pub a: End,
+    pub b: End,
+    /// Index into the wire palette.
+    #[serde(default)]
+    pub color: usize,
+}
+
+pub const WIRE_COLORS: [u32; 7] = [0xe5534b, 0x2b2f33, 0xe8b93c, 0x4aa8ff, 0x58c27d, 0xe88a3c, 0xb98cf0];
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Circuit {
+    pub parts: Vec<Part>,
+    pub wires: Vec<Wire>,
+}
+
+/// Height between the two pin rows, in grid units.
+pub fn board_width(board: &Board) -> i32 {
+    if board.left.len() <= 8 { 6 } else { 9 }
+}
+
+impl Part {
+    pub fn model(&self) -> Option<&'static Model> {
+        let models = self.kind.spec().models;
+        models.get(self.model).or(models.first())
+    }
+
+    pub fn device(&self) -> Device {
+        self.model().map_or(Device::None, |m| m.device)
+    }
+
+    pub fn terminal_count(&self, board: &Board) -> usize {
+        match (self.kind, self.kind.columns()) {
+            (_, Some(cols)) => cols as usize * HOLE_ROWS.len(),
+            (Kind::Board, _) => board.left.len() + board.right.len(),
+            _ => self.kind.spec().terminals.len(),
+        }
+    }
+
+    fn local(&self, t: usize, board: &Board) -> (i32, i32) {
+        if self.kind.columns().is_some() {
+            return ((t / HOLE_ROWS.len()) as i32, HOLE_ROWS[t % HOLE_ROWS.len()]);
+        }
+        if self.kind == Kind::Board {
+            // The pinout turned a quarter: its right column becomes the top row.
+            let n = board.right.len();
+            return if t < n { (t as i32, 0) } else { ((t - n) as i32, board_width(board)) };
+        }
+        self.kind.spec().terminals.get(t).map_or((0, 0), |t| (t.1, t.2))
+    }
+
+    pub fn position(&self, t: usize, board: &Board) -> (i32, i32) {
+        let (x, y) = self.local(t, board);
+        let (x, y) = match self.turns % 4 {
+            0 => (x, y),
+            1 => (-y, x),
+            2 => (-x, -y),
+            _ => (y, -x),
+        };
+        (self.x + x, self.y + y)
+    }
+
+    pub fn terminal_name(&self, t: usize, board: &Board) -> String {
+        if self.kind.columns().is_some() {
+            let row = ["+", "-", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "+", "-"][t % HOLE_ROWS.len()];
+            return format!("{row}{}", t / HOLE_ROWS.len() + 1);
+        }
+        if self.kind == Kind::Board {
+            return match board_pad(board, t) {
+                Some(Pad::Io(n)) => format!("GPIO{n}"),
+                Some(Pad::V3) => "3V3".into(),
+                Some(Pad::V5) => "5V".into(),
+                Some(Pad::Gnd) => "GND".into(),
+                _ => "EN".into(),
+            };
+        }
+        let legs = self.model().map_or(&[][..], |m| m.legs);
+        legs.get(t).copied().or(self.kind.spec().terminals.get(t).map(|t| t.0)).unwrap_or("").into()
+    }
+
+    /// Finds a terminal by name, such as `G` or `AIN1`.
+    pub fn terminal(&self, name: &str, board: &Board) -> Option<usize> {
+        (0..self.terminal_count(board)).find(|t| self.terminal_name(*t, board) == name)
+    }
+
+    /// Outline after rotation: left, top, right, bottom, in grid units.
+    pub fn bounds(&self, board: &Board) -> (f32, f32, f32, f32) {
+        let (l, t, r, b) = match self.kind {
+            Kind::Board => (-1.2, -0.7, board.left.len() as f32 + 0.2, board_width(board) as f32 + 0.7),
+            _ => self.kind.spec().body,
+        };
+        let turn = |x: f32, y: f32| match self.turns % 4 {
+            0 => (x, y),
+            1 => (-y, x),
+            2 => (-x, -y),
+            _ => (y, -x),
+        };
+        let ((x0, y0), (x1, y1)) = (turn(l, t), turn(r, b));
+        let (x, y) = (self.x as f32, self.y as f32);
+        (x + x0.min(x1), y + y0.min(y1), x + x0.max(x1), y + y0.max(y1))
+    }
+}
+
+pub fn board_pad(board: &Board, t: usize) -> Option<Pad> {
+    board.right.iter().chain(board.left).nth(t).copied()
+}
+
+/// Which terminals are electrically joined.
+#[derive(Clone, Debug, Default)]
+pub struct Nets {
+    net: HashMap<End, usize>,
+    pub count: usize,
+}
+
+impl Nets {
+    pub fn of(&self, part: u32, terminal: usize) -> usize {
+        self.net.get(&End { part, terminal }).copied().unwrap_or(usize::MAX)
+    }
+}
+
+impl Circuit {
+    pub const FILE: &'static str = "circuit.json";
+
+    /// An empty circuit still shows the project's board, plugged into a breadboard.
+    pub fn new(board: &Board) -> Self {
+        let mut c = Self::default();
+        c.add(Kind::Breadboard, 0, 0);
+        c.add(Kind::Board, 1, if board_width(board) == 9 { 4 } else { 6 });
+        c
+    }
+
+    pub fn load(root: &Path, board: &Board) -> anyhow::Result<Self> {
+        match std::fs::read_to_string(root.join(Self::FILE)) {
+            Ok(s) => {
+                let mut c: Self = serde_json::from_str(&s)
+                    .map_err(|e| anyhow::anyhow!("circuit.json could not be read: {e}"))?;
+                c.prune(board);
+                Ok(c)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::new(board)),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn save(&self, root: &Path) -> anyhow::Result<()> {
+        std::fs::write(root.join(Self::FILE), serde_json::to_string_pretty(self)? + "\n")?;
+        Ok(())
+    }
+
+    /// Drops wires that point at legs which no longer exist, for example after
+    /// switching to a smaller board.
+    pub fn prune(&mut self, board: &Board) {
+        let parts = &self.parts;
+        let ok = |e: &End| parts.iter().any(|p| p.id == e.part && e.terminal < p.terminal_count(board));
+        self.wires.retain(|w| ok(&w.a) && ok(&w.b));
+    }
+
+    fn next_id(&self) -> u32 {
+        self.parts.iter().map(|p| p.id).chain(self.wires.iter().map(|w| w.id)).max().unwrap_or(0) + 1
+    }
+
+    pub fn add(&mut self, kind: Kind, x: i32, y: i32) -> u32 {
+        let id = self.next_id();
+        let value = kind.spec().value.map_or(0., |v| v.default);
+        self.parts.push(Part { id, kind, x, y, turns: 0, model: 0, value });
+        id
+    }
+
+    pub fn connect(&mut self, a: End, b: End, color: usize) -> bool {
+        let same = |w: &Wire| (w.a, w.b) == (a, b) || (w.a, w.b) == (b, a);
+        if a == b || self.wires.iter().any(same) {
+            return false;
+        }
+        let id = self.next_id();
+        self.wires.push(Wire { id, a, b, color });
+        true
+    }
+
+    /// Removes a part with its wires, or a single wire.
+    pub fn remove(&mut self, id: u32) {
+        self.parts.retain(|p| p.id != id);
+        self.wires.retain(|w| w.id != id && w.a.part != id && w.b.part != id);
+    }
+
+    pub fn part(&self, id: u32) -> Option<&Part> {
+        self.parts.iter().find(|p| p.id == id)
+    }
+
+    pub fn part_mut(&mut self, id: u32) -> Option<&mut Part> {
+        self.parts.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn board_part(&self) -> Option<&Part> {
+        self.parts.iter().find(|p| p.kind == Kind::Board)
+    }
+
+    pub fn end_position(&self, e: End, board: &Board) -> Option<(i32, i32)> {
+        Some(self.part(e.part)?.position(e.terminal, board))
+    }
+
+    /// The leg or hole at a grid point. Legs win over the holes they sit in.
+    pub fn end_at(&self, x: i32, y: i32, board: &Board) -> Option<End> {
+        let hit = |p: &Part| {
+            (0..p.terminal_count(board)).find(|t| p.position(*t, board) == (x, y)).map(|terminal| End { part: p.id, terminal })
+        };
+        let (boards, legs): (Vec<&Part>, Vec<&Part>) = self.parts.iter().partition(|p| p.kind.columns().is_some());
+        legs.into_iter().rev().chain(boards.into_iter().rev()).find_map(hit)
+    }
+
+    /// The parts that move with `id`: a breadboard carries whatever is plugged into it.
+    pub fn carried(&self, id: u32, board: &Board) -> Vec<u32> {
+        let Some(base) = self.part(id).filter(|p| p.kind.columns().is_some()) else { return vec![id] };
+        let holes: std::collections::HashSet<_> =
+            (0..base.terminal_count(board)).map(|t| base.position(t, board)).collect();
+        let plugged = self.parts.iter().filter(|p| {
+            p.kind.columns().is_none() && (0..p.terminal_count(board)).any(|t| holes.contains(&p.position(t, board)))
+        });
+        std::iter::once(id).chain(plugged.map(|p| p.id)).collect()
+    }
+
+    pub fn nets(&self, board: &Board) -> Nets {
+        fn root(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        let mut index: HashMap<End, usize> = HashMap::new();
+        let mut up: Vec<usize> = Vec::new();
+        let mut holes: HashMap<(i32, i32), usize> = HashMap::new();
+        for p in &self.parts {
+            let mut strips: HashMap<(i32, i32), usize> = HashMap::new();
+            for t in 0..p.terminal_count(board) {
+                let i = up.len();
+                up.push(i);
+                index.insert(End { part: p.id, terminal: t }, i);
+                if p.kind.columns().is_some() {
+                    let row = t % HOLE_ROWS.len();
+                    // Rails run the whole length; the rest joins in fives.
+                    let strip = match row {
+                        0 | 1 | 12 | 13 => (-1, row as i32),
+                        2..=6 => ((t / HOLE_ROWS.len()) as i32, 0),
+                        _ => ((t / HOLE_ROWS.len()) as i32, 1),
+                    };
+                    up[i] = *strips.entry(strip).or_insert(i);
+                    holes.insert(p.position(t, board), i);
+                }
+            }
+        }
+        let mut joins: Vec<(usize, usize)> = Vec::new();
+        for p in self.parts.iter().filter(|p| p.kind.columns().is_none()) {
+            for t in 0..p.terminal_count(board) {
+                if let Some(h) = holes.get(&p.position(t, board)) {
+                    joins.push((index[&End { part: p.id, terminal: t }], *h));
+                }
+            }
+        }
+        joins.extend(self.wires.iter().filter_map(|w| Some((*index.get(&w.a)?, *index.get(&w.b)?))));
+        // All ground pads of a board, and equal supply pads, are one net.
+        if let Some(b) = self.board_part() {
+            let mut first: HashMap<String, usize> = HashMap::new();
+            for t in 0..b.terminal_count(board) {
+                let i = index[&End { part: b.id, terminal: t }];
+                joins.push((i, *first.entry(b.terminal_name(t, board)).or_insert(i)));
+            }
+        }
+        for p in self.parts.iter().filter(|p| p.kind == Kind::MotorDriver) {
+            for t in [10, 15] {
+                joins.push((index[&End { part: p.id, terminal: 7 }], index[&End { part: p.id, terminal: t }]));
+            }
+        }
+        for (a, b) in joins {
+            let (a, b) = (root(&mut up, a), root(&mut up, b));
+            up[a] = b;
+        }
+        let mut names: HashMap<usize, usize> = HashMap::new();
+        let mut net = HashMap::with_capacity(index.len());
+        for (end, i) in index {
+            let r = root(&mut up, i);
+            let n = names.len();
+            net.insert(end, *names.entry(r).or_insert(n));
+        }
+        Nets { net, count: names.len() }
+    }
+
+    /// The hole beside a board pad that stays free, so a wire can go there.
+    fn beside(&self, name: &str, board: &Board) -> Option<End> {
+        let b = self.board_part()?;
+        let t = b.terminal(name, board)?;
+        let (x, y) = b.position(t, board);
+        let out = if t < board.right.len() { -1 } else { 1 };
+        self.end_at(x, y + out, board)
+    }
+
+    /// The circuit a template's comments describe.
+    pub fn starter(template: Template, board: &Board) -> Self {
+        let mut c = Self::new(board);
+        let s = board.suggested;
+        let g = |n: u8| format!("GPIO{n}");
+        let (red, black, yellow, blue, green, orange, violet) = (0, 1, 2, 3, 4, 5, 6);
+        // (part, terminal) to board pad.
+        let pad = |c: &mut Self, part: u32, term: &str, pad: &str, color| {
+            let a = c.part(part).and_then(|p| p.terminal(term, board));
+            if let (Some(terminal), Some(b)) = (a, c.beside(pad, board)) {
+                c.connect(End { part, terminal }, b, color);
+            }
+        };
+        let join = |c: &mut Self, a: (u32, &str), b: (u32, &str), color| {
+            let end = |c: &Self, (part, term): (u32, &str)| {
+                Some(End { part, terminal: c.part(part)?.terminal(term, board)? })
+            };
+            if let (Some(a), Some(b)) = (end(c, a), end(c, b)) {
+                c.connect(a, b, color);
+            }
+        };
+        match template {
+            Template::Blink | Template::Web | Template::RustBlink => {
+                if template == Template::Blink && !matches!(board.led, Led::None) {
+                    return c;
+                }
+                let r = c.add(Kind::Resistor, 34, 6);
+                let led = c.add(Kind::Led, 41, 6);
+                pad(&mut c, r, "1", &g(s.led), yellow);
+                join(&mut c, (r, "2"), (led, "A"), yellow);
+                pad(&mut c, led, "K", "GND", black);
+            }
+            Template::MotorPid => {
+                let d = c.add(Kind::MotorDriver, 36, 5);
+                let motor = c.add(Kind::EncoderMotor, 51, 8);
+                let bat = c.add(Kind::Battery, 40, 17);
+                for (t, p, color) in [("PWMA", g(s.pwm), yellow), ("AIN1", g(s.dir_a), blue), ("AIN2", g(s.dir_b), green),
+                    ("STBY", "3V3".into(), red), ("VCC", "3V3".into(), red)] {
+                    pad(&mut c, d, t, &p, color);
+                }
+                pad(&mut c, d, "GND", "GND", black);
+                for (t, p, color) in [("A", g(s.enc_a), orange), ("B", g(s.enc_b), violet), ("VCC", "3V3".into(), red),
+                    ("GND", "GND".into(), black)] {
+                    pad(&mut c, motor, t, &p, color);
+                }
+                join(&mut c, (d, "AO1"), (motor, "M+"), orange);
+                join(&mut c, (d, "AO2"), (motor, "M-"), blue);
+                join(&mut c, (bat, "+"), (d, "VM"), red);
+                let gnd = End { part: d, terminal: 10 };
+                c.connect(End { part: bat, terminal: 1 }, gnd, black);
+            }
+            Template::Rover => {
+                let servo = c.add(Kind::Servo, 37, 8);
+                let sonar = c.add(Kind::Ultrasonic, 52, 8);
+                let bat = c.add(Kind::Battery, 42, 16);
+                c.part_mut(bat).unwrap().value = 5.0;
+                let (r1, r2) = (c.add(Kind::Resistor, 48, 12), c.add(Kind::Resistor, 54, 12));
+                c.part_mut(r1).unwrap().value = 1000.;
+                c.part_mut(r2).unwrap().value = 2000.;
+                pad(&mut c, servo, "SIG", &g(s.servo), yellow);
+                pad(&mut c, servo, "GND", "GND", black);
+                join(&mut c, (bat, "+"), (servo, "V+"), red);
+                join(&mut c, (bat, "-"), (servo, "GND"), black);
+                join(&mut c, (bat, "+"), (sonar, "VCC"), red);
+                join(&mut c, (bat, "-"), (sonar, "GND"), black);
+                pad(&mut c, sonar, "TRIG", &g(s.trig), blue);
+                // The divider brings the 5 V echo down to 3.3 V.
+                join(&mut c, (sonar, "ECHO"), (r1, "1"), green);
+                join(&mut c, (r1, "2"), (r2, "1"), green);
+                pad(&mut c, r1, "2", &g(s.echo), green);
+                join(&mut c, (r2, "2"), (bat, "-"), black);
+            }
+            Template::Sensor => {
+                let p = c.add(Kind::Potentiometer, 36, 8);
+                pad(&mut c, p, "1", "GND", black);
+                pad(&mut c, p, "W", &g(s.analog), yellow);
+                pad(&mut c, p, "2", "3V3", red);
+            }
+        }
+        c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::BOARDS;
+
+    #[test]
+    fn strips_join_and_the_gap_separates() {
+        let b = &BOARDS[0];
+        let mut c = Circuit::default();
+        let bb = c.add(Kind::Breadboard, 0, 0);
+        let r = c.add(Kind::Resistor, 2, 5); // legs in columns 3 and 7
+        let n = c.nets(b);
+        let hole = |col: usize, row: usize| n.of(bb, col * 14 + row);
+        assert_eq!(n.of(r, 0), hole(2, 2));
+        assert_eq!(n.of(r, 1), hole(6, 6));
+        assert_ne!(hole(2, 6), hole(2, 7), "centre gap");
+        assert_eq!(hole(0, 0), hole(29, 0), "rail");
+        assert_ne!(hole(0, 0), hole(0, 1));
+        assert_eq!(c.carried(bb, b), [bb, r]);
+    }
+
+    #[test]
+    fn rotation_keeps_the_origin_and_removal_cleans_wires() {
+        let b = &BOARDS[0];
+        let mut c = Circuit::default();
+        let r = c.add(Kind::Resistor, 5, 5);
+        c.part_mut(r).unwrap().turns = 1;
+        assert_eq!(c.part(r).unwrap().position(1, b), (5, 9));
+        let l = c.add(Kind::Led, 0, 0);
+        assert!(c.connect(End { part: r, terminal: 0 }, End { part: l, terminal: 0 }, 0));
+        assert!(!c.connect(End { part: l, terminal: 0 }, End { part: r, terminal: 0 }, 0));
+        c.remove(l);
+        assert!(c.wires.is_empty());
+    }
+
+    #[test]
+    fn boards_plug_in_without_shorting_their_rows() {
+        for b in BOARDS {
+            let c = Circuit::new(b);
+            let p = c.board_part().unwrap();
+            let n = c.nets(b);
+            let mut seen: HashMap<usize, String> = HashMap::new();
+            for t in 0..p.terminal_count(b) {
+                let name = p.terminal_name(t, b);
+                let old = seen.entry(n.of(p.id, t)).or_insert(name.clone());
+                assert_eq!(*old, name, "{} shorts pads", b.id);
+            }
+        }
+    }
+
+    #[test]
+    fn survives_json() {
+        let c = Circuit::starter(Template::MotorPid, &BOARDS[0]);
+        assert_eq!(serde_json::from_str::<Circuit>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+        assert_eq!(c.wires.len(), 14);
+    }
+}

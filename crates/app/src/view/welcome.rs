@@ -1,0 +1,149 @@
+use super::*;
+use gpui_component::input::Input;
+use gpui_component::scroll::ScrollableElement as _;
+use solder_core::project::Template;
+
+impl Workspace {
+    pub(super) fn render_welcome(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let weak = cx.weak_entity();
+        let theme = cx.theme();
+        let w = &self.welcome;
+        let muted = theme.muted_foreground;
+        let board = w.board;
+
+        let templates = Template::ALL.into_iter().enumerate().map(|(ix, t)| {
+            let selected = t == w.template;
+            v_flex()
+                .id(("template", ix))
+                .w(px(214.))
+                .p_3()
+                .gap_1()
+                .rounded(theme.radius)
+                .border_1()
+                .cursor_pointer()
+                .border_color(if selected { theme.primary } else { theme.border })
+                .bg(if selected { theme.list_active } else { theme.colors.list })
+                .hover(|d| d.bg(theme.list_hover))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(t.name()))
+                .child(div().text_xs().text_color(muted).child(t.description()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.welcome.template = t;
+                    cx.notify();
+                }))
+        });
+
+        let board_menu = Button::new("welcome-board")
+            .outline()
+            .icon(IconName::CircuitBoard)
+            .label(board.name)
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                BOARDS.iter().fold(menu, |menu, b| {
+                    let weak = weak.clone();
+                    menu.item(PopupMenuItem::new(b.name).checked(b.id == board.id).on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.welcome.board = b;
+                            cx.notify();
+                        });
+                    }))
+                })
+            });
+
+        let recent = w.recent.iter().enumerate().map(|(ix, path)| {
+            let open = path.clone();
+            v_flex()
+                .id(("recent", ix))
+                .px_2()
+                .py_1p5()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.list_hover))
+                .child(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(path.parent().map(|p| p.display().to_string()).unwrap_or_default()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.open_project(&open, window, cx)))
+        });
+
+        let label = |text: &'static str| div().w(px(80.)).flex_none().text_color(muted).child(text);
+        let needs_espup = w.template == Template::RustBlink && board.chip.is_xtensa();
+
+        div().flex_1().min_h_0().child(
+            h_flex()
+                .size_full()
+                .items_start()
+                .justify_center()
+                .gap(px(56.))
+                .px_8()
+                .pt(px(64.))
+                .overflow_y_scrollbar()
+                .child(
+                    v_flex()
+                        .w(px(666.))
+                        .flex_none()
+                        .gap_6()
+                        .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("What are you building?"))
+                        .child(h_flex().flex_wrap().items_stretch().gap_3().children(templates))
+                        .child(
+                            v_flex()
+                                .gap_3()
+                                .child(
+                                    h_flex().child(label("Board")).child(board_menu).child(
+                                        div().pl_3().text_xs().text_color(muted).child(board.blurb),
+                                    ),
+                                )
+                                .child(h_flex().child(label("Name")).child(div().w(px(260.)).child(Input::new(&w.name))))
+                                .child(
+                                    h_flex()
+                                        .child(label("Folder"))
+                                        .child(div().max_w(px(420.)).truncate().child(w.parent.display().to_string()))
+                                        .child(Button::new("parent").ghost().small().label("Change").on_click(cx.listener(
+                                            |this, _, window, cx| {
+                                                this.pick_folder(window, cx, |this, path, _, cx| {
+                                                    this.welcome.parent = path;
+                                                    cx.notify();
+                                                })
+                                            },
+                                        ))),
+                                )
+                                .when(needs_espup, |d| {
+                                    d.child(div().text_xs().text_color(theme.warning).child(format!(
+                                        "Rust on the {} needs Espressif's toolchain: cargo install espup && espup install. The ESP32-C3 works with standard Rust.",
+                                        board.chip.name()
+                                    )))
+                                })
+                                .child(h_flex().pt_2().child(label("")).child(
+                                    Button::new("create").primary().label("Create project").on_click(
+                                        cx.listener(|this, _, window, cx| this.create_project(window, cx)),
+                                    ),
+                                )),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .w(px(260.))
+                        .flex_none()
+                        .gap_3()
+                        .pt_1()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Continue"))
+                        .child(
+                            Button::new("open")
+                                .outline()
+                                .icon(IconName::FolderOpen)
+                                .label("Open folder")
+                                .on_click(cx.listener(|this, _, window, cx| this.open_folder(&OpenFolder, window, cx))),
+                        )
+                        .child(
+                            div().text_xs().text_color(muted).child(
+                                "Works with PlatformIO, Arduino sketches, ESP-IDF and Rust projects you already have.",
+                            ),
+                        )
+                        .children(recent),
+                ),
+        )
+    }
+}

@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/app"]
+# Termite and gpui-component need different tree-sitter versions, and a native
+# library can appear only once per workspace, so the CLI has its own lockfile.
+exclude = ["crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+
+[workspace.dependencies]
+solder-core = { path = "crates/core" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+
+# Dependencies are optimised even in dev builds: an unoptimised text shaper and
+# renderer makes the editor feel sluggish. Our own crates stay fast to rebuild.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+strip = true

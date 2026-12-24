@@ -1,0 +1,826 @@
+//! Draws the circuit canvas, the parts palette and the inspector.
+
+use super::*;
+use crate::bench::{Bench, Redo, Remove, Rotate, Undo, bezier, format_value, wire_curve};
+use crate::theme::pcb;
+use gpui::{
+    App, BorderStyle, Bounds, CursorStyle, Hsla, MouseButton, PathBuilder, Pixels, Point, TextAlign, TextRun, canvas, fill,
+    font, point, quad, rgb, size, white,
+};
+use gpui_component::input::Input;
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::slider::Slider;
+use solder_core::board::{Board, Led as BoardLed, Pad};
+use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, SPECS, WIRE_COLORS, board_pad, board_width};
+use solder_core::engine::PartState;
+use std::f32::consts::{PI, TAU};
+
+type P = (f32, f32);
+
+fn hex(c: u32) -> Hsla {
+    rgb(c).into()
+}
+
+/// Draws in grid units, turned and placed like the part being drawn.
+struct Pen<'a> {
+    window: &'a mut Window,
+    cx: &'a mut App,
+    /// Screen position of the grid origin, and pixels per grid step.
+    origin: Point<Pixels>,
+    zoom: f32,
+    at: P,
+    turns: u8,
+    alpha: f32,
+}
+
+impl Pen<'_> {
+    fn place(&mut self, p: &Part) {
+        self.at = (p.x as f32, p.y as f32);
+        self.turns = p.turns % 4;
+    }
+    fn plain(&mut self) {
+        self.at = (0., 0.);
+        self.turns = 0;
+    }
+    fn to(&self, (x, y): P) -> Point<Pixels> {
+        let (x, y) = match self.turns {
+            0 => (x, y),
+            1 => (-y, x),
+            2 => (-x, -y),
+            _ => (y, -x),
+        };
+        self.origin + point(px((self.at.0 + x) * self.zoom), px((self.at.1 + y) * self.zoom))
+    }
+    fn tint(&self, c: Hsla) -> Hsla {
+        c.opacity(self.alpha)
+    }
+    fn area(&self, l: f32, t: f32, r: f32, b: f32) -> Bounds<Pixels> {
+        let (a, c) = (self.to((l, t)), self.to((r, b)));
+        Bounds::from_corners(point(a.x.min(c.x), a.y.min(c.y)), point(a.x.max(c.x), a.y.max(c.y)))
+    }
+    fn rect(&mut self, l: f32, t: f32, r: f32, b: f32, radius: f32, c: Hsla) {
+        let q = fill(self.area(l, t, r, b), self.tint(c)).corner_radii(px(radius * self.zoom));
+        self.window.paint_quad(q);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn outline(&mut self, l: f32, t: f32, r: f32, b: f32, radius: f32, width: f32, c: Hsla) {
+        let q = quad(self.area(l, t, r, b), px(radius * self.zoom), gpui::transparent_black(), px(width), self.tint(c), BorderStyle::Solid);
+        self.window.paint_quad(q);
+    }
+    fn dot(&mut self, (x, y): P, r: f32, c: Hsla) {
+        self.rect(x - r, y - r, x + r, y + r, r, c);
+    }
+    fn ring(&mut self, (x, y): P, r: f32, width: f32, c: Hsla) {
+        self.outline(x - r, y - r, x + r, y + r, r, (width * self.zoom).max(1.), c);
+    }
+    fn line(&mut self, points: &[P], width: f32, c: Hsla) {
+        let mut path = PathBuilder::stroke(px((width * self.zoom).max(1.)));
+        for (i, p) in points.iter().enumerate() {
+            let p = self.to(*p);
+            if i == 0 { path.move_to(p) } else { path.line_to(p) }
+        }
+        if let Ok(path) = path.build() {
+            let c = self.tint(c);
+            self.window.paint_path(path, c);
+        }
+    }
+    fn shape(&mut self, points: &[P], c: Hsla) {
+        let mut path = PathBuilder::fill();
+        let points: Vec<_> = points.iter().map(|p| self.to(*p)).collect();
+        path.add_polygon(&points, true);
+        if let Ok(path) = path.build() {
+            let c = self.tint(c);
+            self.window.paint_path(path, c);
+        }
+    }
+    fn curve(&mut self, c: &[P; 4], width: f32, color: Hsla) {
+        let mut path = PathBuilder::stroke(px((width * self.zoom).max(1.)));
+        path.move_to(self.to(c[0]));
+        path.cubic_bezier_to(self.to(c[3]), self.to(c[1]), self.to(c[2]));
+        if let Ok(path) = path.build() {
+            let color = self.tint(color);
+            self.window.paint_path(path, color);
+        }
+    }
+    /// Upright text centred on a point. `height` is in grid units, and tiny text is skipped.
+    fn text(&mut self, at: P, height: f32, c: Hsla, text: impl Into<SharedString>) {
+        self.words(at, height * self.zoom, c, None, text.into());
+    }
+    fn words(&mut self, at: P, pixels: f32, c: Hsla, backdrop: Option<Hsla>, text: SharedString) {
+        if pixels < 5.5 || text.is_empty() {
+            return;
+        }
+        let run = TextRun {
+            len: text.len(),
+            font: font(MONO),
+            color: self.tint(c),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = self.window.text_system().shape_line(text, px(pixels), &[run], None);
+        let height = px(pixels * 1.3);
+        let start = self.to(at) - point(line.width() / 2., height / 2.);
+        if let Some(b) = backdrop {
+            let area = Bounds::new(start - point(px(5.), px(2.)), size(line.width() + px(10.), height + px(4.)));
+            self.window.paint_quad(fill(area, b).corner_radii(px(4.)));
+        }
+        let _ = line.paint(start, height, TextAlign::Left, None, self.window, self.cx);
+    }
+}
+
+/// What the drawing of a part depends on besides the part itself.
+#[derive(Default, Clone)]
+struct Live {
+    state: PartState,
+    spin: f32,
+    pressed: bool,
+    running: bool,
+}
+
+const LEAD: u32 = 0xaab2b5;
+const INK: u32 = 0x1c2023;
+
+fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
+    pen.place(part);
+    let lead = hex(LEAD);
+    let s = &live.state;
+    let level = s.level.clamp(0., 1.);
+    let model = part.model().map_or("", |m| m.name);
+    let short = model.split(' ').next().unwrap_or("").to_string();
+    // Legs under the body; the free-hanging parts draw their own cables.
+    match part.kind {
+        Kind::Led | Kind::Capacitor | Kind::Button | Kind::Potentiometer | Kind::LightSensor | Kind::Buzzer
+        | Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Ultrasonic => {
+            for (_, x, y) in part.kind.spec().terminals {
+                pen.line(&[(*x as f32, *y as f32), (*x as f32, *y as f32 - 0.9)], 0.16, lead);
+            }
+        }
+        _ => {}
+    }
+    match part.kind {
+        Kind::Breadboard | Kind::LongBreadboard => {
+            let last = part.kind.columns().unwrap_or(30) as f32 - 1.;
+            pen.rect(-1., -1., last + 1., 18., 0.4, hex(0xe9e6dc));
+            pen.rect(-1., 8.15, last + 1., 8.85, 0., hex(0xd3cfc2));
+            for (y, c) in [(-0.55, 0xd9534a), (1.55, 0x3a6fd0), (15.45, 0xd9534a), (17.55, 0x3a6fd0)] {
+                pen.line(&[(-0.4, y), (last + 0.4, y)], 0.07, hex(c));
+            }
+            let hole = hex(0x3b3a36);
+            for col in 0..=last as i32 {
+                for row in HOLE_ROWS {
+                    let (x, y) = (col as f32, row as f32);
+                    pen.rect(x - 0.17, y - 0.17, x + 0.17, y + 0.17, 0.05, hole);
+                }
+                if col == 0 || (col + 1) % 5 == 0 {
+                    pen.text((col as f32, 2.25), 0.6, hex(0x8a877c), (col + 1).to_string());
+                    pen.text((col as f32, 14.85), 0.6, hex(0x8a877c), (col + 1).to_string());
+                }
+            }
+        }
+        Kind::Board => draw_esp32(pen, board, live),
+        Kind::Battery => {
+            pen.line(&[(0., 0.), (-0.8, 0.)], 0.3, hex(0xe5534b));
+            pen.line(&[(0., 2.), (-0.8, 2.)], 0.3, hex(0x15181a));
+            pen.rect(-6., -1., -0.6, 3., 0.4, hex(0x2f4858));
+            pen.rect(-6., -1., -4.9, 3., 0.4, hex(0xd98e3a));
+            pen.text((-2.7, 0.4), 1.15, white(), format!("{} V", format_value(part.value)));
+            pen.text((-2.7, 1.8), 0.8, hex(0xc7d3d9), "battery");
+        }
+        Kind::Resistor => {
+            pen.line(&[(0., 0.), (4., 0.)], 0.16, lead);
+            pen.rect(0.7, -0.45, 3.3, 0.45, 0.35, hex(0xd9bf93));
+            for (i, c) in bands(part.value).into_iter().enumerate() {
+                let x = [1.1, 1.55, 2., 2.75][i];
+                pen.rect(x - 0.12, -0.45, x + 0.12, 0.45, 0., hex(c));
+            }
+        }
+        Kind::Diode => {
+            pen.line(&[(0., 0.), (4., 0.)], 0.16, lead);
+            pen.rect(0.9, -0.45, 3.1, 0.45, 0.1, hex(INK));
+            pen.rect(2.55, -0.45, 2.85, 0.45, 0., hex(0xd5dadc));
+        }
+        Kind::Capacitor => {
+            pen.rect(-0.6, -2.7, 1.6, -0.4, 0.25, hex(0x28456b));
+            pen.rect(1.1, -2.7, 1.6, -0.4, 0.2, hex(0xc9d2da));
+            pen.text((0.25, -1.55), 0.62, white(), format!("{}µ", format_value(part.value)));
+        }
+        Kind::Led => {
+            let Device::Led { rgb: color, .. } = part.device() else { return };
+            let c = if s.burnt { hex(0x4a3f3a) } else { hex(color) };
+            if level > 0.02 {
+                for (r, a) in [(3.4, 0.10), (2.5, 0.16), (1.8, 0.25)] {
+                    pen.dot((0.5, -1.4), r, c.opacity(a * level));
+                }
+            }
+            let body = if s.burnt { c } else { c.opacity(0.45 + 0.55 * level) };
+            pen.rect(-0.45, -2.4, 1.45, -0.5, 0.9, hex(0x20262a).opacity(0.35));
+            pen.rect(-0.45, -2.4, 1.45, -0.5, 0.9, body);
+            pen.rect(-0.55, -0.75, 1.55, -0.45, 0.1, body);
+            pen.dot((0.2, -1.75), 0.22, white().opacity(0.35 + 0.6 * level));
+            // The flat side marks the cathode.
+            pen.line(&[(1.5, -1.5), (1.5, -0.5)], 0.1, hex(INK).opacity(0.6));
+        }
+        Kind::Button => {
+            pen.rect(-0.5, -3., 2.5, -0.4, 0.2, hex(0x3a4146));
+            let r = if live.pressed { 0.75 } else { 0.95 };
+            pen.dot((1., -1.7), 1.05, hex(INK));
+            pen.dot((1., -1.7), r, hex(0xe88a3c));
+        }
+        Kind::Potentiometer => {
+            pen.rect(-0.7, -3.2, 2.7, -0.4, 0.25, hex(0x2d6a9f));
+            pen.dot((1., -1.8), 1.2, hex(0xd7dde0));
+            let a = (part.value as f32 / 100. * 270. - 225.).to_radians();
+            pen.line(&[(1., -1.8), (1. + a.cos() * 1.05, -1.8 + a.sin() * 1.05)], 0.25, hex(INK));
+        }
+        Kind::LightSensor => {
+            pen.dot((0.5, -1.3), 1., hex(0xc98f5a));
+            let z = [(-0.1, -1.8), (1.1, -1.8), (1.1, -1.45), (-0.1, -1.45), (-0.1, -1.1), (1.1, -1.1), (1.1, -0.8)];
+            pen.line(&z, 0.14, hex(0x7a2f22));
+        }
+        Kind::Buzzer => {
+            pen.dot((1., -1.8), 1.5, hex(INK));
+            pen.dot((1., -1.8), 0.35, hex(0x59636a));
+            if level > 0.02 {
+                for i in 0..3 {
+                    pen.ring((1., -1.8), 1.9 + i as f32 * 0.45, 0.1, hex(0xe8b93c).opacity(level * (0.8 - i as f32 * 0.2)));
+                }
+            }
+        }
+        Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet => {
+            if ["IRL", "IRF", "TIP", "NDP"].iter().any(|p| short.starts_with(p)) {
+                pen.rect(-0.55, -3.9, 2.55, -2.4, 0.15, hex(0xb4bcc0));
+                pen.dot((1., -3.3), 0.4, hex(0x4a5257));
+                pen.rect(-0.6, -2.7, 2.6, -0.6, 0.1, hex(INK));
+            } else {
+                let arc: Vec<P> = (0..=16).map(|i| {
+                    let a = PI + PI * i as f32 / 16.;
+                    (1. + 1.55 * a.cos(), -1.1 + 1.6 * a.sin())
+                }).collect();
+                pen.shape(&[arc, vec![(2.55, -0.6), (-0.55, -0.6)]].concat(), hex(INK));
+            }
+            pen.text((1., -1.6), 0.62, white(), short);
+            if let Some(m) = part.model() {
+                for (i, l) in m.legs.iter().enumerate() {
+                    pen.text((i as f32, -0.92), 0.55, hex(0xe8b93c), *l);
+                }
+            }
+        }
+        Kind::DcMotor | Kind::EncoderMotor => {
+            let geared = part.kind == Kind::EncoderMotor;
+            let (cx, cy) = if geared { (2.5, -4.) } else { (1., -3.6) };
+            if geared {
+                pen.rect(-0.8, -1.5, 5.8, -0.6, 0.1, hex(0x1f6b45));
+                for (i, (name, x, _)) in part.kind.spec().terminals.iter().enumerate() {
+                    let c = [0xe5534b, 0x15181a, 0x4aa8ff, 0x58c27d, 0xe8b93c, 0xf0f0f0][i];
+                    pen.line(&[(*x as f32, 0.), (*x as f32, -0.9)], 0.28, hex(c));
+                    pen.text((*x as f32, -1.15), 0.42, white(), *name);
+                }
+            } else {
+                for (x, c) in [(0., 0xe5534b), (2., 0x15181a)] {
+                    pen.line(&[(x, 0.), (x, -1.4)], 0.28, hex(c));
+                }
+            }
+            pen.dot((cx, cy), 2.5, hex(0x8d979c));
+            pen.dot((cx, cy), 2.2, hex(0xc3cbcf));
+            pen.dot((cx, cy), 0.8, hex(0x8d979c));
+            // A wheel hub makes the turning visible.
+            for i in 0..3 {
+                let a = live.spin + i as f32 * TAU / 3.;
+                pen.line(&[(cx, cy), (cx + a.cos() * 1.9, cy + a.sin() * 1.9)], 0.35, hex(if i == 0 { 0xe88a3c } else { 0x4a5257 }));
+            }
+            pen.dot((cx, cy), 0.35, hex(INK));
+        }
+        Kind::MotorDriver => {
+            pen.rect(-0.6, -0.6, 7.6, 6.6, 0.25, hex(0xa8322d));
+            pen.rect(2., 2., 5., 4., 0.1, hex(INK));
+            pen.text((3.5, 3.), 0.65, white(), "TB6612");
+            for (name, x, y) in part.kind.spec().terminals {
+                let (x, y) = (*x as f32, *y as f32);
+                pen.dot((x, y), 0.28, pcb::gold());
+                pen.dot((x, y), 0.14, hex(INK));
+                pen.text((x, if y < 3. { 0.75 } else { 5.25 }), 0.36, white(), *name);
+            }
+        }
+        Kind::Servo => {
+            for (x, c) in [(0., 0x5a3a25), (1., 0xe5534b), (2., 0xe88a3c)] {
+                pen.line(&[(x, 0.), (x, -1.)], 0.3, hex(c));
+            }
+            pen.rect(-2., -4.6, 4., -3.4, 0.1, hex(0x2456a8));
+            pen.rect(-1.2, -6.4, 3.2, -0.8, 0.2, hex(0x2f6fd6));
+            pen.dot((1., -4.6), 1.3, hex(0x2456a8));
+            let a = if live.running { s.angle } else { 90. };
+            let a = -(180. - a).to_radians();
+            let tip = |r: f32| (1. + a.cos() * r, -4.6 + a.sin() * r);
+            let back = (1. - a.cos() * 0.7, -4.6 - a.sin() * 0.7);
+            pen.line(&[back, tip(2.6)], 0.75, white());
+            pen.dot(tip(2.6), 0.37, white());
+            pen.dot(back, 0.37, white());
+            pen.dot((1., -4.6), 0.35, hex(0x59636a));
+        }
+        Kind::Esc => {
+            for (_, x, y) in part.kind.spec().terminals {
+                let (x, y) = (*x as f32, *y as f32);
+                let (to, c) = match (x as i32, y as i32) {
+                    (0, 0) => ((1., y), 0xe5534b),
+                    (0, _) => ((1., y), 0x15181a),
+                    (8, _) => ((7., y), 0x4a5257),
+                    (3, _) => ((3., 3.4), 0xf0f0f0),
+                    _ => ((4., 3.4), 0x15181a),
+                };
+                pen.line(&[(x, y), to], 0.3, hex(c));
+            }
+            pen.rect(0.8, -1., 7.2, 3.6, 0.3, hex(0xd8b52f));
+            pen.rect(1.4, -0.4, 6.6, 1.2, 0.15, hex(INK));
+            pen.text((4., 0.4), 0.9, white(), "ESC 30A");
+            pen.text((4., 2.5), 0.6, hex(INK), "SIG  GND");
+        }
+        Kind::Brushless => {
+            for y in 0..3 {
+                pen.line(&[(0., y as f32), (2.4, 1. + (y as f32 - 1.) * 0.6)], 0.3, hex(0x4a5257));
+            }
+            let c = (4.7, 1.);
+            pen.dot(c, 3.4, hex(0x3a4146));
+            pen.ring(c, 3.4, 0.3, hex(0x9aa4a9));
+            for i in 0..7 {
+                let a = live.spin + i as f32 * TAU / 7.;
+                pen.dot((c.0 + a.cos() * 2.3, c.1 + a.sin() * 2.3), 0.5, hex(if i == 0 { 0xe88a3c } else { 0xb87440 }));
+            }
+            pen.dot(c, 0.9, hex(0xc3cbcf));
+            pen.dot(c, 0.3, hex(INK));
+        }
+        Kind::Ultrasonic => {
+            pen.rect(-3.5, -5.8, 6.5, -0.6, 0.2, hex(0x1f63a8));
+            for x in [-1.2, 4.2] {
+                pen.dot((x, -3.5), 1.9, hex(0xc3cbcf));
+                pen.dot((x, -3.5), 1.5, hex(0x3a4146));
+            }
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.), 0.42, white(), *name);
+            }
+        }
+    }
+    if s.burnt {
+        let (l, t, r, b) = part.kind.spec().body;
+        pen.line(&[(l, t), (r, b)], 0.25, hex(0xe5534b));
+        pen.line(&[(l, b), (r, t)], 0.25, hex(0xe5534b));
+    }
+}
+
+fn draw_esp32(pen: &mut Pen, board: &Board, live: &Live) {
+    let (n, w) = (board.left.len() as f32, board_width(board) as f32);
+    pen.rect(-1.2, -0.7, n + 0.2, w + 0.7, 0.35, pcb::mask_edge());
+    pen.rect(-1.1, -0.6, n + 0.1, w + 0.6, 0.3, pcb::mask());
+    // The board lies on its side: its top edge is on the left.
+    let (usb, module) = if board.usb_on_top { (-1.9, n - 6.4) } else { (n - 1.4, -0.6) };
+    let mid = w / 2.;
+    pen.rect(usb, mid - 1.1, usb + 2.2, mid + 1.1, 0.25, hex(0x9aa4a9));
+    let half = (w / 2. - 1.6).min(2.6);
+    pen.rect(module, mid - half, module + 5.6, mid + half, 0.15, pcb::shield());
+    pen.text((module + 2.8, mid), 0.75, hex(0x3b4541), board.chip.name());
+    for t in 0..(board.left.len() + board.right.len()) {
+        let top = t < board.right.len();
+        let x = if top { t as f32 } else { (t - board.right.len()) as f32 };
+        let y = if top { 0. } else { w };
+        let label = match board_pad(board, t) {
+            Some(Pad::Io(g)) => g.to_string(),
+            Some(Pad::V3) => "3V3".into(),
+            Some(Pad::V5) => "5V".into(),
+            Some(Pad::Gnd) => "G".into(),
+            _ => "EN".into(),
+        };
+        pen.dot((x, y), 0.32, pcb::gold());
+        pen.dot((x, y), 0.15, pcb::hole());
+        pen.text((x, if top { 0.85 } else { w - 0.85 }), 0.55, pcb::silk(), label);
+    }
+    if !matches!(board.led, BoardLed::None) {
+        let at = ((module + 6.6).min(n - 0.8).max(5.8), mid);
+        let level = live.state.level;
+        let at = if board.usb_on_top { (module - 1., mid) } else { at };
+        if level > 0.02 {
+            pen.dot(at, 1.1, hex(0x4d8dff).opacity(0.35 * level));
+        }
+        pen.rect(at.0 - 0.25, at.1 - 0.35, at.0 + 0.25, at.1 + 0.35, 0.08, if level > 0.02 { hex(0x8fb8ff) } else { hex(0xdfe5e2) });
+    }
+}
+
+/// Colour bands: two digits, multiplier, 5 % tolerance.
+fn bands(ohms: f64) -> [u32; 4] {
+    const COLORS: [u32; 10] =
+        [0x1c1c1c, 0x7a4a24, 0xd23b30, 0xe8822e, 0xe8cf3c, 0x3f9a4c, 0x3566c0, 0x8a4fb0, 0x8b8f92, 0xf4f4f0];
+    let mut power = ohms.max(1.).log10().floor() as i32 - 1;
+    let mut digits = (ohms / 10f64.powi(power)).round() as usize;
+    if digits >= 100 {
+        digits /= 10;
+        power += 1;
+    }
+    // Gold multiplies by 0.1, for values under 10 ohms.
+    let multiplier = if power < 0 { 0xc9a13b } else { COLORS[(power as usize).min(9)] };
+    [COLORS[digits / 10 % 10], COLORS[digits % 10], multiplier, 0xc9a13b]
+}
+
+fn live_of(b: &Bench, p: &Part) -> Live {
+    let mut state = b.state(p.id).cloned().unwrap_or_default();
+    if p.kind == Kind::Board {
+        state.level = b.frame.as_ref().map_or(0., |f| f.onboard);
+        if let Some((_, rgb)) = b.pixel {
+            state.level = state.level.max(rgb.into_iter().max().unwrap_or(0) as f32 / 255.);
+        }
+    }
+    Live {
+        state,
+        spin: b.spin.get(&p.id).copied().unwrap_or(0.),
+        pressed: b.pressed.contains(&p.id),
+        running: b.frame.is_some(),
+    }
+}
+
+/// Everything one paint of the canvas needs.
+struct Scene {
+    circuit: Circuit,
+    board: &'static Board,
+    live: Vec<Live>,
+    severity: Vec<Option<Severity>>,
+    selected: Option<u32>,
+    ghost: Option<Part>,
+    /// Curve from the wire's first end to the mouse.
+    pending: Option<[P; 4]>,
+    hover: Option<P>,
+    zoom: f32,
+    pan: Point<f32>,
+    grid: Hsla,
+    accent: Hsla,
+    danger: Hsla,
+    warning: Hsla,
+    panel: Hsla,
+    text: Hsla,
+}
+
+impl Scene {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let origin = bounds.origin + point(px(self.pan.x), px(self.pan.y));
+        let mut pen = Pen { window, cx, origin, zoom: self.zoom, at: (0., 0.), turns: 0, alpha: 1. };
+        self.paint_grid(bounds, &mut pen);
+        let parts = || self.circuit.parts.iter().zip(&self.live).zip(&self.severity);
+        // Breadboards at the bottom, then the board, then everything plugged in.
+        let layer = |k: Kind| if k.columns().is_some() { 0 } else if k == Kind::Board { 1 } else { 2 };
+        for n in 0..3 {
+            for ((p, live), severity) in parts().filter(|((p, _), _)| layer(p.kind) == n) {
+                draw_part(&mut pen, p, self.board, live);
+                pen.plain();
+                let (l, t, r, b) = p.bounds(self.board);
+                let mark = |pen: &mut Pen, grow: f32, width, c| pen.outline(l - grow, t - grow, r + grow, b + grow, 0.4, width, c);
+                if let Some(s) = severity {
+                    mark(&mut pen, 0.25, 1.5, if *s == Severity::Error { self.danger } else { self.warning });
+                }
+                if self.selected == Some(p.id) {
+                    mark(&mut pen, 0.45, 2., self.accent);
+                }
+            }
+        }
+        for w in &self.circuit.wires {
+            let ends = (self.circuit.end_position(w.a, self.board), self.circuit.end_position(w.b, self.board));
+            let (Some(a), Some(b)) = ends else { continue };
+            let c = wire_curve((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32));
+            let color = hex(WIRE_COLORS[w.color % WIRE_COLORS.len()]);
+            let edge = if self.selected == Some(w.id) { self.accent } else { hex(0x000000).opacity(0.45) };
+            pen.curve(&c, if self.selected == Some(w.id) { 0.62 } else { 0.44 }, edge);
+            pen.curve(&c, 0.3, color);
+            pen.curve(&c.map(|p| (p.0, p.1 - 0.06)), 0.08, white().opacity(0.22));
+            for p in [c[0], bezier(&c, 1.)] {
+                pen.dot(p, 0.24, color);
+            }
+        }
+        if let Some(p) = self.hover {
+            pen.ring(p, 0.45, 0.12, self.accent);
+        }
+        if let Some(c) = &self.pending {
+            pen.curve(c, 0.3, self.accent.opacity(0.8));
+        }
+        if let Some(p) = &self.ghost {
+            pen.alpha = 0.6;
+            draw_part(&mut pen, p, self.board, &Live::default());
+            pen.plain();
+            pen.alpha = 1.;
+        }
+        for ((p, live), _) in parts().filter(|((_, live), _)| live.running) {
+            if let Some(text) = live.state.reading(p.kind) {
+                let (l, t, r, _) = p.bounds(self.board);
+                pen.words(((l + r) / 2., t - 0.9), 11., self.text, Some(self.panel.opacity(0.88)), text.into());
+            }
+        }
+    }
+
+    fn paint_grid(&self, bounds: Bounds<Pixels>, pen: &mut Pen) {
+        let step = if self.zoom < 9. { 10. } else { 5. };
+        let (w, h) = (f32::from(bounds.size.width) / self.zoom, f32::from(bounds.size.height) / self.zoom);
+        let (x0, y0) = (-self.pan.x / self.zoom, -self.pan.y / self.zoom);
+        let mut y = (y0 / step).ceil() * step;
+        while y < y0 + h {
+            let mut x = (x0 / step).ceil() * step;
+            while x < x0 + w {
+                pen.dot((x, y), 1.1 / self.zoom, self.grid);
+                x += step;
+            }
+            y += step;
+        }
+    }
+}
+
+impl Workspace {
+    fn scene(&self, cx: &Context<Self>) -> Scene {
+        let (b, board, theme) = (&self.bench, self.board(), cx.theme());
+        let ghost = b.placing.zip(b.mouse).map(|((kind, turns), (x, y))| Part {
+            id: 0,
+            kind,
+            x: x.round() as i32,
+            y: y.round() as i32,
+            turns,
+            model: 0,
+            value: kind.spec().value.map_or(0., |v| v.default),
+        });
+        let start = b.wiring.and_then(|e| b.circuit.end_position(e, board)).map(|p| (p.0 as f32, p.1 as f32));
+        let hover = b.mouse.filter(|m| b.placing.is_none() && b.end_near(*m, board).is_some()).map(|m| (m.0.round(), m.1.round()));
+        Scene {
+            circuit: b.circuit.clone(),
+            board,
+            live: b.circuit.parts.iter().map(|p| live_of(b, p)).collect(),
+            severity: b.circuit.parts.iter().map(|p| b.severity(p.id)).collect(),
+            selected: b.selected,
+            ghost,
+            pending: start.zip(b.mouse).map(|(a, m)| wire_curve(a, hover.unwrap_or(m))),
+            hover: hover.or(start),
+            zoom: b.zoom,
+            pan: b.pan,
+            grid: theme.muted_foreground.opacity(0.25),
+            accent: theme.primary,
+            danger: theme.danger,
+            warning: theme.warning,
+            panel: theme.popover,
+            text: theme.foreground,
+        }
+    }
+
+    pub(super) fn render_bench(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let scene = self.scene(cx);
+        let (bounds, fit, weak) = (self.bench.bounds.clone(), self.bench.fit.clone(), cx.weak_entity());
+        let drawing = canvas(
+            move |b, window, _| {
+                bounds.set(b);
+                if fit.get() {
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| this.fit_circuit(cx));
+                    });
+                }
+            },
+            move |b, _, window, cx| {
+                window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| scene.paint(b, window, cx));
+            },
+        )
+        .size_full();
+        let theme = cx.theme();
+        let b = &self.bench;
+        let cursor = if b.placing.is_some() || b.wiring.is_some() { CursorStyle::Crosshair } else { CursorStyle::Arrow };
+        let hint: SharedString = self.bench_hint();
+        let tool = |id: &'static str, icon: IconName| Button::new(id).ghost().xsmall().icon(icon);
+        let tools = h_flex()
+            .absolute()
+            .left(px(10.))
+            .bottom(px(10.))
+            .p_1()
+            .gap_1()
+            .occlude()
+            .rounded(theme.radius)
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .child(tool("undo", IconName::Undo2).disabled(!b.can_undo()).tooltip_with_action("Undo", &Undo, Some("Solder"))
+                .on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))))
+            .child(tool("redo", IconName::Redo2).disabled(!b.can_redo()).tooltip_with_action("Redo", &Redo, Some("Solder"))
+                .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))))
+            .child(tool("fit", IconName::Maximize).tooltip("Show the whole circuit")
+                .on_click(cx.listener(|this, _, _, cx| this.fit_circuit(cx))))
+            .child(div().px_1().text_xs().text_color(theme.muted_foreground).child(hint));
+        let unreadable = b.unreadable.as_ref().map(|why| {
+            div().absolute().top(px(10.)).left(px(10.)).max_w(px(460.)).p_3().rounded(theme.radius).bg(theme.popover)
+                .border_1().border_color(theme.danger)
+                .child(format!("{why}. Changes made here are not saved until the file is fixed or deleted."))
+        });
+        let inspector = self.render_inspector(cx);
+        let stage = div()
+            .id("bench")
+            .key_context("Bench")
+            .track_focus(&self.bench.focus)
+            .on_action(cx.listener(Self::rotate_selected))
+            .on_action(cx.listener(Self::cancel_tool))
+            .size_full()
+            .overflow_hidden()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::bench_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::bench_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::bench_mouse_down))
+            .on_mouse_move(cx.listener(Self::bench_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::bench_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::bench_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::bench_mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::bench_mouse_up))
+            .on_scroll(cx.listener(Self::bench_scroll))
+            .child(drawing);
+        // The cards stay outside the stage, so typing in them never triggers its single-key shortcuts.
+        div()
+            .relative()
+            .size_full()
+            .child(stage)
+            .child(tools)
+            .children(unreadable)
+            .children(inspector)
+    }
+
+    /// One line on what the mouse is over or what the current tool expects.
+    fn bench_hint(&self) -> SharedString {
+        let (b, board) = (&self.bench, self.board());
+        if let Some((kind, _)) = b.placing {
+            return format!("Click to place the {}. R turns it, Esc cancels.", kind.spec().name).into();
+        }
+        let over = b.mouse.and_then(|m| b.end_near(m, board)).and_then(|e| {
+            let p = b.circuit.part(e.part)?;
+            let name = p.terminal_name(e.terminal, board);
+            let volts = match (p.kind, board_pad(board, e.terminal)) {
+                (Kind::Board, Some(Pad::Io(g))) => {
+                    b.frame.as_ref().and_then(|f| f.gpio.get(&g)).map(|v| format!(", {v:.2} V")).unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+            Some(format!("{} {name}{volts}", p.kind.spec().name))
+        });
+        match (over, b.wiring.is_some()) {
+            (Some(o), true) => format!("Connect to {o}").into(),
+            (None, true) => "Click a hole or leg to finish the wire. Esc cancels.".into(),
+            (Some(o), false) => o.into(),
+            (None, false) => "Drag from hole to hole to wire. Scroll to zoom, drag the background to move.".into(),
+        }
+    }
+
+    fn render_inspector(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let id = self.bench.selected?;
+        let theme = cx.theme();
+        let card = v_flex()
+            .absolute()
+            .top(px(10.))
+            .right(px(10.))
+            .w(px(250.))
+            .p_3()
+            .gap_2()
+            .occlude()
+            .rounded(theme.radius)
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border);
+        let remove = Button::new("remove").ghost().xsmall().icon(IconName::Trash)
+            .tooltip_with_action("Remove", &Remove, Some("Solder"))
+            .on_click(cx.listener(|this, _, window, cx| this.remove_selected(&Remove, window, cx)));
+        if let Some(wire) = self.bench.circuit.wires.iter().find(|w| w.id == id) {
+            let swatches = WIRE_COLORS.iter().enumerate().map(|(ix, c)| {
+                div().id(("color", ix)).size(px(20.)).rounded_full().bg(hex(*c)).border_2().cursor_pointer()
+                    .border_color(if wire.color == ix { theme.foreground } else { theme.border })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_circuit(window, cx, |c| {
+                            if let Some(w) = c.wires.iter_mut().find(|w| w.id == id) {
+                                w.color = ix;
+                            }
+                        });
+                    }))
+            });
+            return Some(card
+                .child(h_flex().justify_between().font_weight(FontWeight::SEMIBOLD).child("Wire").child(remove))
+                .child(h_flex().gap_2().children(swatches)));
+        }
+        let part = self.bench.circuit.part(id)?;
+        let spec = part.kind.spec();
+        let title = if part.kind == Kind::Board { self.board().name } else { spec.name };
+        let rotate = Button::new("rotate").ghost().xsmall().icon(IconName::RotateCw)
+            .tooltip_with_action("Turn", &Rotate, Some("Bench"))
+            .on_click(cx.listener(|this, _, window, cx| this.rotate_selected(&Rotate, window, cx)));
+        let buttons = h_flex()
+            .when(part.kind.columns().is_none(), |d| d.child(rotate))
+            .when(part.kind != Kind::Board, |d| d.child(remove));
+        let model = (spec.models.len() > 1).then(|| {
+            let (weak, current) = (cx.weak_entity(), part.model);
+            Button::new("model").outline().small().w_full().dropdown_caret(true)
+                .label(part.model().map_or("", |m| m.name))
+                .dropdown_menu(move |menu, _, _| {
+                    spec.models.iter().enumerate().fold(menu, |menu, (ix, m)| {
+                        let weak = weak.clone();
+                        menu.item(PopupMenuItem::new(m.name).checked(ix == current).on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.edit_circuit(window, cx, |c| {
+                                    if let Some(p) = c.part_mut(id) {
+                                        p.model = ix;
+                                    }
+                                });
+                            });
+                        }))
+                    })
+                })
+        });
+        let inspector = self.bench.inspector.as_ref().filter(|i| i.part == id);
+        let value = spec.value.zip(inspector).map(|(v, i)| {
+            let label = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
+            v_flex()
+                .gap_1()
+                .children(i.slider.as_ref().map(|s| {
+                    v_flex().gap_1().child(label(format!("{}: {:.0} {}", v.label, part.value, v.unit))).child(Slider::new(s))
+                }))
+                .children(i.input.as_ref().map(|input| {
+                    v_flex().gap_1().child(label(format!("{} in {}", v.label, v.unit))).child(Input::new(input).small())
+                }))
+                .when(i.invalid, |d| {
+                    d.child(div().text_xs().text_color(theme.danger).child(format!(
+                        "Enter {} to {} {}.", format_value(v.min), format_value(v.max), v.unit)))
+                })
+        });
+        let state = self.bench.state(id).filter(|_| PartState::default().reading(part.kind).is_some());
+        let live = state.map(|s| mono().text_xs().child(format!("{:.2} V  {}", s.volts, s.reading(part.kind).unwrap_or_default())));
+        let faults = self.bench.faults.iter().filter(|f| f.part == id).map(|f| (f.severity, f.message.clone()));
+        let alerts = self.bench.alerts.iter().filter(|a| a.0 == id).map(|a| (Severity::Error, a.1.clone()));
+        let notes: Vec<_> = faults.chain(alerts).map(|(s, text)| {
+            div().text_xs().text_color(if s == Severity::Error { theme.danger } else { theme.warning }).child(text)
+        }).collect();
+        Some(card
+            .child(h_flex().justify_between().font_weight(FontWeight::SEMIBOLD).child(title).child(buttons))
+            .children(model)
+            .children(value)
+            .children(live)
+            .children(notes))
+    }
+
+    pub(super) fn render_palette(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (board, theme) = (self.board(), cx.theme());
+        let armed = self.bench.placing.map(|p| p.0);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut group = "";
+        for spec in SPECS.iter().filter(|s| s.kind != Kind::Board) {
+            if spec.group != group {
+                group = spec.group;
+                rows.push(div().px_3().pt_3().pb_1().text_xs().text_color(theme.muted_foreground).child(group).into_any_element());
+            }
+            let kind = spec.kind;
+            rows.push(
+                h_flex()
+                    .id(spec.name)
+                    .mx_1()
+                    .px_2()
+                    .py_0p5()
+                    .gap_2()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(armed == Some(kind), |d| d.bg(theme.list_active))
+                    .hover(|d| d.bg(theme.list_hover))
+                    .child(icon(kind, board))
+                    .child(div().flex_1().min_w_0().truncate().child(spec.name))
+                    .on_click(cx.listener(move |this, _, window, cx| this.place(kind, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        v_flex()
+            .size_full()
+            .bg(theme.sidebar)
+            .child(panel_header("Parts", cx))
+            .child(v_flex().flex_1().min_h_0().pb_3().overflow_y_scrollbar().children(rows))
+    }
+}
+
+/// The part itself, drawn small.
+fn icon(kind: Kind, board: &'static Board) -> impl IntoElement {
+    const SIDE: f32 = 30.;
+    canvas(|_, _, _| {}, move |b, _, window, cx| {
+        let value = kind.spec().value.map_or(0., |v| v.default);
+        let part = Part { id: 0, kind, x: 0, y: 0, turns: 0, model: 0, value };
+        let (l, t, r, bottom) = part.bounds(board);
+        let legs = kind.spec().terminals.iter().map(|t| t.2 as f32 + 0.2).fold(bottom, f32::max);
+        // Only a corner of a breadboard fits.
+        let (r, legs) = if kind.columns().is_some() { (l + 9., t + 9.) } else { (r, legs) };
+        let zoom = SIDE / (r - l).max(legs - t);
+        let middle = b.origin + point(px(SIDE / 2.), px(SIDE / 2.));
+        let origin = middle - point(px((l + r) / 2. * zoom), px((t + legs) / 2. * zoom));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
+            let mut pen = Pen { window, cx, origin, zoom, at: (0., 0.), turns: 0, alpha: 1. };
+            draw_part(&mut pen, &part, board, &Live::default());
+        });
+    })
+    .flex_none()
+    .size(px(SIDE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bands;
+
+    #[test]
+    fn resistor_bands_match_the_code() {
+        // 220 ohm: red red brown. 4.7 k: yellow violet red.
+        assert_eq!(bands(220.)[..3], [0xd23b30, 0xd23b30, 0x7a4a24]);
+        assert_eq!(bands(4700.)[..3], [0xe8cf3c, 0x8a4fb0, 0xd23b30]);
+        assert_eq!(bands(1000.)[..3], [0x7a4a24, 0x1c1c1c, 0xd23b30]);
+    }
+}
