@@ -17,6 +17,8 @@ An ESP32 IDE for robotics, hobby electronics and prototypes, written in Rust. It
 - strapping pins that stop the board from booting or uploading
 - two names assigned to the same pin
 
+![The code editor with an ESP32 motor control sketch in C++, and its pins named on the board](docs/editor.png)
+
 **Tunes while the robot runs.** Mark a value and it gets a slider beside the plot:
 
 ```cpp
