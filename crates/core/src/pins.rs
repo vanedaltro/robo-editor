@@ -108,6 +108,8 @@ macro_rules! re {
 }
 re!(DEFINE, r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+\(?(?:GPIO_NUM_)?(\d+)\)?[ \t]*\r?$");
 re!(CONSTANT, r"\b(?:const|constexpr|static|int|u?int8_t|u?int16_t|u?int32_t|byte|short|gpio_num_t)\b[^;(){}=\n]*?\b(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
+// The rest of `const int LEFT = 34, RIGHT = 35;`.
+re!(ALSO, r"^\s*(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
 re!(CALL, r"(?:\b(\w+)\s*(?:\.|->)\s*)?\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|analogReadMilliVolts|dacWrite|touchRead|ledcAttach|ledcAttachPin|ledcWriteTone|tone|pulseIn|digitalPinToInterrupt|neopixelWrite|rgbLedWrite|gpio_set_direction|gpio_set_level|gpio_get_level|attach|begin|setPins)\s*\(");
 re!(RUST_GPIO, r"\bGPIO(\d+)\b");
 // Starting I2C on the board's own pins, directly or through a library.
@@ -133,6 +135,18 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             if let Ok(n) = c[2].parse::<u8>() {
                 names.insert(c[1].to_string(), n);
                 global.entry(c[1].to_string()).or_insert(n);
+            }
+        }
+        for c in CONSTANT.find_iter(m) {
+            let mut at = c.end();
+            while m[..at].ends_with(',')
+                && let Some(c) = ALSO.captures(&m[at..])
+            {
+                if let Ok(n) = c[2].parse::<u8>() {
+                    names.insert(c[1].to_string(), n);
+                    global.entry(c[1].to_string()).or_insert(n);
+                }
+                at += c[0].len();
             }
         }
         local.push(names);
@@ -429,6 +443,13 @@ mod tests {
     }
     fn messages(r: &Report) -> Vec<&str> {
         r.issues.iter().map(|i| i.message.as_str()).collect()
+    }
+
+    #[test]
+    fn pins_declared_together_are_all_found() {
+        let r = run("esp32-devkit-v1", "const int LEFT = 34,\n  MID = GPIO_NUM_35, RIGHT = 32;\nvoid f(int a = 4, int b = 5) { analogRead(LEFT); analogRead(MID); analogRead(RIGHT); }");
+        let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.name.clone().unwrap())).collect();
+        assert_eq!(found, [(34, "LEFT".to_string()), (35, "MID".into()), (32, "RIGHT".into())]);
     }
 
     #[test]

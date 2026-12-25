@@ -113,10 +113,18 @@ enum El {
     Fet(usize, usize, usize, f64, f64, f64),
     /// out, supply, ground, [pwm, in1, in2, standby], logic supply. The other output swaps in1 and in2.
     Bridge(usize, usize, usize, [usize; 4], usize),
+    /// in, ground, out, volts, dropout, most amps
+    Regulator(usize, usize, usize, f64, f64, f64),
 }
 
 fn volt(v: &[f64], n: usize) -> f64 {
     if n == NONE { 0. } else { v[n] }
+}
+
+/// A light sensor below a fixed resistor: `out` is at this share of the supply.
+fn divider(els: &mut Vec<El>, supply: usize, out: usize, gnd: usize, ohms: f64, share: f64) {
+    els.push(El::Resistor(supply, out, ohms));
+    els.push(El::Resistor(out, gnd, ohms * share / (1. - share)));
 }
 
 /// Keeps a junction's exponential from exploding between iterations.
@@ -159,6 +167,17 @@ fn half_bridge(v: &[f64], c: [usize; 4], logic: usize, gnd: usize) -> (bool, boo
         _ => (false, true),
     }
 }
+
+/// What a linear regulator's output is short of, in volts, and whether its input holds it back.
+fn shortfall(v: &[f64], [input, gnd, out]: [usize; 3], volts: f64, drop: f64) -> (f64, bool) {
+    let (full, starved) = (volts - (volt(v, out) - volt(v, gnd)), volt(v, input) - drop - volt(v, out));
+    if starved < full { (starved, true) } else { (full, false) }
+}
+
+/// Ohms behind a regulator's output.
+const REGULATOR_OHMS: f64 = 0.05;
+/// Of a relay's contacts.
+const CONTACT_OHMS: f64 = 0.05;
 
 /// Channel current from drain to source of an N (+1) or P (-1) device.
 fn fet_amps(vgs: f64, vds: f64, vth: f64, k: f64, sign: f64) -> f64 {
@@ -245,6 +264,26 @@ fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
                     sys.conductance(d, src, gds);
                     sys.transfer(d, src, g, src, gm);
                     sys.current(d, src, s * (i - gm * gs - gds * ds));
+                }
+                El::Regulator(input, gnd, out, volts, drop, most) => {
+                    let (wanted, starved) = shortfall(&v, [input, gnd, out], volts, drop);
+                    // Between off and full current is a narrow range. Going half way to its other
+                    // end lands inside it, and from there the next round is exact.
+                    let full = most * REGULATOR_OHMS;
+                    let inside = (0. ..full).contains(&wanted);
+                    let wanted = wanted.clamp(-0.1 * full, 1.1 * full);
+                    let used = if inside { wanted } else { (mem[0] + wanted) / 2. };
+                    hold(wanted, used);
+                    mem[0] = used;
+                    let i = used / REGULATOR_OHMS;
+                    let (i, g) = if i <= 0. { (0., 1e-9) } else if i >= most { (most, 1e-6) } else { (i, 1. / REGULATOR_OHMS) };
+                    if starved {
+                        sys.conductance(input, out, g);
+                        sys.current(input, out, i - g * (used + drop));
+                    } else {
+                        sys.transfer(input, out, gnd, out, g);
+                        sys.current(input, out, i - g * (used - volts));
+                    }
                 }
                 El::Bridge(out, vm, gnd, inputs, logic) => {
                     let (high, low) = half_bridge(&v, inputs, logic, gnd);
@@ -467,6 +506,46 @@ impl World {
                     els.push(bridge("BO2", "PWMB", "BIN2", "BIN1"));
                     for t in ["PWMA", "AIN1", "AIN2", "PWMB", "BIN1", "BIN2", "STBY"] {
                         els.push(El::Resistor(n(t), n("GND"), 200_000.));
+                    }
+                }
+                (Kind::Relay, Device::Relay { low }) => {
+                    let on = state.level > 0.;
+                    // The coil, and the lamp that shows the board has power.
+                    els.push(El::Resistor(n("VCC"), n("GND"), if on { 70. } else { 2200. }));
+                    let [closed, open] = if on { ["NO", "NC"] } else { ["NC", "NO"] };
+                    els.push(El::Resistor(n("COM"), n(closed), CONTACT_OHMS));
+                    els.push(El::Resistor(n("COM"), n(open), 1e9));
+                    // A lamp and the light of an optocoupler, behind 1 kΩ.
+                    let (from, to) = if low { (n("VCC"), n("IN")) } else { (n("IN"), n("GND")) };
+                    let middle = nodes;
+                    nodes += 1;
+                    els.push(El::Resistor(from, middle, 1000.));
+                    let (vf, ne) = if low { (2.9, 4.) } else { (1.2, 2.) };
+                    els.push(El::Junction(middle, to, 0.005 / (vf / (ne * VT)).exp(), ne));
+                }
+                (Kind::Regulator, Device::Regulator { volts, drop, amps, .. }) => {
+                    els.push(El::Regulator(n("IN"), n("GND"), n("OUT"), volts, drop, amps));
+                    // What it takes for itself. The second keeps a loose output near ground.
+                    els.push(El::Resistor(n("IN"), n("GND"), 2400.));
+                    els.push(El::Resistor(n("OUT"), n("GND"), 10_000.));
+                }
+                (Kind::LineSensor, _) => {
+                    let [white, threshold] = [0, 1].map(|i| p.dials().get(i).map_or(0., |d| d.1 / 100.));
+                    els.push(El::Resistor(n("VCC"), n("GND"), 220.));
+                    divider(&mut els, n("VCC"), n("AO"), n("GND"), 10_000., 0.97 - 0.94 * white);
+                    // The comparator only pulls down.
+                    els.push(El::Resistor(n("VCC"), n("DO"), 10_000.));
+                    if white > threshold && state.volts > 2.5 {
+                        els.push(El::Resistor(n("DO"), n("GND"), 50.));
+                    }
+                }
+                (Kind::LineArray, _) => {
+                    let lit = state.level > 0.;
+                    els.push(El::Resistor(n("VCC"), n("GND"), if lit { 50. } else { 5000. }));
+                    els.push(El::Resistor(n("VCC"), n("LEDON"), 47_000.));
+                    for (name, dark) in ["1", "2", "3", "4", "5", "6", "7", "8"].into_iter().zip(p.darkness()) {
+                        let share = if lit { 0.05 + 0.9 * dark } else { 0.98 };
+                        divider(&mut els, n("VCC"), n(name), n("GND"), 47_000., share);
                     }
                 }
                 // Moving a servo takes several times its holding current.
@@ -708,6 +787,10 @@ impl World {
                         (Kind::Diode, Device::Diode { vf }) => {
                             junction(across("A", "K"), 0.1 / (vf / (1.5 * VT)).exp(), 1.5 * VT).0
                         }
+                        (Kind::Regulator, Device::Regulator { volts, drop, amps, .. }) => {
+                            let (short, _) = shortfall(&s.v, ["IN", "GND", "OUT"].map(|t| self.n(p, t)), volts, drop);
+                            (short / REGULATOR_OHMS).clamp(0., amps)
+                        }
                         (Kind::NMosfet | Kind::PMosfet, Device::Mosfet { vth, k }) => {
                             let sign = if p.kind == Kind::NMosfet { 1. } else { -1. };
                             fet_amps(across("G", "S"), across("D", "S"), vth, k, sign)
@@ -896,12 +979,60 @@ impl World {
                     }
                 }
             }
-            Kind::Oled | Kind::MotionSensor | Kind::Tft => {
+            Kind::Relay => {
+                s.volts = across(self, "VCC", "GND") as f32;
+                let Device::Relay { low } = p.device() else { return };
+                let light = if low { across(self, "VCC", "IN") - 2.9 } else { across(self, "IN", "GND") - 1.2 };
+                // It pulls in at three quarters of its 5 V and holds on with much less.
+                let enough = if s.level > 0. { 1.5 } else { 3.75 };
+                s.level = if light > 0.5 && s.volts > enough { 1. } else { 0. };
+                if light > 0.5 && (1.5..3.75).contains(&s.volts) && s.level == 0. {
+                    frame.alerts.push((p.id, format!("{:.1} V is too little for this relay's coil. Wire VCC to 5V.", s.volts)));
+                }
+                if s.volts > 6.5 {
+                    frame.alerts.push((p.id, format!("{:.1} V is too much for this 5 V relay module.", s.volts)));
+                }
+                if let Some(Pin::Drive { duty, .. }) = self.gpio_at(self.n(p, "IN")).and_then(|g| pins.get(&g))
+                    && (0.002..0.998).contains(duty)
+                {
+                    frame.alerts.push((p.id, "A relay is a mechanical switch and cannot follow PWM. Use a MOSFET or a motor driver.".into()));
+                }
+            }
+            Kind::Regulator => {
+                let Device::Regulator { volts, drop, most, amps: limit } = p.device() else { return };
+                let (input, output) = (across(self, "IN", "GND"), across(self, "OUT", "GND"));
+                s.volts = output as f32;
+                // It warms up within seconds, and a motor's start is over before that.
+                let watts = (s.level as f64 * 2.) + ((input - output) * amps - s.level as f64 * 2.) * (dt / 3.).min(1.);
+                s.level = (watts / 2.).max(0.) as f32;
+                let long = self.fraction.entry(p.id).or_default();
+                *long = if amps > limit * 0.98 { *long + dt } else { 0. };
+                if input > most {
+                    frame.alerts.push((p.id, format!("{input:.0} V destroys this regulator. It takes {most:.0} V at most.")));
+                } else if input < -0.5 {
+                    frame.alerts.push((p.id, "IN is below GND, which destroys this regulator. Its supply is reversed.".into()));
+                } else if *long > 0.5 {
+                    frame.alerts.push((p.id, format!("This regulator gives all it can, {limit} A, and its output drops to {output:.1} V.")));
+                } else if input > 1. && input < volts + drop && output < volts - 0.25 {
+                    frame.alerts.push((p.id, format!("This regulator needs at least {:.1} V at IN for {volts} V, and gets {input:.1} V.", volts + drop)));
+                }
+                if watts > 2. {
+                    frame.alerts.push((p.id, format!(
+                        "This regulator turns {watts:.1} W into heat and would switch itself off. Give it a heat sink, or use a step-down converter.")));
+                }
+            }
+            Kind::Oled | Kind::MotionSensor | Kind::Tft | Kind::LineSensor | Kind::LineArray => {
                 s.volts = across(self, "VCC", "GND") as f32;
                 if s.volts > 5.5 {
                     frame.alerts.push((p.id, format!("{:.1} V destroys this part. It takes 3.3 to 5 V.", s.volts)));
                 } else if s.volts < -1. {
                     frame.alerts.push((p.id, "VCC and GND are swapped, which destroys this part.".into()));
+                }
+                // The I2C and SPI buses set it for their own parts.
+                if p.kind == Kind::LineSensor {
+                    s.level = if s.volts > 2.5 && across(self, "DO", "GND") < s.volts as f64 / 2. { 1. } else { 0. };
+                } else if p.kind == Kind::LineArray {
+                    s.level = if s.volts > 2.5 && across(self, "LEDON", "GND") > 1.5 { 1. } else { 0. };
                 }
             }
             _ => {}
@@ -994,6 +1125,164 @@ mod tests {
         assert!((0.0048..0.0065).contains(&full), "{full}");
         t.duty(4, 0.5);
         assert!((t.run(0.1).parts[&l].amps / full - 0.5).abs() < 0.01);
+    }
+
+    /// A relay, the lamp on its NO contact, and a battery for the lamp.
+    fn relay(model: usize) -> (Bench, u32, u32) {
+        let mut t = Bench::new();
+        let (k, b, r, l) = (t.add(Kind::Relay, model, 0.), t.add(Kind::Battery, 0, 9.), t.add(Kind::Resistor, 0, 470.), t.add(Kind::Led, 0, 0.));
+        t.wire((k, "VCC"), (t.esp, "5V"));
+        t.wire((k, "GND"), (t.esp, "GND"));
+        t.wire((k, "IN"), (t.esp, "GPIO4"));
+        t.wire((b, "+"), (k, "COM"));
+        t.wire((k, "NO"), (r, "1"));
+        t.wire((r, "2"), (l, "A"));
+        t.wire((l, "K"), (b, "-"));
+        // The lamp's circuit is apart from the board's, as it may be with a relay.
+        (t, k, l)
+    }
+
+    #[test]
+    fn relays_switch_a_circuit_of_their_own() {
+        for (model, on, off) in [(0, 0., 1.), (1, 1., 0.)] {
+            let (mut t, k, l) = relay(model);
+            t.duty(4, on);
+            let f = t.run(0.1);
+            assert_eq!(f.parts[&k].level, 1., "model {model}");
+            assert!((0.013..0.017).contains(&f.parts[&l].amps), "{}", f.parts[&l].amps);
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            t.duty(4, off);
+            let f = t.run(0.1);
+            assert!(f.parts[&k].level == 0. && f.parts[&l].amps < 1e-6, "model {model}");
+            // Without a signal it is off, and its input does not put 5 V on the pin.
+            t.pins.insert(4, Pin::Input);
+            let f = t.run(0.1);
+            assert_eq!(f.parts[&k].level, 0., "model {model}");
+            assert!(f.gpio[&4] < 3.6, "{}", f.gpio[&4]);
+            t.duty(4, 0.5);
+            assert!(t.run(0.1).alerts.iter().any(|a| a.1.contains("PWM")));
+        }
+    }
+
+    #[test]
+    fn a_relay_needs_its_five_volts() {
+        let (mut t, k, _) = relay(1);
+        let five = t.c.wires[0].id;
+        t.c.remove(five);
+        t.wire((k, "VCC"), (t.esp, "3V3"));
+        t.duty(4, 1.);
+        let f = t.run(0.1);
+        assert_eq!(f.parts[&k].level, 0.);
+        assert!(f.alerts.iter().any(|a| a.1.contains("too little for this relay")), "{:?}", f.alerts);
+    }
+
+    fn regulator(model: usize, volts: f64, ohms: f64, seconds: f64) -> (PartState, Vec<String>) {
+        let mut t = Bench::new();
+        let (u, b, r) = (t.add(Kind::Regulator, model, 0.), t.add(Kind::Battery, 0, volts), t.add(Kind::Resistor, 0, ohms));
+        t.wire((b, "+"), (u, "IN"));
+        t.wire((b, "-"), (t.esp, "GND"));
+        t.wire((u, "GND"), (t.esp, "GND"));
+        t.wire((u, "OUT"), (r, "1"));
+        t.wire((r, "2"), (t.esp, "GND"));
+        let f = t.run(seconds);
+        (f.parts[&u], f.alerts.iter().filter(|a| a.0 == u).map(|a| a.1.clone()).collect())
+    }
+
+    #[test]
+    fn regulators_hold_their_voltage_within_their_limits() {
+        for (model, volts, out) in [(0, 7.4, 5.), (0, 24., 5.), (1, 9., 6.), (2, 5., 3.3), (3, 7.4, 5.)] {
+            for ohms in [100., 1000., 1e6] {
+                let (s, alerts) = regulator(model, volts, ohms, 0.05);
+                assert!((s.volts as f64 - out).abs() < 0.06, "{model} {volts} {ohms}: {}", s.volts);
+                assert!((s.amps as f64 - out / ohms).abs() < 0.002, "{model} {volts} {ohms}: {}", s.amps);
+                assert!(alerts.is_empty(), "{model} {volts} {ohms}: {alerts:?}");
+            }
+        }
+        // Too little at the input: the output follows below it.
+        let (s, alerts) = regulator(0, 5., 100., 0.05);
+        assert!((2.9..3.05).contains(&s.volts), "{}", s.volts);
+        assert!(alerts[0].contains("at least 7.0 V"), "{alerts:?}");
+        // More than it can give, down to a dead short.
+        for ohms in [2., 0.1] {
+            let (s, alerts) = regulator(0, 9., ohms, 3.);
+            assert!((s.amps - 1.5).abs() < 0.01 && (s.volts as f64 - 1.5 * ohms).abs() < 0.02, "{} {}", s.amps, s.volts);
+            assert!(alerts.iter().any(|a| a.contains("all it can")) && alerts.iter().any(|a| a.contains("heat")), "{alerts:?}");
+        }
+        // As long as a motor's start takes, that is fine.
+        assert!(regulator(0, 9., 2., 0.2).1.is_empty());
+        assert!(regulator(2, 24., 1000., 0.05).1[0].contains("destroys"));
+    }
+
+    #[test]
+    fn a_motor_runs_on_a_regulator_as_on_a_battery_of_its_voltage() {
+        let run = |regulated: bool, duty: f64| {
+            let mut t = Bench::new();
+            let (b, m) = (t.add(Kind::Battery, 0, if regulated { 9. } else { 6. }), t.add(Kind::DcMotor, 0, 0.));
+            let (q, d) = (t.add(Kind::NMosfet, 0, 0.), t.add(Kind::Diode, 0, 0.));
+            for (x, y) in [((b, "-"), (t.esp, "GND")), ((m, "-"), (q, "D")), ((q, "S"), (t.esp, "GND")), ((q, "G"), (t.esp, "GPIO4")),
+                ((d, "K"), (m, "+")), ((d, "A"), (m, "-"))] {
+                t.wire(x, y);
+            }
+            if regulated {
+                let u = t.add(Kind::Regulator, 1, 0.);
+                t.wire((b, "+"), (u, "IN"));
+                t.wire((u, "GND"), (t.esp, "GND"));
+                t.wire((u, "OUT"), (m, "+"));
+            } else {
+                t.wire((b, "+"), (m, "+"));
+            }
+            t.duty(4, duty);
+            t.run(1.).parts[&m].rpm
+        };
+        for duty in [0.3, 0.5, 1.] {
+            let (direct, regulated) = (run(false, duty), run(true, duty));
+            assert!(direct > 30. && (regulated / direct - 1.).abs() < 0.03, "{duty}: {direct} and {regulated}");
+        }
+    }
+
+    #[test]
+    fn line_sensors_see_dark_and_light() {
+        let mut t = Bench::new();
+        let l = t.add(Kind::LineSensor, 0, 0.);
+        for (a, b) in [("VCC", "3V3"), ("GND", "GND"), ("DO", "GPIO4"), ("AO", "GPIO34")] {
+            t.wire((l, a), (t.esp, b));
+        }
+        let mut see = |reflection: f64, threshold: f64| {
+            let p = t.c.part_mut(l).unwrap();
+            p.set_dial(0, reflection);
+            p.set_dial(1, threshold);
+            let f = t.run(0.05);
+            (f.gpio[&4], f.gpio[&34], f.parts[&l].level)
+        };
+        let (white, black) = (see(100., 50.), see(0., 50.));
+        assert!(white.0 < 0.2 && white.1 < 0.2 && white.2 == 1., "{white:?}");
+        assert!(black.0 > 3. && black.1 > 3. && black.2 == 0., "{black:?}");
+        assert!(see(40., 50.).0 > 3. && see(40., 30.).0 < 0.2, "the screw moves the switching point");
+    }
+
+    #[test]
+    fn a_line_sensor_array_follows_the_line_and_its_lights() {
+        let mut t = Bench::new();
+        let l = t.add(Kind::LineArray, 0, 0.);
+        for (a, b) in [("VCC", "3V3"), ("GND", "GND"), ("LEDON", "GPIO4"), ("1", "GPIO32"), ("4", "GPIO33"), ("5", "GPIO34"), ("8", "GPIO35")] {
+            t.wire((l, a), (t.esp, b));
+        }
+        let see = |t: &mut Bench, at: f64, width: f64| {
+            let p = t.c.part_mut(l).unwrap();
+            p.set_dial(0, at);
+            p.set_dial(1, width);
+            let f = t.run(0.05);
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            [32, 33, 34, 35].map(|g| if f.gpio[&g] > 2.8 { 'b' } else if f.gpio[&g] < 0.4 { 'w' } else { '?' }).iter().collect::<String>()
+        };
+        assert_eq!(see(&mut t, 0., 19.), "wbbw");
+        assert_eq!(see(&mut t, -33.3, 19.), "bwww");
+        assert_eq!(see(&mut t, 33.3, 19.), "wwwb");
+        assert_eq!(see(&mut t, 0., 0.), "wwww", "no line");
+        assert_eq!(see(&mut t, 0., 90.), "bbbb", "a crossing");
+        // Without its lights everything looks dark.
+        t.duty(4, 0.);
+        assert_eq!(see(&mut t, 0., 0.), "bbbb");
     }
 
     #[test]

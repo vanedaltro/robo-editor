@@ -193,6 +193,15 @@ These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, M
 - `build_flags` in `platformio.ini` are not used.
 - A library runs on your computer with your rights, just like your sketch.
 
+### Relays, voltage regulators and line sensors
+
+- **Relay module:** on with a low or a high signal, chosen as its model. Its contacts switch a circuit of their own. The coil needs 5 V. Solder warns when a 5 V module that is on with a low signal gets 3.3 V, because some of them then never switch off.
+- **Voltage regulator:** L7805, L7806 and LD1117V33 and V50. It needs a higher voltage at its input, gives only so much current, and turns the rest into heat. Solder tells you when one of these is too much. It keeps working in the simulation where a hot one would switch itself off.
+- **Line sensor TCRT5000:** DO is low over a light surface and high over a dark one, and AO rises with darkness. "Reflection" is the ground below it, and "Threshold" the screw on the board.
+- **Line sensor array QTR-8A:** eight analog outputs that rise with darkness. Move the line with "Line position", or change its width: 0 for no line, 90 mm for a crossing. LEDON low switches its lights off.
+
+Power line sensors from 3V3, since their outputs reach as high as their supply.
+
 ### Displays and motion sensors
 
 The circuit can hold an SSD1306 OLED display (128x64), an ST7735 colour display (128x160) and an MPU-6050 motion sensor. Create a "Tilt level" project to see the first and the last.

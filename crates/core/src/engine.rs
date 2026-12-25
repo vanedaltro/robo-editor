@@ -59,7 +59,7 @@ pub enum Pin {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PartState {
-    /// Brightness, loudness or throttle, 0 to 1. The I2C bus sets it for its own parts.
+    /// Brightness, loudness or throttle, 0 to 1. For a regulator its heat, 1 being all it can bear. The I2C bus sets it for its own parts.
     pub level: f32,
     /// Shaft position in degrees.
     pub angle: f32,
@@ -82,11 +82,16 @@ impl PartState {
             Kind::DcMotor | Kind::EncoderMotor => format!("{:.0} rpm, {}", self.rpm, current(self.amps)),
             Kind::Brushless => format!("{:.0} rpm", self.rpm),
             Kind::Servo => format!("{:.0}°", self.angle),
-            Kind::Oled | Kind::MotionSensor | Kind::Tft if self.volts < 2.5 => "no power".into(),
+            Kind::Relay if self.volts < 1. => "no power".into(),
+            Kind::Relay => if self.level > 0. { "on" } else { "off" }.into(),
+            Kind::Regulator => format!("{:.1} V, {}", self.volts, current(self.amps)),
+            Kind::Oled | Kind::MotionSensor | Kind::Tft | Kind::LineSensor | Kind::LineArray if self.volts < 2.5 => "no power".into(),
             Kind::Oled if self.level > 0. => format!("on, {:.0}% lit", self.level * 100.),
             Kind::Oled => "dark".into(),
             Kind::Tft if self.level > 0. => format!("on, {:.0}% bright", self.level * 100.),
             Kind::Tft => "dark".into(),
+            Kind::LineSensor => if self.level > 0. { "sees white" } else { "sees black" }.into(),
+            Kind::LineArray if self.level == 0. => "its lights are off".into(),
             Kind::MotionSensor => if self.level > 0. { "measuring" } else { "asleep" }.into(),
             _ => return None,
         })

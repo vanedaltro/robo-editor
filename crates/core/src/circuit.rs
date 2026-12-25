@@ -37,6 +37,10 @@ pub enum Kind {
     Oled,
     MotionSensor,
     Tft,
+    Relay,
+    Regulator,
+    LineSensor,
+    LineArray,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -54,6 +58,10 @@ pub enum Device {
     /// A colour display. The memory of its chip is this much larger than the glass on each
     /// side, and the order of its colours differs between makers.
     Panel { margin: (u8, u8), bgr: bool },
+    /// A relay board that switches on with a low or a high signal.
+    Relay { low: bool },
+    /// Volts out, how much more it needs at its input, the most it takes there, and its most amps.
+    Regulator { volts: f64, drop: f64, most: f64, amps: f64 },
 }
 
 #[derive(Debug)]
@@ -100,6 +108,10 @@ const MOVES: &[Value] = &[
     Value { label: "Turning", unit: "°/s", min: -360., max: 360., default: 0., live: true },
     Value { label: "Shaking", unit: "%", min: 0., max: 100., default: 0., live: true },
 ];
+/// Where the single line sensor's comparator switches. A screw on the real one.
+const THRESHOLD: &[Value] = &[Value { label: "Threshold", unit: "%", min: 5., max: 95., default: 50., live: true }];
+/// No width means no line, and a wide one is a crossing.
+const LINE_WIDTH: &[Value] = &[Value { label: "Line width", unit: "mm", min: 0., max: 90., default: 19., live: true }];
 const TWO: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 4, 0)];
 const THREE: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 1, 0), ("3", 2, 0)];
 const LEGGED: (f32, f32, f32, f32) = (-0.6, -2.6, 2.6, -0.5);
@@ -152,6 +164,12 @@ pub static SPECS: &[Spec] = &[
     spec!(MotionSensor, "Motion sensor MPU-6050", "Inputs",
         &[("VCC", 0, 0), ("GND", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0), ("XDA", 4, 0), ("XCL", 5, 0), ("AD0", 6, 0), ("INT", 7, 0)],
         (-0.7, -6.4, 7.7, -0.5), &[], v("Pitch", "°", -90., 90., 0., true)),
+    spec!(LineSensor, "Line sensor TCRT5000", "Inputs", &[("VCC", 0, 0), ("GND", 1, 0), ("DO", 2, 0), ("AO", 3, 0)],
+        (-0.6, -10., 3.6, -0.5), &[], v("Reflection", "%", 0., 100., 90., true)),
+    spec!(LineArray, "Line sensor array QTR-8A", "Inputs", &[
+        ("VCC", 0, 0), ("GND", 1, 0), ("LEDON", 2, 0), ("1", 3, 0), ("2", 4, 0), ("3", 5, 0), ("4", 6, 0), ("5", 7, 0), ("6", 8, 0),
+        ("7", 9, 0), ("8", 10, 0),
+    ], (-9.7, -5.6, 19.7, -0.5), &[], v("Line position", "mm", -45., 45., 0., true)),
     spec!(Npn, "NPN transistor", "Transistors", THREE, LEGGED, &[
         m("2N2222", &["E", "B", "C"], Device::Bjt { beta: 150., darlington: false }),
         m("BC547", &["C", "B", "E"], Device::Bjt { beta: 300., darlington: false }),
@@ -177,6 +195,18 @@ pub static SPECS: &[Spec] = &[
     spec!(PJfet, "P-channel JFET", "Transistors", THREE, LEGGED, &[
         m("2N5460", &["D", "S", "G"], Device::Jfet { idss: 0.003, vp: 2.0 }),
     ], None),
+    spec!(Regulator, "Voltage regulator", "Power", THREE, LEGGED, &[
+        m("L7805 5 V", &["IN", "GND", "OUT"], Device::Regulator { volts: 5., drop: 2., most: 35., amps: 1.5 }),
+        m("L7806 6 V", &["IN", "GND", "OUT"], Device::Regulator { volts: 6., drop: 2., most: 35., amps: 1.5 }),
+        m("LD1117V33 3.3 V", &["GND", "OUT", "IN"], Device::Regulator { volts: 3.3, drop: 1.1, most: 15., amps: 0.8 }),
+        m("LD1117V50 5 V", &["GND", "OUT", "IN"], Device::Regulator { volts: 5., drop: 1.1, most: 15., amps: 0.8 }),
+    ], None),
+    spec!(Relay, "Relay module", "Power",
+        &[("VCC", 0, 0), ("GND", 1, 0), ("IN", 2, 0), ("NC", -1, -10), ("COM", 1, -10), ("NO", 3, -10)],
+        (-2., -9.4, 4., -0.5), &[
+        m("On when IN is low", &[], Device::Relay { low: true }),
+        m("On when IN is high", &[], Device::Relay { low: false }),
+    ], None),
     spec!(DcMotor, "DC motor", "Motors", &[("+", 0, 0), ("-", 2, 0)], (-2., -6., 4., -0.6), &[], None),
     spec!(EncoderMotor, "DC motor with encoder", "Motors",
         &[("M+", 0, 0), ("M-", 1, 0), ("VCC", 2, 0), ("GND", 3, 0), ("A", 4, 0), ("B", 5, 0)], (-1., -7., 6., -0.6), &[], None),
@@ -199,7 +229,12 @@ impl Kind {
 
     /// Live values beyond `Spec::value`, for parts with several.
     pub fn more(self) -> &'static [Value] {
-        if self == Kind::MotionSensor { MOVES } else { &[] }
+        match self {
+            Kind::MotionSensor => MOVES,
+            Kind::LineSensor => THRESHOLD,
+            Kind::LineArray => LINE_WIDTH,
+            _ => &[],
+        }
     }
 
     pub fn columns(self) -> Option<i32> {
@@ -286,6 +321,17 @@ impl Part {
         let more = self.kind.more().iter().enumerate().map(|(i, v)| (*v, self.more.get(i).copied().unwrap_or(v.default)));
         let first = self.kind.spec().value.filter(|v| v.live).map(|v| (v, self.value));
         first.into_iter().chain(more).map(|(v, x)| (v, x.clamp(v.min, v.max))).collect()
+    }
+
+    /// How dark the ground is under each sensor of a line sensor array, 0 to 1.
+    /// They are 9.525 mm apart, and each sees a spot of about 6 mm.
+    pub fn darkness(&self) -> [f64; 8] {
+        let dial = |i: usize| self.dials().get(i).map_or(0., |d| d.1);
+        let (at, width) = (dial(0), dial(1));
+        std::array::from_fn(|i| {
+            let away = ((i as f64 - 3.5) * 9.525 - at).abs();
+            ((width / 2. - away) / 6. + 0.5).clamp(0., (width / 6.).min(1.))
+        })
     }
 
     /// Sets a dial by its position in `dials`, within its range.

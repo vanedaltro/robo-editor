@@ -57,6 +57,15 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
     let has = |n: usize, kind: Kind| {
         c.parts.iter().any(|p| p.kind == kind && (0..p.terminal_count(board)).any(|t| nets.of(p.id, t) == n))
     };
+    // The output of a voltage regulator, in volts.
+    let regulated = |n: usize| {
+        c.parts.iter().find_map(|p| match p.device() {
+            Device::Regulator { volts, .. } if net(p, "OUT") == n => Some(volts),
+            _ => None,
+        })
+    };
+    let fed = |n: usize| has(n, Kind::Battery) || regulated(n).is_some();
+    let supply = |n: usize| Some(n) == pads.v3 || Some(n) == pads.v5 || fed(n);
     let board_id = c.board_part().map_or(0, |b| b.id);
     use Severity::*;
 
@@ -98,7 +107,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
             Kind::Led => {
                 let (a, k) = (net(p, "A"), net(p, "K"));
                 let source = |n: usize| gpio_on(n).is_some() || Some(n) == pads.v3 || Some(n) == pads.v5 || Some(n) == pads.gnd
-                    || has(n, Kind::Battery);
+                    || fed(n);
                 if source(a) && source(k) && a != k {
                     say(p.id, Error, "This LED has no resistor, so it and the pin are overloaded. Put 220 Ω in series.".into());
                 }
@@ -161,7 +170,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 }
             }
             Kind::Ultrasonic => {
-                let v5 = pads.v5 == Some(net(p, "VCC")) || has(net(p, "VCC"), Kind::Battery);
+                let v5 = pads.v5 == Some(net(p, "VCC")) || fed(net(p, "VCC")) && regulated(net(p, "VCC")).is_none_or(|v| v > 3.6);
                 if let Some(g) = gpio_on(net(p, "ECHO")).filter(|_| v5 && !has(net(p, "ECHO"), Kind::Resistor)) {
                     say(p.id, Error, format!("ECHO puts 5 V on GPIO{g}, which tolerates 3.3 V. Use a 1 kΩ and 2 kΩ divider."));
                 }
@@ -182,7 +191,6 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
             }
             Kind::Oled | Kind::MotionSensor => {
                 let (v, g, sda, scl) = (net(p, "VCC"), net(p, "GND"), net(p, "SDA"), net(p, "SCL"));
-                let supply = |n: usize| Some(n) == pads.v3 || Some(n) == pads.v5 || has(n, Kind::Battery);
                 if Some(v) == pads.gnd && (pads.v3 == Some(g) || pads.v5 == Some(g)) {
                     say(p.id, Error, "VCC and GND are swapped, which destroys this part.".into());
                 } else if [v, g, sda, scl].iter().any(|n| wired(*n)) {
@@ -229,11 +237,83 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     say(p.id, Warning, "The simulator does not drive INT. Code that waits for it only works on a real board.".into());
                 }
             }
+            Kind::Regulator => {
+                let Device::Regulator { volts, drop, most, .. } = p.device() else { continue };
+                let (i, g, o) = (net(p, "IN"), net(p, "GND"), net(p, "OUT"));
+                if wired(o) && !(wired(i) && wired(g)) {
+                    say(p.id, Error, "This regulator needs its input (IN) and GND wired as well as its output.".into());
+                } else if wired(o) && pads.gnd.is_some_and(|n| n != g) && pads.gnd.is_some_and(wired) {
+                    say(p.id, Error, "This regulator's GND is not joined to the board's GND, so its output has no reference.".into());
+                }
+                let source = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == i).map(|q| q.value)
+                    .or((Some(i) == pads.v5).then_some(5.)).or((Some(i) == pads.v3).then_some(3.3)).or(regulated(i));
+                if let Some(v) = source {
+                    if v > most {
+                        say(p.id, Error, format!("{v} V destroys this regulator. It takes {most} V at most."));
+                    } else if v < volts + drop {
+                        say(p.id, Warning, format!("This regulator needs at least {:.1} V at IN to give {volts} V, and gets {v} V.", volts + drop));
+                    }
+                }
+                if let Some(pin) = gpio_on(o).filter(|_| volts > 3.6) {
+                    say(p.id, Error, format!("GPIO{pin} is wired to {volts} V. ESP32 pins tolerate 3.3 V."));
+                }
+                if Some(o) == pads.v3 && volts > 3.6 {
+                    say(p.id, Error, format!("{volts} V on the 3V3 pin destroys the ESP32. Use the 5V pin with 5 V."));
+                }
+                if Some(o) == pads.v5 && volts > 5.5 {
+                    say(p.id, Warning, format!("{volts} V is more than the 5V pin expects. Use a 5 V regulator."));
+                }
+            }
+            Kind::Relay => {
+                let (v, g, i) = (net(p, "VCC"), net(p, "GND"), net(p, "IN"));
+                if Some(v) == pads.gnd && supply(g) {
+                    say(p.id, Error, "VCC and GND are swapped, which destroys this part.".into());
+                } else if [v, g, i].iter().any(|n| wired(*n)) {
+                    if !wired(v) || !wired(g) {
+                        say(p.id, Error, "This relay module has no power. Wire VCC to 5V and GND to GND.".into());
+                    } else if pads.gnd != Some(g) {
+                        say(p.id, Error, "This part's GND is not joined to the board's GND, so the signal at IN has no reference.".into());
+                    }
+                    if !wired(i) {
+                        say(p.id, Warning, "IN is not connected, so nothing switches this relay.".into());
+                    }
+                }
+                if let Some(pin) = gpio_on(v) {
+                    say(p.id, Error, format!("GPIO{pin} powers this relay. A pin gives 40 mA at most and the coil takes about 70 mA. Use 5V."));
+                } else if Some(v) == pads.v3 || regulated(v).is_some_and(|v| v < 4.) {
+                    say(p.id, Warning, "3.3 V is too little for this relay's 5 V coil. Wire VCC to 5V.".into());
+                } else if let Some(pin) = gpio_on(i).filter(|_| supply(v) && p.device() == Device::Relay { low: true }) {
+                    say(p.id, Warning, format!("On some of these boards, the 3.3 V of GPIO{pin} is too little to switch the relay off, since they compare it with their 5 V. If yours stays on, use one that is on when IN is high."));
+                }
+            }
+            Kind::LineSensor | Kind::LineArray => {
+                let (v, g) = (net(p, "VCC"), net(p, "GND"));
+                let outputs: &[&str] = if p.kind == Kind::LineSensor { &["DO", "AO"] } else { &["1", "2", "3", "4", "5", "6", "7", "8"] };
+                if Some(v) == pads.gnd && supply(g) {
+                    say(p.id, Error, "VCC and GND are swapped, which destroys this part.".into());
+                } else if outputs.iter().any(|o| wired(net(p, o))) || wired(v) || wired(g) {
+                    if !wired(v) || !wired(g) {
+                        say(p.id, Error, "This part has no power, so it senses nothing. Wire VCC to 3V3 and GND to GND.".into());
+                    } else if pads.gnd != Some(g) {
+                        say(p.id, Error, "This part's GND is not joined to the board's GND, so its readings have no reference.".into());
+                    }
+                }
+                if let Some(pin) = gpio_on(v) {
+                    let amps = if p.kind == Kind::LineSensor { "about 20 mA" } else { "100 mA" };
+                    say(p.id, if p.kind == Kind::LineSensor { Warning } else { Error },
+                        format!("GPIO{pin} powers this part, which takes {amps}. A pin gives 40 mA at most; use 3V3."));
+                }
+                // Its outputs reach as high as its supply.
+                let high = pads.v5 == Some(v) || regulated(v).map_or(has(v, Kind::Battery), |v| v > 3.6);
+                let direct = outputs.iter().find_map(|o| gpio_on(net(p, o)).filter(|_| !has(net(p, o), Kind::Resistor)).map(|g| (o, g)));
+                if let Some((o, pin)) = direct.filter(|_| high) {
+                    say(p.id, Error, format!("Output {o} puts up to 5 V on GPIO{pin}, which tolerates 3.3 V. Power this part from 3V3."));
+                }
+            }
             _ => {}
         }
         if let Some(legs) = spi::legs(p.kind) {
             let (v, g) = (net(p, "VCC"), net(p, "GND"));
-            let supply = |n: usize| Some(n) == pads.v3 || Some(n) == pads.v5 || has(n, Kind::Battery);
             let mut lines = vec![(legs.sck, net(p, legs.sck)), (legs.mosi, net(p, legs.mosi))];
             for (line, n) in &lines {
                 if Some(*n) == pads.gnd || supply(*n) {
@@ -322,6 +402,56 @@ mod tests {
                 assert!(f.is_empty(), "{t:?} on {}: {f:?}", b.id);
             }
         }
+    }
+
+    #[test]
+    fn regulators_relays_and_line_sensors() {
+        let (c, b, id) = setup();
+        let with = |kind, model: usize, wires: &[(&str, &str)]| {
+            let mut c = c.clone();
+            let p = c.add(kind, 40, 40);
+            c.part_mut(p).unwrap().model = model;
+            wires.iter().for_each(|(x, y)| wire(&mut c, b, (p, x), (id, y)));
+            text(&c, b)
+        };
+        // Right ones.
+        assert_eq!(with(Kind::Relay, 1, &[("VCC", "5V"), ("GND", "GND"), ("IN", "GPIO4")]), "");
+        assert_eq!(with(Kind::Regulator, 2, &[("IN", "5V"), ("GND", "GND")]), "");
+        assert_eq!(with(Kind::LineSensor, 0, &[("VCC", "3V3"), ("GND", "GND"), ("DO", "GPIO4"), ("AO", "GPIO34")]), "");
+        assert_eq!(with(Kind::LineArray, 0, &[("VCC", "3V3"), ("GND", "GND"), ("1", "GPIO34")]), "");
+        // Wrong ones.
+        for (kind, model, wires, want) in [
+            (Kind::Relay, 0, &[("VCC", "5V"), ("GND", "GND"), ("IN", "GPIO4")][..], "too little to switch the relay off"),
+            (Kind::Relay, 1, &[("VCC", "3V3"), ("GND", "GND"), ("IN", "GPIO4")], "too little for this relay's 5 V coil"),
+            (Kind::Relay, 1, &[("VCC", "GPIO5"), ("GND", "GND"), ("IN", "GPIO4")], "GPIO5 powers this relay"),
+            (Kind::Relay, 1, &[("IN", "GPIO4")], "has no power"),
+            (Kind::Relay, 1, &[("VCC", "5V"), ("GND", "GND")], "nothing switches"),
+            (Kind::Relay, 1, &[("VCC", "GND"), ("GND", "5V")], "swapped"),
+            (Kind::Regulator, 0, &[("IN", "5V"), ("GND", "GND")], "at least 7.0 V"),
+            (Kind::Regulator, 0, &[("OUT", "3V3")], "needs its input"),
+            (Kind::Regulator, 0, &[("IN", "5V"), ("GND", "GND"), ("OUT", "GPIO4")], "GPIO4 is wired to 5 V"),
+            (Kind::Regulator, 0, &[("IN", "5V"), ("GND", "GND"), ("OUT", "3V3")], "on the 3V3 pin destroys"),
+            (Kind::LineSensor, 0, &[("VCC", "5V"), ("GND", "GND"), ("AO", "GPIO34")], "Output AO puts up to 5 V on GPIO34"),
+            (Kind::LineSensor, 0, &[("AO", "GPIO34")], "has no power"),
+            (Kind::LineArray, 0, &[("VCC", "GPIO4"), ("GND", "GND"), ("8", "GPIO34")], "takes 100 mA"),
+        ] {
+            let got = with(kind, model, wires);
+            assert!(got.contains(want), "{kind:?} {wires:?}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_regulator_counts_as_a_supply() {
+        let (mut c, b, id) = setup();
+        let (u, bat, o) = (c.add(Kind::Regulator, 40, 40), c.add(Kind::Battery, 40, 60), c.add(Kind::Oled, 40, 80));
+        c.part_mut(u).unwrap().model = 2;
+        for (x, y) in [((bat, "+"), (u, "IN")), ((bat, "-"), (id, "GND")), ((u, "GND"), (id, "GND")), ((u, "OUT"), (o, "VCC")),
+            ((o, "GND"), (id, "GND")), ((o, "SDA"), (id, "GPIO21")), ((o, "SCL"), (id, "GPIO22"))] {
+            wire(&mut c, b, x, y);
+        }
+        assert_eq!(text(&c, b), "");
+        c.part_mut(bat).unwrap().value = 24.;
+        assert!(text(&c, b).contains("24 V destroys this regulator"));
     }
 
     #[test]
