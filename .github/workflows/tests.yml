@@ -41,10 +41,12 @@ jobs:
           key: tests-${{ matrix.suite }}-${{ matrix.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: tests-${{ matrix.suite }}-${{ matrix.os }}-
       - if: matrix.suite == 'core'
-        run: cargo test --locked -p solder-core --features assistant --no-fail-fast -- --skip sim::
+        run: |
+          cargo test --locked -p solder-core --features assistant --no-fail-fast -- --skip sim::
       # They measure time, so nothing else is built or tested meanwhile.
       - if: matrix.suite == 'core' && !cancelled()
-        run: cargo test --locked -p solder-core --features assistant --lib --no-fail-fast -- sim::
+        run: |
+          cargo test --locked -p solder-core --features assistant --lib --no-fail-fast -- sim::
       - if: matrix.suite == 'desktop'
         run: cargo test --locked -p solder --no-fail-fast
       - if: matrix.suite == 'terminal'
