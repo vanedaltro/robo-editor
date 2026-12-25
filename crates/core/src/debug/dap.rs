@@ -232,8 +232,16 @@ impl Worker {
         match event {
             "initialized" => self.initialized = true,
             "stopped" => {
+                // LLDB sends one for each thread that has something to say about the same stop.
+                let known = match &self.stopped {
+                    Some(s) => weight(s),
+                    None if self.running => 0,
+                    None => TOLD,
+                };
                 self.running = false;
-                self.stopped = Some(body.clone());
+                if weight(body) >= known {
+                    self.stopped = Some(body.clone());
+                }
             }
             "exited" | "terminated" => self.leaving = true,
             "output" if text(body, "category") != "telemetry" => text(body, "output").lines().for_each(|l| self.log(l)),
@@ -304,6 +312,10 @@ impl Worker {
             None => e,
         })?;
         while !self.done() {
+            if !self.running && self.stopped.as_ref().is_some_and(|s| weight(s) < TOLD) {
+                // What matters more comes before the next answer.
+                let _ = self.call("threads", json!({}));
+            }
             if !self.running && let Some(stop) = self.stopped.take() {
                 self.report(&stop);
             } else if let Some(c) = self.queue.pop_front() {
@@ -512,6 +524,7 @@ impl Worker {
         let _ = self.call("evaluate", json!({"expression": HALTED, "context": "watch", "frameId": frame}));
         // Before the answer, which can come after the next stop.
         self.running = true;
+        self.stopped = None;
         if let Err(e) = self.call(command, json!({"threadId": thread})) {
             self.running = false;
             self.goal = None;
@@ -834,6 +847,21 @@ fn is_pause(stop: &Json) -> bool {
     match text(stop, "reason") {
         "breakpoint" | "function breakpoint" | "data breakpoint" | "instruction breakpoint" | "step" | "goto" => false,
         _ => crash(stop).is_none(),
+    }
+}
+
+/// The weight of a stop in the thread that the debugger looks at.
+const TOLD: u8 = 2;
+
+/// Which of several messages about one stop counts. A crash always does. LLDB on Linux also
+/// leaves its own trap signal in threads that only slept.
+fn weight(stop: &Json) -> u8 {
+    let trap = ["description", "text"].iter().any(|k| text(stop, k).contains("SIGTRAP"));
+    match (crash(stop).is_some(), stop["preserveFocusHint"] == true) {
+        (true, _) if !trap => 3,
+        (_, false) => TOLD,
+        (false, true) => 1,
+        (true, true) => 0,
     }
 }
 
