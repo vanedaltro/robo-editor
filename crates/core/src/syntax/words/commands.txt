@@ -1,0 +1,52 @@
+.ac Sweeps the frequency: `.ac dec 10 1 1meg`
+.alter Runs again with changes (HSPICE)
+.control Starts a script for ngspice
+.csparam Makes a parameter known to the script
+.data Table of values for a sweep (HSPICE)
+.dc Sweeps a source: `.dc V1 0 5 0.1`
+.disto Distortion: `.disto dec 10 1k 1meg`
+.else The other case of .if
+.elseif Another case of .if
+.end Ends the netlist
+.endc Ends .control
+.endif Ends .if
+.endl Ends a section of a library
+.ends Ends .subckt
+.enddata Ends .data
+.eom Ends .macro (HSPICE)
+.four Harmonics of a signal: `.four 1k v(out)`
+.func Defines a function: `.func sq(x) {x*x}`
+.global Nodes with the same name everywhere: `.global vdd`
+.hdl Loads a Verilog-A model (HSPICE)
+.ic Voltages at the start: `.ic v(out)=0`
+.if The following only if the condition is true
+.inc Reads another file, like .include
+.include Reads another file: `.include models.lib`
+.lib Reads one section of a file: `.lib models.lib tt`. With a name alone, starts a section
+.macro Starts a subcircuit (HSPICE)
+.meas Measures a result: `.meas tran t1 when v(out)=2.5`
+.measure Measures a result: `.measure tran peak max v(out)`
+.model Describes a part: `.model fast d (is=1e-14 rs=2)`
+.nodeset A first guess for the operating point: `.nodeset v(out)=2`
+.noise Noise at a node: `.noise v(out) V1 dec 10 1 1meg`
+.op Finds the operating point
+.option Settings of the simulator: `.option reltol=1e-4`
+.options Settings of the simulator: `.options reltol=1e-4`
+.param A named value: `.param rload=1k`
+.params A named value, like .param
+.plot Plots results as text
+.print Prints results as a table
+.probe Which results to keep
+.pss Periodic steady state
+.pz Poles and zeros
+.save Which results to keep: `.save v(out) i(V1)`
+.sens Sensitivity to every value
+.sp S-parameters: `.sp lin 100 1meg 1g`
+.step Runs again for each value (LTspice): `.step param r 1k 10k 1k`
+.subckt Starts a subcircuit: `.subckt name nodes param=value`
+.temp Temperature in degrees Celsius
+.tf Gain and resistances for small signals: `.tf v(out) V1`
+.title The title of the netlist
+.tran Runs over time: `.tran 1u 10m`
+.wave Writes a WAV file (LTspice)
+.width Width of the printed output

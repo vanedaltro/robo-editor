@@ -1,0 +1,124 @@
+accept_on Lets a property pass at once
+alias Joins nets into one
+always_comb Combinational logic, run when anything it reads changes
+always_ff Registers, run at the clock edge after @
+always_latch Logic with latches
+assert Checks that something holds
+assume Tells a formal tool what to take for granted
+before Order in which random values are chosen
+bind Adds an instance to a module from outside
+bins Values that a coverage point counts
+binsof Refers to bins of a coverage point
+bit One bit, 0 or 1
+break Leaves a loop
+byte Signed number of 8 bits
+chandle Pointer from C
+checker A block of assertions
+class A type with fields and methods
+clocking Times for reading and driving signals around a clock
+const Cannot change after it is set
+constraint Rules for random values
+context An imported function that may use the simulator
+continue Goes to the next turn of a loop
+cover Counts how often something happens
+covergroup Counts which values occur
+coverpoint A signal whose values are counted
+cross Counts combinations of coverage points
+dist Weights of random values
+do Loop that checks its condition at the end
+endchecker Ends checker
+endclass Ends class
+endclocking Ends clocking
+endgroup Ends covergroup
+endinterface Ends interface
+endpackage Ends package
+endprogram Ends program
+endproperty Ends property
+endsequence Ends sequence
+enum Names for values
+eventually The property holds at some time
+expect Waits for a property
+export Makes a function known to C, or a package's names to others
+extends The class that this one builds on
+extern The body is elsewhere
+final Runs once, at the end of the simulation
+first_match Only the first match of a sequence
+foreach Loop over all elements of an array
+forkjoin An extern task that several modules may answer
+global The clocking of the whole design
+iff Only if, for events and coverage
+ignore_bins Values that do not count
+illegal_bins Values that must not occur
+implements The interface classes of a class
+implies If the first holds, so must the second
+import Makes the names of a package or a function of C known
+inside Whether a value is in a list
+int Signed number of 32 bits
+interconnect Net of any type
+interface A bundle of signals to connect blocks
+intersect Two sequences of the same length
+join_any Waits for the first statement of fork
+join_none Does not wait for fork
+let A named expression
+local Only this class may use it
+logic A value of 0, 1, x or z, for registers and wires alike
+longint Signed number of 64 bits
+matches Compares with a pattern
+modport The directions of an interface as one side sees them
+nettype A net with a type and resolution of its own
+new Makes an object
+nexttime The property holds at the next clock
+null No object
+package Names that several files share
+packed Fields without gaps, as one vector
+priority One branch must match, checked in order
+program A test bench block
+property Something to hold over time
+protected Only this class and those built on it may use it
+pure Without side effects, or without a body
+rand Gets a random value
+randc Gets random values without repeating one
+randcase Chooses a branch at random
+randsequence Makes a random sequence
+ref Passed by reference
+reject_on Lets a property fail at once
+restrict Limits what a formal tool looks at
+return Ends a function with its value
+s_always Strong always
+s_eventually Strong eventually
+s_nexttime Strong nexttime
+s_until Strong until
+s_until_with Strong until_with
+sequence Events that follow each other
+shortint Signed number of 16 bits
+shortreal Floating point number of 32 bits
+soft A constraint that may give way
+solve Order in which random values are chosen
+static One for all calls or objects
+string Text
+strong The sequence must match in the end
+struct Fields that belong together
+super The class that this one builds on
+sync_accept_on accept_on at the clock
+sync_reject_on reject_on at the clock
+tagged A union that knows which field is in use
+this The object itself
+throughout Holds during a whole sequence
+timeprecision The smallest step of time
+timeunit What a time without a unit means
+type A type as a parameter, or the type of an expression
+typedef Gives a type a name
+union Fields that share their bits
+unique Exactly one branch must match
+unique0 At most one branch may match
+until Holds until another property does
+until_with Holds until another property does, that moment included
+untyped An argument of any type
+var A variable
+virtual Can be replaced in a class built on this one
+void Returns nothing
+wait_order Waits for events in this order
+weak The sequence may stay open at the end
+wildcard x and z match anything
+with Adds a condition or constraints
+within One sequence inside another

@@ -37,7 +37,7 @@ fn write(name: &str, value: &impl serde::Serialize) {
 
 pub fn load() -> Vec<PathBuf> {
     let paths: Vec<PathBuf> = read(PROJECTS);
-    paths.into_iter().filter(|p| disk::is_dir(p)).collect()
+    paths.into_iter().filter(|p| disk::is_dir(p) || disk::is_file(p)).collect()
 }
 
 pub fn add(path: &Path) {

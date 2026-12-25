@@ -10,6 +10,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [Live pins](#live-pins)
 - [What is on this board](#what-is-on-this-board)
 - [Completion, definitions and live mistakes](#completion-definitions-and-live-mistakes)
+- [Verilog and SPICE](#verilog-and-spice)
 - [Debugging on the board](#debugging-on-the-board)
 - [Debugging in the simulator](#debugging-in-the-simulator)
 - [Assistants](#assistants)
@@ -28,6 +29,7 @@ Solder opens existing projects and runs their own build tool:
 | Arduino sketch | `*.ino` | `arduino-cli` with the `esp32:esp32` core |
 | ESP-IDF | `CMakeLists.txt` | `idf.py` on the PATH |
 | Rust | `Cargo.toml` | `cargo`, `espflash`, and `espup` for chips other than the C3 |
+| Circuit files | Verilog or SPICE files and none of the above | Nothing. There is nothing to build |
 
 You do not need a terminal to get started. If PlatformIO is not on the computer when you press **Build**, **Upload** or **Debug**, Solder offers to install it into its own folder, `~/.platformio/penv`, and then goes on with what you asked for. It needs Python 3 or uv. The first build also downloads the ESP32 compiler, which is a few GB.
 
@@ -269,6 +271,28 @@ Library files open for reading only.
 
 **What it writes and runs.** Generated files stay in `.solder/lsp`. After a build, Solder runs PlatformIO once more to list the compiler flags, with a build folder of its own. It never downloads a Rust toolchain because you opened a project: if one is missing, it names the command that installs it. rust-analyzer runs a project's build scripts when you open it, so open only Rust projects you trust.
 
+## Verilog and SPICE
+
+Solder edits hardware descriptions and netlists, beside the program for a board or on their own. Open a folder that holds only such files, or a single one: `solder-cli amp.cir`, or `solder amp.cir` for the desktop app. On macOS, **Open folder** also takes a file.
+
+| Language | Files |
+| --- | --- |
+| SystemVerilog, Verilog | `.sv` `.svh` `.svi`, `.v` `.vh` |
+| Verilog-A, Verilog-AMS | `.va`, `.vams` |
+| SPICE | `.cir` `.sp` `.spi` `.spice` `.net` `.ckt` `.lib` `.mod` `.subckt` `.inc` |
+
+Other programs use some of these endings too, such as KiCad's `.net` and Coq's `.v`. Solder looks at the content and leaves those files plain.
+
+No other program is needed for this:
+
+- **Colours**, in both apps and in the browser. The desktop app also folds blocks.
+- **Completion** of keywords, system functions, dot commands and elements with a short description, and of modules, ports, parameters, signals, models, subcircuits and nodes. After `.` in an instance it lists the ports of that module.
+- **Definitions**, in other files of the project and in included files, also outside the project. Hover shows the code, the comment beside it and, for a node, the elements it connects.
+- **An outline**: Cmd/Ctrl+Shift+O in the desktop app, Ctrl+O in the terminal.
+- **Mistakes that are certain**: a `begin`, `module` or `.subckt` without its end, an element with too few nodes or an impossible first letter, a subcircuit with the wrong number of nodes, a model or subcircuit that no line makes. `solder-cli check` lists them too. Where macros, `` `ifdef `` or a file that cannot be read leave a doubt, Solder says nothing.
+
+For checks of a whole Verilog design, install [slang-server](https://github.com/hudson-trading/slang-server) or [Verible](https://github.com/chipsalliance/verible) (`verible-verilog-ls`) and put it on your PATH. Solder starts it with the first `.v` or `.sv` file, beside the server for the program. `SOLDER_VERILOG_SERVER` names a particular one. There is no server for SPICE and Verilog-A.
+
 ## Debugging on the board
 
 Solder can stop your program on the chip, step through it line by line and show its values. This works with PlatformIO projects. It has been tested with emulated ESP32 and ESP32-C3 chips, not yet with real boards or probes, and not at all on the ESP32-S3.
@@ -446,6 +470,8 @@ In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. The
 | Ctrl+N / Ctrl+O | New file / open folder |
 | Ctrl+Space or Alt+Esc | Complete |
 | F12 | Go to definition |
+| Ctrl+Shift+O | Go to a symbol in a Verilog or SPICE file |
+| Ctrl+/ | Make lines a comment, or code again |
 | F5 / Shift+F5 | Debug or continue / stop debugging |
 | F6 | Pause the program |
 | F9 | Set or remove a breakpoint |
@@ -457,12 +483,13 @@ On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
-  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
+  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
+  - `syntax.rs` says which language a file is and how to edit it, for both apps. `syntax/lex.rs` finds the words of Verilog and SPICE, `syntax/words/` lists and describes them. `index.rs` knows what is defined where, with `index/verilog.rs` and `index/netlist.rs`. To look for false alarms in real designs, run `SOLDER_CORPUS=~/designs cargo test -p solder-core --lib -- --ignored corpus --nocapture`.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
-- `crates/app`: the GPUI application. `workspace.rs` holds project state, `session.rs` builds and serial, `language.rs` completion, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
+- `crates/app`: the GPUI application. `workspace.rs` holds project state, `session.rs` builds and serial, `language.rs` completion, `colours.rs` Verilog and SPICE in the editor, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
 - `crates/app/web` and `crates/app/src/web`: the browser demo. In the core, `sketch/` interprets the sketch there, `clock.rs` and `disk.rs` stand in for the time and files of the computer. `.github/workflows/pages.yml` publishes it with the page in `site/`.
-- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands.
+- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`.
 
 See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
@@ -479,6 +506,8 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - The built-in assistant was tested against a stand-in server, not yet with OpenAI. Other programs cannot connect to the open app on Windows.
 - Completion, simulation and debugging were tested on macOS only.
 - rust-analyzer was tried on an ordinary Rust project, not yet on one for the ESP32.
+- Verilog and SPICE help reads words and lines, not the full languages. It knows no types and does not work out parameters, `generate` or macros. The language servers slang-server and Verible have not been tried; the tests use a stand-in.
+- The terminal editor gets slower with long files of any language, from about 100 KB. In long Verilog and SPICE files it leaves out colours, numbers first.
 - The terminal app cannot switch the project to another board.
 - The pin checker reads source text. It does not follow pins held in arrays or passed through function parameters.
 

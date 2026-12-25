@@ -1,11 +1,13 @@
 //! The screen: a file tree, the editor, a panel below and a line of key hints.
 
 use crate::circuit;
+use crate::colours;
 use crate::app::{App, Connection, Log, Panel, Prompt, Tone};
 use solder_core::circuit::{Circuit, Kind, Part};
 use solder_core::diagnostics::Severity;
 use solder_core::project::Node as FileNode;
 use solder_core::serial::SIMULATOR;
+use solder_core::syntax::Language;
 use std::path::Path;
 use termite::{
     BindingScope, ChartAxis, ChartDataset, ChartDatasetKind, ChartLegend, ChartLegendLimit, ChartLegendPosition, ChartNumberFormat,
@@ -34,6 +36,7 @@ pub const SHOW_CIRCUIT: u64 = 17;
 pub const NEXT_VALUE: u64 = 18;
 pub const DEFINITION: u64 = 40;
 pub const COMPLETE: u64 = 41;
+pub const OUTLINE: u64 = 42;
 
 /// Node keys. Rows of trees and lists live in their own ranges.
 pub const TABS: u64 = 100;
@@ -47,6 +50,7 @@ pub const CIRCUIT: u64 = 206;
 pub const SLIDERS: u64 = 207;
 pub const SCOPE: u64 = 208;
 pub const OFFERS: u64 = 240;
+pub const SYMBOLS: u64 = 241;
 pub const ITEMS: u64 = 1_000;
 pub const PATHS: u64 = 100_000;
 pub const INPUTS: u64 = 1_000_000;
@@ -142,6 +146,7 @@ pub fn prepare(session: &mut Session) -> Result<(), Error> {
         (function(10), RESET, "Restart board"),
         (control('q'), QUIT, "Quit"),
         (function(12), DEFINITION, "Definition"),
+        (control('o'), OUTLINE, "Outline"),
         (function(1), COMPLETE, "Complete"),
         (control(' '), COMPLETE, "Complete"),
         // What some terminals send for Ctrl+Space.
@@ -155,6 +160,7 @@ pub fn prepare(session: &mut Session) -> Result<(), Error> {
     // The C++ query only adds to the one for C.
     let query = format!("{}\n{}", tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY);
     session.define_syntax_profile("cpp", SyntaxProfile::new("cpp", "solder").query(query))?;
+    colours::prepare(session)?;
     for name in ["rust", "toml", "json", "yaml", "markdown", "python"] {
         session.define_syntax_profile(name, SyntaxProfile::new(name, "solder"))?;
     }
@@ -184,21 +190,9 @@ fn syntax_theme() -> SyntaxTheme {
 pub fn dress(editor: &mut Editor, path: &Path) {
     editor.line_numbers = true;
     editor.word_movement = true;
-    editor.indent = "  ".into();
-    let profile = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "c" | "cc" | "cpp" | "h" | "hpp" | "ino" => "cpp",
-        "rs" => {
-            editor.indent = "    ".into();
-            "rust"
-        }
-        "toml" => "toml",
-        "json" => "json",
-        "yml" | "yaml" => "yaml",
-        "md" => "markdown",
-        "py" => "python",
-        _ => "",
-    };
-    editor.syntax_profile = (!profile.is_empty()).then(|| profile.into());
+    let language = Language::of(path, editor.value());
+    editor.indent = " ".repeat(language.indent());
+    editor.syntax_profile = colours::profile(language).map(Into::into);
     // Only fails for templates and masked fields.
     let _ = editor.set_cursor_decorations(
         Some(TextStyle::new().with_background(Color::Rgb(0x16, 0x26, 0x1f))),
@@ -388,7 +382,13 @@ fn panel(app: &App) -> Node {
         let kind = if c.detail.is_empty() { String::new() } else { format!("  {}", c.detail) };
         (ITEMS + i as u64, RichText::new(vec![span(c.label.as_str(), SILK), span(kind, DIM)]))
     });
+    let symbols = app.language.symbols.iter().enumerate().map(|(i, (depth, s))| {
+        // An unnamed block has its code for a name.
+        let kind = if s.detail == s.name { String::new() } else { format!("  {}", s.what.label()) };
+        (ITEMS + i as u64, RichText::new(vec![span(format!("{}{}", "  ".repeat(*depth), s.name), SILK), span(kind, DIM)]))
+    });
     let content = match app.panel {
+        _ if !app.language.symbols.is_empty() => list(rows(app), SYMBOLS, symbols.collect()),
         _ if !app.language.offers.is_empty() => list(rows(app), OFFERS, offers.collect()),
         Panel::Problems if app.problems.is_empty() => note("No problems found in the code or the circuit."),
         Panel::Problems => {
@@ -526,6 +526,7 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
     let hints = match focus {
         Some(PROMPT) => vec![("Enter", "Accept"), ("Esc", "Cancel")],
         Some(OFFERS) => vec![("↑↓", "Choose"), ("Enter", "Insert"), ("Esc", "Cancel")],
+        Some(SYMBOLS) => vec![("↑↓", "Choose"), ("Enter", "Go there"), ("Esc", "Cancel")],
         Some(CIRCUIT) => app.circuit_hints(),
         Some(SCOPE) => app.scope_hints(),
         Some(SLIDERS) => vec![
@@ -581,6 +582,7 @@ fn editor_keys(app: &App) -> Vec<(&'static str, &'static str)> {
         ("F2", if app.sheet.open { "Code" } else { "Circuit" }),
         ("F1", "Complete"),
         ("F12", "Definition"),
+        ("^O", if app.shows_circuit_code() { "Outline" } else { "" }),
         ("^E", "Files"),
         ("^F", "Find"),
         ("^Q", "Quit"),
@@ -588,6 +590,6 @@ fn editor_keys(app: &App) -> Vec<(&'static str, &'static str)> {
         ("^P", "Port"),
         ("F10", "Restart"),
     ];
-    keys.retain(|k| !k.1.is_empty() && !(app.sheet.open && matches!(k.0, "F1" | "F12")));
+    keys.retain(|k| !k.1.is_empty() && !(app.sheet.open && matches!(k.0, "F1" | "F12" | "^O")));
     keys
 }

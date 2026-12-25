@@ -100,6 +100,8 @@ fn plan_from(project: &Project, outside: bool) -> Result<Plan, Unavailable> {
         Kind::Rust => return crate::rustsim::plan(project),
         Kind::EspIdf => return Err(Unavailable::Other(
             "Simulation runs Arduino C++ sketches and Rust programs that use esp-hal. ESP-IDF projects need a real board.".into())),
+        Kind::Hardware => return Err(Unavailable::Other(
+            "Solder simulates programs for a board, and these are circuit files without one.".into())),
         _ => {}
     }
     let compiler = find(&["c++", "g++", "clang++"], &[]).ok_or(Unavailable::Missing(Missing {

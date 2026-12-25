@@ -325,7 +325,7 @@ impl App {
                 // Escape. The interrupt key only shows how to quit.
                 Outcome::Quit => {
                     self.prompt = None;
-                    self.language.offers.clear();
+                    self.language.close_list();
                     self.confirm = None;
                     self.status = None;
                     self.show(session)?;
@@ -589,6 +589,7 @@ impl App {
         }
         self.report = pins::analyze(&files, self.project.board);
         (0..self.buffers.len()).for_each(|ix| self.language.sync(&self.buffers[ix].path, &self.text(ix, session)));
+        self.read_circuits(session);
         self.set_params(files.iter().flat_map(|(path, text)| tune::find(path, text)).collect());
         self.list_problems();
     }
@@ -632,9 +633,8 @@ impl App {
         if action != view::QUIT && action != view::SAVE {
             self.confirm = None;
         }
-        if !self.language.offers.is_empty() {
+        if self.language.close_list() {
             // The list had the focus, which would otherwise fall to the file tree.
-            self.language.offers.clear();
             self.show(session)?;
             self.focus_editor(session)?;
         }
@@ -685,10 +685,11 @@ impl App {
             view::FIND => self.ask(Prompt::Find, session)?,
             view::NEW_FILE => self.ask(Prompt::NewFile, session)?,
             view::FIND_NEXT => self.find_next(session)?,
-            view::DEFINITION | view::COMPLETE if self.sheet.open => {
+            view::DEFINITION | view::COMPLETE | view::OUTLINE if self.sheet.open => {
                 self.say("Completion and definitions work in the code. F2 goes back to it.", Tone::Hint);
             }
             view::DEFINITION | view::COMPLETE => self.ask_language(action, session),
+            view::OUTLINE => self.show_outline(session)?,
             view::RAISE => self.adjust(0.05, session),
             view::LOWER => self.adjust(-0.05, session),
             view::NEXT_VALUE => {
@@ -811,6 +812,7 @@ impl App {
                     }
                 }
                 view::BENCH => self.toggle_button((item - view::ITEMS) as u32),
+                view::SYMBOLS => self.go_to_symbol((item - view::ITEMS) as usize, session)?,
                 view::OFFERS => self.accept_offer((item - view::ITEMS) as usize, session)?,
                 _ => {}
             },
@@ -849,6 +851,10 @@ impl App {
     // ---- Build, upload and simulation ----
 
     fn start(&mut self, action: Action, session: &mut Session) -> Result<()> {
+        if let Some(why) = self.project.kind.no_program() {
+            self.say(why, Tone::Hint);
+            return Ok(());
+        }
         if let Some(job) = &self.job {
             // One key cancels. A second press of F8 must not leave half a program on the board.
             if action == Action::Build {

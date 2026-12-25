@@ -1,0 +1,25 @@
+r Resistor
+c Capacitor
+l Inductor
+sw Switch controlled by a voltage
+csw Switch controlled by a current
+urc Evenly spread RC line
+ltra Lossy line
+txl Single lossy line
+cpl Coupled lines
+d Diode
+npn Bipolar transistor, NPN
+pnp Bipolar transistor, PNP
+njf Junction FET, n channel
+pjf Junction FET, p channel
+nmf MESFET, n channel
+pmf MESFET, p channel
+nhfet HFET, n channel
+phfet HFET, p channel
+nmos MOSFET, n channel
+pmos MOSFET, p channel
+nsoi SOI MOSFET, n channel
+psoi SOI MOSFET, p channel
+vdmos Power MOSFET with three nodes
+vdmosn Power MOSFET, n channel
+vdmosp Power MOSFET, p channel

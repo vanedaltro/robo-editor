@@ -1,3 +1,4 @@
+mod circuits;
 mod commands;
 
 use crate::app::{App, Panel, press, press_with};

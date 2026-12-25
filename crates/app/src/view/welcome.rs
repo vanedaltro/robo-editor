@@ -107,7 +107,7 @@ impl Workspace {
                                         .child(div().max_w(px(420.)).truncate().child(w.parent.display().to_string()))
                                         .child(Button::new("parent").ghost().small().label("Change").on_click(cx.listener(
                                             |this, _, window, cx| {
-                                                this.pick_folder(window, cx, |this, path, _, cx| {
+                                                this.pick_folder(false, window, cx, |this, path, _, cx| {
                                                     this.welcome.parent = path;
                                                     cx.notify();
                                                 })

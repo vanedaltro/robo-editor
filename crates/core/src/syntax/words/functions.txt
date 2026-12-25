@@ -1,0 +1,57 @@
+v Voltage of a node, or between two: `v(out)`, `v(a,b)`
+i Current through a voltage source: `i(V1)`
+pulse Source: low, high, delay, rise, fall, width, period
+sin Source: offset, amplitude, frequency, delay, damping. In formulas, the sine
+exp Source: low, high, rise delay, rise time, fall delay, fall time. In formulas, e to the power of x
+pwl Source: pairs of time and value
+sffm Source: offset, amplitude, carrier, index, signal frequency
+am Source: amplitude, offset, modulating frequency, carrier, delay
+trnoise Source of noise over time
+trrandom Source of random values over time
+external Source set by another program
+poly Polynomial of controlling voltages
+table Value from pairs of points
+abs Without the sign
+acos Arc cosine
+acosh Inverse hyperbolic cosine
+agauss Random value around a mean
+asin Arc sine
+asinh Inverse hyperbolic sine
+atan Arc tangent
+atan2 Arc tangent of y / x
+atanh Inverse hyperbolic tangent
+aunif Random value, evenly spread
+ceil Rounds up
+cos Cosine
+cosh Hyperbolic cosine
+db 20 times the logarithm to base 10
+ddt Derivative over time
+floor Rounds down
+gauss Random value around a mean, by its part
+idt Integral over time
+int Cuts the fraction off
+limit Random value at one of two limits
+ln Natural logarithm
+log Natural logarithm
+log10 Logarithm to base 10
+mag Size of a complex value
+max The larger of two values
+min The smaller of two values
+nint Rounds to the nearest whole number
+ph Phase of a complex value
+pow x to the power of y
+pwr Size of x to the power of y, with the sign of x
+sgn The sign: -1, 0 or 1
+sinh Hyperbolic sine
+sqrt Square root
+tan Tangent
+tanh Hyperbolic tangent
+ternary_fcn ternary_fcn(condition, then, else)
+u 1 if x is above 0, else 0
+unif Random value, evenly spread, by its part
+uramp x if it is above 0, else 0
+vdb Size of a voltage in decibels
+vi Imaginary part of a voltage
+vm Size of a voltage
+vp Phase of a voltage
+vr Real part of a voltage

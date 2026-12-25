@@ -3,6 +3,7 @@
 use crate::board::{self, Board, Led};
 use crate::circuit::Circuit;
 use crate::disk as fs;
+use crate::syntax::Language;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -13,15 +14,23 @@ pub enum Kind {
     Arduino,
     EspIdf,
     Rust,
+    /// Verilog or SPICE files with no program for a board.
+    Hardware,
 }
 
 impl Kind {
+    /// Why there is nothing to build, upload or run on a board.
+    pub fn no_program(self) -> Option<&'static str> {
+        (self == Kind::Hardware).then_some("These are circuit files without a program for a board, so there is nothing to build. Open or create an ESP32 project for that.")
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Kind::PlatformIo => "PlatformIO",
             Kind::Arduino => "Arduino",
             Kind::EspIdf => "ESP-IDF",
             Kind::Rust => "Rust",
+            Kind::Hardware => "Circuit files",
         }
     }
 }
@@ -40,6 +49,8 @@ pub struct Project {
     pub root: PathBuf,
     pub kind: Kind,
     pub board: &'static Board,
+    /// The file that was opened instead of a folder. Its neighbours stay out of the way.
+    pub only: Option<PathBuf>,
 }
 
 const SETTINGS: &str = "solder.json";
@@ -48,10 +59,20 @@ const SKIP: &[&str] = &["target", "build", "node_modules", "managed_components",
 const SKIP_OUTSIDE_SRC: &[&str] = &["target", "build", "managed_components"];
 const MAX_FILES: usize = 5000;
 const MAX_SOURCE: u64 = 1 << 20;
+/// Extracted netlists are long.
+const MAX_CIRCUIT: u64 = 32 << 20;
 
 impl Project {
+    /// Opens a folder, or one file with Verilog or SPICE.
     pub fn open(root: &Path) -> Result<Self> {
         let root = fs::canonicalize(root).with_context(|| format!("Cannot open {}", root.display()))?;
+        if fs::is_file(&root) {
+            if !holds_hardware(&root) {
+                bail!("Solder opens single files only if they hold Verilog or SPICE. Open the project's folder instead of {}.", root.display());
+            }
+            let folder = root.parent().context("This file is in no folder")?.to_path_buf();
+            return Ok(Self { root: folder, kind: Kind::Hardware, board: &board::BOARDS[0], only: Some(root) });
+        }
         let has = |f: &str| fs::is_file(root.join(f));
         let ino = || {
             fs::read_dir(&root).is_ok_and(|d| {
@@ -66,9 +87,11 @@ impl Project {
             Kind::Arduino
         } else if has("CMakeLists.txt") {
             Kind::EspIdf
+        } else if any_file(&read_dir(&root, false, &mut MAX_FILES.clone()), &holds_hardware) {
+            Kind::Hardware
         } else {
             bail!(
-                "{} is not an ESP32 project. Solder looks for platformio.ini, Cargo.toml, an .ino sketch or CMakeLists.txt.",
+                "{} is not an ESP32 project. Solder looks for platformio.ini, Cargo.toml, an .ino sketch or CMakeLists.txt, and for Verilog or SPICE files.",
                 root.display()
             );
         };
@@ -81,11 +104,11 @@ impl Project {
             .and_then(|id| board::by_id(&id))
             .or_else(|| detect_board(&root, kind))
             .unwrap_or(&board::BOARDS[0]);
-        Ok(Self { root, kind, board })
+        Ok(Self { root, kind, board, only: None })
     }
 
     pub fn name(&self) -> String {
-        self.root.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        self.only.as_ref().unwrap_or(&self.root).file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
 
     /// Remembers the board and, for PlatformIO, updates `platformio.ini` so the
@@ -130,17 +153,25 @@ impl Project {
 
     /// Project files and folders, folders first, without build output.
     pub fn tree(&self) -> Vec<Node> {
+        if let Some(file) = &self.only {
+            return vec![Node { path: file.clone(), name: self.name(), is_dir: false, children: Vec::new() }];
+        }
         let mut budget = MAX_FILES;
         read_dir(&self.root, false, &mut budget)
     }
 
     /// Source files worth scanning for pins and tunable values.
     pub fn sources(&self) -> Vec<(PathBuf, String)> {
-        fn walk(nodes: Vec<Node>, out: &mut Vec<(PathBuf, String)>) {
+        self.sources_of(is_source)
+    }
+
+    /// The files whose name is `wanted`, with what they say.
+    pub fn sources_of(&self, wanted: fn(&Path) -> bool) -> Vec<(PathBuf, String)> {
+        fn walk(nodes: Vec<Node>, wanted: fn(&Path) -> bool, out: &mut Vec<(PathBuf, String)>) {
             for n in nodes {
                 if n.is_dir {
-                    walk(n.children, out);
-                } else if is_source(&n.path)
+                    walk(n.children, wanted, out);
+                } else if wanted(&n.path)
                     && fs::metadata(&n.path).is_ok_and(|m| m.len() < MAX_SOURCE)
                     && let Ok(text) = fs::read_to_string(&n.path)
                 {
@@ -149,17 +180,43 @@ impl Project {
             }
         }
         let mut out = Vec::new();
-        walk(self.tree(), &mut out);
+        walk(self.tree(), wanted, &mut out);
         out
     }
 
     /// The file to show first.
     pub fn main_file(&self) -> Option<PathBuf> {
+        if self.kind == Kind::Hardware {
+            return self.main_circuit();
+        }
         let sources: Vec<PathBuf> = self.sources().into_iter().map(|(p, _)| p).collect();
         let is_main = |p: &&PathBuf| p.file_stem().is_some_and(|s| s == "main");
         let is_ino = |p: &&PathBuf| p.extension().is_some_and(|e| e == "ino");
         sources.iter().find(is_main).or_else(|| sources.iter().find(is_ino)).or(sources.first()).cloned()
     }
+
+    /// The top of the design, by name, or else a netlist to simulate rather than a part of one.
+    fn main_circuit(&self) -> Option<PathBuf> {
+        if self.only.is_some() {
+            return self.only.clone();
+        }
+        let files: Vec<PathBuf> = self.sources_of(|p| Language::by_name(p).is_hardware()).into_iter()
+            .filter(|(p, text)| Language::of(p, text).is_hardware()).map(|(p, _)| p).collect();
+        let is_main = |p: &&PathBuf| p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "main" | "top"));
+        let is_whole = |p: &&PathBuf| p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cir" | "ckt" | "sp" | "spice" | "sv" | "v" | "va" | "vams"));
+        files.iter().find(is_main).or_else(|| files.iter().find(is_whole)).or(files.first()).cloned()
+    }
+}
+
+/// Whether the file is written in Verilog or SPICE, by its content if its name is not enough.
+fn holds_hardware(path: &Path) -> bool {
+    Language::by_name(path).is_hardware()
+        && fs::metadata(path).is_ok_and(|m| m.len() < MAX_CIRCUIT)
+        && fs::read_to_string(path).is_ok_and(|t| Language::of(path, &t).is_hardware())
+}
+
+fn any_file(nodes: &[Node], wanted: &dyn Fn(&Path) -> bool) -> bool {
+    nodes.iter().any(|n| if n.is_dir { any_file(&n.children, wanted) } else { wanted(&n.path) })
 }
 
 pub fn is_source(path: &Path) -> bool {
@@ -220,7 +277,7 @@ fn detect_board(root: &Path, kind: Kind) -> Option<&'static Board> {
         Kind::EspIdf => by_chip(
             fs::read_to_string(root.join("sdkconfig")).ok()?.lines().find(|l| l.starts_with("CONFIG_IDF_TARGET="))?,
         ),
-        Kind::Arduino => None,
+        Kind::Arduino | Kind::Hardware => None,
     }
 }
 
@@ -511,6 +568,38 @@ mod tests {
         let mut names: Vec<_> = p.sources().iter().map(|(p, _)| p.file_name().unwrap().to_owned()).collect();
         names.sort();
         assert_eq!(names, ["d.rs", "e.rs"]);
+    }
+
+    #[test]
+    fn circuit_files_are_a_project_as_a_folder_or_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        // These share their endings with SPICE and Verilog.
+        write("proof.v", "Require Import Arith.\nTheorem t : forall n, n = n.\n");
+        write("deep/cells.lib", "library (cells) {\n}\n");
+        assert!(Project::open(dir.path()).is_err());
+        let amp = write("deep/amp.cir", "Amplifier\nR1 a 0 1k\n.end\n");
+        write("deep/parts.lib", "* parts\n.model d d\n");
+        let p = Project::open(dir.path()).unwrap();
+        assert_eq!((p.kind, p.kind.label()), (Kind::Hardware, "Circuit files"));
+        assert!(p.main_file().unwrap().ends_with("deep/amp.cir") && p.sources().is_empty());
+        write("rtl/a.sv", "module a; endmodule\n");
+        write("rtl/top.sv", "module top; endmodule\n");
+        assert!(p.main_file().unwrap().ends_with("rtl/top.sv"));
+
+        let one = Project::open(&amp).unwrap();
+        let names: Vec<_> = one.tree().into_iter().map(|n| n.name).collect();
+        assert_eq!((one.kind, one.name().as_str(), names), (Kind::Hardware, "amp.cir", vec!["amp.cir".to_string()]));
+        assert!(one.main_file().unwrap().ends_with("deep/amp.cir") && one.root.ends_with("deep"));
+        assert!(Project::open(&dir.path().join("proof.v")).unwrap_err().to_string().contains("project's folder"));
+        // A program for a board stays what it is.
+        write("platformio.ini", "[env:x]\nboard = esp32dev\n");
+        assert_eq!(Project::open(dir.path()).unwrap().kind, Kind::PlatformIo);
     }
 
     #[test]

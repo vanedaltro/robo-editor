@@ -6,6 +6,7 @@ mod app;
 mod batch;
 mod canvas;
 mod circuit;
+mod colours;
 mod debug;
 mod identify;
 mod knobs;
