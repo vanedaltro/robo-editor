@@ -549,6 +549,25 @@ impl Workspace {
         }
     }
 
+    /// Draws the circuit of a SPICE file as a schematic beside it.
+    pub fn draw_spice(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // What is on the screen counts, also when it is not saved.
+        let open = self.tabs.iter().find(|t| t.path == path && t.dirty).map(|t| t.editor.read(cx).value().to_string());
+        let made = open.map_or_else(|| disk::read_to_string(path), Ok).map_err(|e| anyhow::anyhow!("Cannot read {}: {e}", path.display()));
+        match made.and_then(|text| drawn_from_spice(path, &text)) {
+            Ok((new, problems)) => {
+                self.refresh_tree(cx);
+                self.open_file(&new, None, window, cx);
+                if let Some(first) = problems.first() {
+                    let more = problems.len() - 1;
+                    let more = if more > 0 { format!(" (and {more} more)") } else { String::new() };
+                    window.push_notification(Notification::warning(format!("{}{more}", first.message)), cx);
+                }
+            }
+            Err(e) => self.notify_error(format!("{e:#}"), window, cx),
+        }
+    }
+
     /// Opens a schematic from anywhere.
     pub fn pick_schematic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
@@ -557,7 +576,8 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match picked {
                 Ok(Ok(Some(paths))) => match paths.into_iter().next() {
                     Some(p) if crate::schematic::is_file(&p) => this.open_file(&p, None, window, cx),
-                    Some(_) => this.notify_error("That is not a schematic. Choose a file that ends in .schem.", window, cx),
+                    Some(p) if syntax::Language::by_name(&p) == syntax::Language::Spice => this.draw_spice(&p, window, cx),
+                    Some(_) => this.notify_error("That is not a circuit. Choose a file that ends in .schem or .cir.", window, cx),
                     None => {}
                 },
                 Ok(Err(e)) => this.notify_error(format!("Could not open the file picker: {e}"), window, cx),
@@ -965,6 +985,15 @@ fn create_schematic(folder: &Path, name: &str, s: &Schematic) -> anyhow::Result<
     Ok(path)
 }
 
+/// Writes the schematic of a SPICE file beside it. Also says what could not be drawn.
+fn drawn_from_spice(path: &Path, text: &str) -> anyhow::Result<(PathBuf, Vec<solder_core::spice::Problem>)> {
+    let made = schematic::import::import(text);
+    let empty = made.schematic.sheets.iter().all(|s| s.parts.is_empty());
+    anyhow::ensure!(!empty, "There are no parts in this file. Choose one with a circuit, not only models.");
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    Ok((create_schematic(path.parent().unwrap_or(Path::new("")), &name, &made.schematic)?, made.problems))
+}
+
 /// Creates an empty file inside `root`, along with missing folders.
 fn create_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
     use std::path::Component;
@@ -979,7 +1008,7 @@ fn create_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_file, create_schematic, difference};
+    use super::{create_file, create_schematic, difference, drawn_from_spice};
     use solder_core::schematic::Schematic;
 
     #[test]
@@ -997,6 +1026,18 @@ mod tests {
         let name = |p: std::path::PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(name(create_schematic(&dir, "circuit", &Schematic::default()).unwrap()), "circuit.schem");
         assert_eq!(name(create_schematic(&dir, "circuit", &Schematic::default()).unwrap()), "circuit-2.schem");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_spice_file_becomes_a_schematic_beside_it() {
+        let dir = std::env::temp_dir().join(format!("solder-draw-{}", std::process::id()));
+        let file = dir.join("rc.cir");
+        let (new, problems) = drawn_from_spice(&file, "* rc\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1u\n.end\n").unwrap();
+        assert_eq!((new.file_name().unwrap().to_str(), problems.len()), (Some("rc.schem"), 0));
+        let s = Schematic::from_text(&std::fs::read_to_string(&new).unwrap()).unwrap();
+        assert_eq!(s.sheets[0].parts.len(), 3);
+        assert!(drawn_from_spice(&file, "* models\n.model D D(IS=1f)\n.end\n").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

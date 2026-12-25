@@ -517,6 +517,35 @@ On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
 The breadboard shows how an ESP32 is wired. For analog circuits, such as filters, amplifiers and power supplies, there are schematics: files ending in `.schem`, simulated with [ngspice](https://ngspice.sourceforge.io). Install it with `brew install ngspice` or `sudo apt install ngspice`. On Windows, unpack it so that `C:\Spice64\bin\ngspice_con.exe` exists.
 
+### In the desktop app
+
+**New schematic** is on the welcome page and in the title bar, with examples to start from. The website shows the same editor, but cannot simulate.
+
+- **Add parts** by typing: `res`, `10k`, `2n3904`, `gnd`. Enter picks one, the next click places it. Or drag from the list on the left.
+- **Wire** by dragging from a pin. Wires find their way around parts, and follow when you move one.
+- **Change a value** by double-clicking it, or in the card of the selected part. The slider under a value goes from a tenth to ten times of it. After a run, the curves follow while you drag.
+- R turns, X mirrors, P probes, Delete removes. Scroll moves, Ctrl or Cmd with scroll zooms, and the usual keys copy, paste and undo.
+
+**The SPICE text** is beside the drawing; the `<>` button shows and hides it. What you select on one side lights up on the other. Values, models and analyses can be edited there, and the drawing changes with them. Solder underlines edits that it cannot draw and says why.
+
+**Simulate** with Run or F5. The chips in the bar are the analyses: click the dot to leave one out, the words to change it, and `+` to add one or to repeat a run for several values. The lightning button runs again after each change. Afterwards, voltages and currents are on the drawing; they fade when the circuit has changed since. Click a problem to go to its part. A circuit that wants to read files outside its folder, or start programs, has to ask. The answer counts until you close the file.
+
+**Curves** open under the drawing:
+
+| To | Do this |
+| --- | --- |
+| Plot a voltage or a current | Press P, then click a net, a part or a pin of a transistor |
+| Plot the voltage between two nets | With P, Alt+click the net to measure from, then click the other |
+| Plot an expression | Type it over the list: `v(out)/v(in)`, `v(vcc,out)*i(R1)` |
+| Zoom | Scroll, or drag over a range. Over the numbers on the left, scroll changes the height |
+| Move | Scroll sideways, Shift+scroll, or drag with the right button |
+| See everything | Double-click |
+| Set cursor A and B | Click and Shift+click. The drawing shows the values at A |
+
+The measurements are for the chosen curve and for the part of it in sight. With steps, they go from the first to the last one. FFT shows the frequencies in a signal, and the arrow exports all points as CSV. The export button in the bar over the drawing writes it as SVG or SPICE code. To draw a SPICE file, use the button beside it in the list of files.
+
+### On the command line
+
 ```sh
 solder-cli spice example                      # lists circuits to start from
 solder-cli spice example rc-low-pass          # writes rc-low-pass.schem
@@ -528,6 +557,8 @@ solder-cli spice import filter.cir            # makes filter.schem from SPICE co
 ```
 
 `check` and `run` take SPICE files too. Without an analysis on the command line, those in the file run: `--op`, `--tran`, `--ac`, `--dc`, `--noise` and `--tf` replace them. `--measure all` prints everything that can be measured on a curve.
+
+### Good to know
 
 **Values** are written as in SPICE: `4.7k`, `10u`, `1meg`. `4k7`, `10 µF` and expressions such as `2*rload` work too. Careful: SPICE reads `1M` as one milliohm, and Solder warns about it.
 
@@ -546,7 +577,7 @@ solder-cli spice import filter.cir            # makes filter.schem from SPICE co
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
   - `schematic/` has schematics: symbols, editing, nets, checks, and SPICE code in both directions. `spice/` simulates and measures; the trait `Simulator` in `spice.rs` is where another simulator than ngspice fits in. [schematic-api.md](schematic-api.md) shows how a front end uses them. Tests that need ngspice are skipped without it; `SOLDER_NGSPICE` can name the program.
-- `crates/app`: the GPUI application. `workspace.rs` holds project state, `session.rs` builds and serial, `language.rs` completion, `colours.rs` Verilog and SPICE in the editor, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
+- `crates/app`: the GPUI application. `workspace.rs` holds project state, `schematic/` what the schematic editor does and `view/schematic/` how it looks, `session.rs` builds and serial, `language.rs` completion, `colours.rs` Verilog and SPICE in the editor, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
 - `crates/app/web` and `crates/app/src/web`: the browser demo. In the core, `sketch/` interprets the sketch there, `clock.rs` and `disk.rs` stand in for the time and files of the computer. `.github/workflows/pages.yml` publishes it with the page in `site/`.
 - `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, and `terminal.rs` colours and crashes. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`. `tests/screen.rs` runs the editor in a terminal of its own.
   - **Add a command:** a number and a line in `actions.rs`, and what it does in `App::act`. The key and the command list follow from that.

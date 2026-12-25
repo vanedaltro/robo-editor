@@ -7,6 +7,8 @@ use solder_core::schematic::edit::Align;
 use solder_core::schematic::models;
 use solder_core::schematic::symbols::FieldKind;
 use solder_core::spice::value;
+use std::cell::Cell;
+use std::rc::Rc;
 
 impl Schem {
     pub(super) fn render_fields(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -124,7 +126,8 @@ impl Schem {
                     // Braces hold an expression, which has no value before SPICE sees it.
                     let bad = !now.is_empty() && !now.starts_with(['{', '\'']) && value::parse(&now).is_none();
                     let input = Input::new(&i).small().suffix(div().text_xs().text_color(muted).child(f.unit));
-                    mono().child(if bad { input.border_color(theme.danger) } else { input }).into_any_element()
+                    let slider = crate::schematic::slide::slides(&now).map(|_| self.render_slider(id, f.key.clone(), n, cx));
+                    v_flex().child(mono().child(if bad { input.border_color(theme.danger) } else { input })).children(slider).into_any_element()
                 }
                 (_, Some(i)) => mono().child(Input::new(&i).small()).into_any_element(),
                 _ => continue,
@@ -133,6 +136,56 @@ impl Schem {
         }
         let extra = self.render_extra(id, cx);
         Some(card.child(head(title).child(buttons)).child(v_flex().id("fields").min_h_0().overflow_y_scroll().gap_2().children(rows).children(extra).children(findings)).into_any_element())
+    }
+
+    /// Turns a value while the curves follow. It rests in the middle, which is the value now.
+    fn render_slider(&self, part: u32, key: String, n: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let held = self.slide.as_ref().filter(|s| s.part == part && s.key == key);
+        let (on, at) = (held.is_some(), held.map_or(0., |s| s.at));
+        let (line, knob) = (theme.border, if on { theme.primary } else { theme.muted_foreground });
+        let place = Rc::new(Cell::new(gpui::Bounds::default()));
+        let (seen, weak) = (place.clone(), cx.weak_entity());
+        div()
+            .id(("slider", n))
+            .h(px(16.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Drag to change the value. After a run, the curves follow").build(window, cx))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                this.slide_from(part, &key, e.position.x.into(), f32::from(place.get().size.width) / 2., cx);
+            }))
+            .child(
+                canvas(
+                    move |b, _, _| seen.set(b),
+                    move |b, _, window, _| {
+                        let (w, y) = (b.size.width, b.origin.y + b.size.height / 2.);
+                        let middle = b.origin.x + w / 2.;
+                        let mut bar = |x, long, high: f32, c| window.paint_quad(gpui::fill(gpui::Bounds::new(gpui::point(x, y - px(high / 2.)), gpui::size(long, px(high))), c).corner_radii(px(high / 2.)));
+                        bar(b.origin.x, w, 2., line);
+                        let x = middle + (w / 2. - px(5.)) * at;
+                        bar(middle.min(x), (x - middle).abs(), 2., knob);
+                        bar(x - px(5.), px(10.), 10., knob);
+                        if on {
+                            // The mouse may leave the slider while it is held.
+                            let mover = weak.clone();
+                            window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    let _ = mover.update(cx, |this, cx| if e.pressed_button.is_some() { this.slide_to(e.position.x.into(), window, cx) } else { this.slide_end(cx) });
+                                    cx.stop_propagation();
+                                }
+                            });
+                            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    let _ = weak.update(cx, |this, cx| this.slide_end(cx));
+                                }
+                            });
+                        }
+                    },
+                )
+                .size_full(),
+            )
     }
 
     /// What a simulation says about the part.

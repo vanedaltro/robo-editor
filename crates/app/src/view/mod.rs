@@ -410,11 +410,18 @@ impl Workspace {
                     _ => IconName::File,
                 };
                 let (weak, path, folder) = (weak.clone(), PathBuf::from(item.id.as_ref()), entry.is_folder());
+                let draw = (!folder && solder_core::syntax::Language::by_name(&path) == solder_core::syntax::Language::Spice).then(|| {
+                    let (weak, path) = (weak.clone(), path.clone());
+                    Button::new(("draw", ix)).ghost().xsmall().icon(IconName::CircuitBoard).tooltip("Draw it as a schematic").on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = weak.update(cx, |this, cx| this.draw_spice(&path, window, cx));
+                    })
+                });
                 ListItem::new(ix)
                     .selected(selected)
                     .py_0p5()
                     .pl(px(8. + 14. * entry.depth() as f32))
-                    .child(h_flex().gap_2().child(Icon::new(icon).small()).child(item.label.clone()))
+                    .child(h_flex().gap_2().child(Icon::new(icon).small()).child(div().flex_1().min_w_0().truncate().child(item.label.clone())).children(draw))
                     .on_click(move |_, window, cx| {
                         if !folder {
                             let _ = weak.update(cx, |this, cx| this.open_file(&path, None, window, cx));

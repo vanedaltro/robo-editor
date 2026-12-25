@@ -295,6 +295,8 @@ impl Schem {
     pub(super) fn render_curves(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let side = self.render_traces(cx);
         let plotted = self.plotted(cx);
+        // From before the last change, like the numbers on the drawing.
+        let stale = self.stale() && self.sim.run.is_none();
         let theme = cx.theme();
         let empty = self.plots.waves.curves.is_empty();
         let tip = self.render_near(cx);
@@ -347,7 +349,8 @@ impl Schem {
                                 }
                             },
                         )
-                        .size_full(),
+                        .size_full()
+                        .when(stale, |d| d.opacity(0.5)),
                     )
                     .when(empty, |d| {
                         d.child(

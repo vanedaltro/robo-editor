@@ -48,6 +48,10 @@ pub struct Sim {
     pub form: Form,
     /// The text that was simulated last, or is now.
     asked: String,
+    /// Nobody asked for this run in particular, so it opens nothing.
+    quiet: bool,
+    /// The circuit changed during a run that was left to end.
+    again: bool,
     placed: Option<(PlacedKey, Arc<Vec<Reading>>)>,
     waiting: Task<()>,
     _check: Task<()>,
@@ -116,7 +120,7 @@ impl Sim {
             done: None,
             failed: None,
             form: Form::default(),
-            asked: String::new(),
+            asked: String::new(), quiet: false, again: false,
             placed: None,
             waiting: Task::ready(()),
             _check: if POSSIBLE { look_for(window, cx) } else { Task::ready(()) },
@@ -151,6 +155,9 @@ impl Schem {
     // ---- Running ----
 
     pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(false, window, cx);
+    }
+    fn start(&mut self, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !POSSIBLE {
             return;
         }
@@ -165,7 +172,9 @@ impl Schem {
         job.analyses = setup::wanted(&netlist.text);
         job.trust = self.sim.trust;
         self.sim.asked = netlist.text.clone();
-        if !self.sim.auto {
+        self.sim.quiet = quiet;
+        self.sim.again = false;
+        if !quiet {
             self.plots.closed = false;
         }
         self.sim.failed = None;
@@ -186,6 +195,7 @@ impl Schem {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.sim.again = false;
         self.sim.waiting = Task::ready(());
         if let Some(run) = self.sim.run.take().and_then(|mut r| r.running.take()) {
             run.cancel();
@@ -214,6 +224,10 @@ impl Schem {
                         self.panel = Some(super::Tab::Problems);
                     }
                 }
+                if std::mem::take(&mut self.sim.again) {
+                    // Not from within the task that `start` ends.
+                    cx.defer_in(window, |this, window, cx| this.simulate_along(window, cx));
+                }
             }
         }
         cx.notify();
@@ -233,7 +247,7 @@ impl Schem {
             self.show_curves(results);
         }
         let curves = !self.plots.waves.kinds().is_empty();
-        if failed && !self.sim.auto {
+        if failed && !self.sim.quiet {
             self.panel = Some(super::Tab::Problems);
         } else if !failed && matches!(self.panel, None | Some(super::Tab::Problems)) {
             self.panel = (curves && !self.plots.closed).then_some(super::Tab::Curves);
@@ -248,7 +262,8 @@ impl Schem {
 
     /// Called after each change of the drawing.
     pub(super) fn simulate_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.sim.auto || self.sim.missing().is_some() || !POSSIBLE {
+        // A slider has its own way, which does not wait for a pause.
+        if !self.sim.auto || self.slide.is_some() || self.sim.missing().is_some() || !POSSIBLE {
             return;
         }
         // Moving a part does not change what it does.
@@ -261,10 +276,22 @@ impl Schem {
                 // Half of a circuit has only errors, which the drawing shows already.
                 if !this.stage.ed.findings().iter().any(|f| f.severity == Severity::Error) {
                     // Not from within the task that `run` ends.
-                    cx.defer_in(window, |this, window, cx| this.run(window, cx));
+                    cx.defer_in(window, |this, window, cx| this.start(true, window, cx));
                 }
             });
         });
+    }
+    /// Follows a slider: one run after the other, each with the newest value. Stopping them for
+    /// every step would never give a curve.
+    pub(super) fn simulate_along(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sim.done.is_none() || self.sim.missing().is_some() || !POSSIBLE {
+            return;
+        }
+        if self.sim.run.is_some() {
+            self.sim.again = true;
+        } else if self.stage.ed.netlist().text != self.sim.asked {
+            self.start(true, window, cx);
+        }
     }
     pub fn set_auto(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.sim.auto = on;

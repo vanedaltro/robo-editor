@@ -27,6 +27,18 @@ impl Schem {
             None => Button::new("run").primary().small().icon(IconName::Play).label("Run").tooltip(about).on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
         };
         let toggle = |id: &'static str, icon: IconName, on: bool, tip: &'static str| Button::new(id).ghost().small().icon(icon).selected(on).tooltip(tip);
+        let weak = cx.weak_entity();
+        let export = Button::new("export").ghost().small().icon(IconName::Download).tooltip("Export").dropdown_menu(move |menu, _, _| {
+            let item = |text: &'static str, act: fn(&mut Schem, &mut Context<Schem>)| {
+                let weak = weak.clone();
+                PopupMenuItem::new(text).on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, act);
+                })
+            };
+            menu.item(item("Drawing as SVG, for paper", |this, cx| this.export_drawing(false, cx)))
+                .item(item("Drawing as SVG, for dark pages", |this, cx| this.export_drawing(true, cx)))
+                .item(item("SPICE code", |this, cx| this.export_netlist(cx)))
+        });
         h_flex()
             .relative()
             .h(px(38.))
@@ -57,6 +69,7 @@ impl Schem {
                 .child(toggle("auto", IconName::Zap, sim.auto, "Run again after each change").on_click(cx.listener(|this, _, window, cx| this.set_auto(!this.sim.auto, window, cx))))
                 .child(run)
             })
+            .child(export)
             .child(
                 Button::new("code")
                     .ghost()

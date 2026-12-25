@@ -164,13 +164,6 @@ impl Waves {
         self.next += 1;
         self.traces.push(Trace { id: self.next, text: text.trim().into(), color, alone: false, visible: true });
     }
-    pub fn rename(&mut self, id: u32, text: &str) -> Result<(), String> {
-        if let Some(p) = self.plots().first() {
-            expression::evaluate(p, text)?;
-        }
-        self.change(id, |t| t.text = text.trim().into());
-        Ok(())
-    }
     pub fn change(&mut self, id: u32, change: impl FnOnce(&mut Trace)) {
         if let Some(t) = self.traces.iter_mut().find(|t| t.id == id) {
             change(t);

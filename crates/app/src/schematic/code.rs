@@ -69,7 +69,7 @@ fn place(text: &str, at: usize) -> (usize, usize) {
 /// What a place in the text is about, for the drawing. Between two words it is the whole line.
 fn about(n: &Netlist, text: &str, at: usize) -> Option<Target> {
     let (line, column) = place(text, at);
-    n.at(line, column).filter(|t| !matches!(t, Target::Title)).or_else(|| n.at_line(line))
+    n.at(line, column).or_else(|| n.at_line(line)).filter(|t| !matches!(t, Target::Title))
 }
 
 impl Schem {
@@ -269,9 +269,9 @@ mod tests {
     #[test]
     fn places_in_the_text_and_lines_agree() {
         let text = "ab\ncé d\n\nx";
-        assert_eq!([0, 2, 3, 6, 8, 9].map(|at| place(text, at)), [(0, 0), (0, 2), (1, 0), (1, 3), (2, 0), (3, 0)]);
+        assert_eq!([0, 2, 3, 6, 9, 10].map(|at| place(text, at)), [(0, 0), (0, 2), (1, 0), (1, 3), (2, 0), (3, 0)]);
         assert_eq!(place(text, 999), (3, 1));
-        assert_eq!((line_start(text, 1), line_start(text, 3)), (3, 9));
+        assert_eq!((line_start(text, 1), line_start(text, 3)), (3, 10));
     }
 
     #[test]

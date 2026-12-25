@@ -9,6 +9,7 @@ pub mod quick;
 pub mod readings;
 pub mod setup;
 pub mod simulate;
+pub mod slide;
 pub mod stage;
 pub mod waves;
 
@@ -96,6 +97,7 @@ pub struct Schem {
     pub sim: Sim,
     pub panel: Option<Tab>,
     pub plots: Plots,
+    pub slide: Option<slide::Slide>,
     /// Something to tell until the next change.
     pub said: Option<SharedString>,
     /// Lit from outside of the drawing.
@@ -168,6 +170,7 @@ impl Schem {
             sim: Sim::new(folder, window, cx),
             panel: None,
             plots: Plots::new(window, cx),
+            slide: None,
             said: None,
             lit: None,
             carried: false,
@@ -657,6 +660,16 @@ impl Schem {
             "text" => s.ed.set_text(id, &text),
             _ => s.ed.set(id, key, &text),
         });
+    }
+
+    /// The open sheet as a picture for documents.
+    pub fn export_drawing(&mut self, dark: bool, cx: &mut Context<Self>) {
+        let svg = solder_core::schematic::draw::svg(self.stage.ed.schematic(), self.stage.ed.sheet_index(), dark);
+        cx.emit(Happened::Export { name: "schematic.svg", text: Cell::new(Some(gpui::Task::ready(Some(svg)))) });
+    }
+    pub fn export_netlist(&mut self, cx: &mut Context<Self>) {
+        let text = self.stage.ed.netlist().text.clone();
+        cx.emit(Happened::Export { name: "circuit.cir", text: Cell::new(Some(gpui::Task::ready(Some(text)))) });
     }
 
     // ---- Mistakes ----
