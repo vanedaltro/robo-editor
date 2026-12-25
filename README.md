@@ -10,11 +10,11 @@
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
-Write ESP32 code, draw the circuit, and run both together before you touch a wire. Then upload to the real board and look at its signals. Solder is written in Rust and comes as a desktop app and a terminal app that open the same projects.
+Write ESP32 code, draw the circuit, and run both together before you touch a wire. Then upload to the real board and look at its signals. For analog electronics there is a schematic editor that writes the SPICE code while you draw. Solder is written in Rust and comes as a desktop app and a terminal app that open the same projects.
 
 ![A simulated motor circuit on a breadboard, with live pins and the encoder and PWM signals on the scope](docs/scope.png)
 
-**[Try it in your browser](https://vanedaltro.github.io/robo-editor/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 7 MB and needs a computer. Uploading, debugging, real boards and the assistant need the desktop app.
+**[Try it in your browser](https://vanedaltro.github.io/robo-editor/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 7 MB and needs a computer. Schematics can be drawn there too. Simulating those, uploading, debugging, real boards and the assistant need the desktop app.
 
 ## Simulate the whole robot
 
@@ -36,10 +36,14 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 
 Draw a schematic and its SPICE code appears beside it as you work. Click a part to find its line, or change a value in the code and the drawing follows.
 
-- **Quick to draw.** Type `10k` for a resistor, drag from pin to pin, and see mistakes marked where they are.
-- **Simulated with [ngspice](https://ngspice.sourceforge.io):** operating point, sweeps, frequency response, time and noise.
+- **Quick to draw.** Type `10k` for a resistor and drag from pin to pin. Wires find their way around parts, and mistakes are marked where they are.
+- **Simulated with [ngspice](https://ngspice.sourceforge.io):** operating point, sweeps, frequency response, time and noise. Voltages and currents appear on the drawing.
+- **Values you can drag.** Move the slider under a value and watch the curves follow, or run a list of values at once.
 - **Curves you can question.** Click a wire to plot it, then use cursors, measurements, FFT and expressions.
-- **SPICE in and out.** Open an existing SPICE file as a schematic, or export yours.
+- **SPICE in and out.** Open an existing SPICE file as a schematic, or export yours as SPICE or SVG.
+- **In the terminal too,** with the same files: the drawing, its code and the curves.
+
+New to it? Choose **New schematic** and start from an example, such as the amplifier above. The [guide](docs/guide.md#circuits-and-spice) has the rest.
 
 ## Write, tune, measure
 
