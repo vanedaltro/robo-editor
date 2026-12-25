@@ -218,6 +218,12 @@ fn a_simulated_sketch_is_debugged_step_by_step() {
     b.key(KeySymbol::Enter);
     b.wait(20, |a| a.marks.current.as_ref().is_some_and(|c| c.1 == 8));
     assert_eq!(b.session.focused_key(), Some(view::DEBUGGER), "the keys stay in the panel");
+    // Stepping out finishes the chosen function, and nothing called this one.
+    b.keys("f");
+    b.wait(20, |a| a.status.as_ref().is_some_and(|s| s.0.contains("outermost")));
+    b.key(KeySymbol::Up);
+    b.key(KeySymbol::Enter);
+    b.wait(20, |a| a.marks.current.as_ref().is_some_and(|c| c.1 == 3));
     b.keys("f");
     b.wait(20, |a| a.stopped() && a.debug.snapshot.frame == 0 && a.debug.snapshot.selected().is_some_and(|f| f.function.contains("loop")));
     // Without breakpoints it runs until it is paused.

@@ -6,7 +6,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const SOLDER: &str = env!("CARGO_BIN_EXE_solder-cli");
@@ -16,6 +17,8 @@ struct Terminal {
     child: Child,
     ours: std::fs::File,
     sent: Receiver<Vec<u8>>,
+    /// Lets go of our end of the terminal when it is dropped.
+    reader: Option<std::sync::mpsc::Sender<()>>,
     /// Everything the editor wrote so far.
     seen: Vec<u8>,
 }
@@ -26,6 +29,9 @@ impl Terminal {
         let robot = dir.path().join("robot");
         assert!(Command::new(SOLDER).arg("new").arg(&robot).output().unwrap().status.success());
         prepare(&robot);
+        // An editor that starts between the next two steps would keep our end of this terminal.
+        static ONE: Mutex<()> = Mutex::new(());
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let (mut ours, mut theirs) = (0, 0);
         let mut window = libc::winsize { ws_col: size.0, ws_row: size.1, ws_xpixel: 0, ws_ypixel: 0 };
         let made = unsafe { libc::openpty(&mut ours, &mut theirs, std::ptr::null_mut(), std::ptr::null_mut(), &mut window) };
@@ -48,18 +54,29 @@ impl Terminal {
             })
         };
         let child = c.spawn().unwrap();
+        drop(one);
         drop(theirs);
         let (tx, sent) = channel();
         let mut from = ours.try_clone().unwrap();
+        let (reader, wanted) = channel::<()>();
         std::thread::spawn(move || {
             let mut part = [0; 65536];
-            while let Ok(n @ 1..) = from.read(&mut part) {
+            loop {
+                let mut ready = libc::pollfd { fd: from.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                unsafe { libc::poll(&mut ready, 1, 50) };
+                if wanted.try_recv() == Err(TryRecvError::Disconnected) {
+                    return;
+                }
+                if ready.revents == 0 {
+                    continue;
+                }
+                let Ok(n @ 1..) = from.read(&mut part) else { return };
                 if tx.send(part[..n].to_vec()).is_err() {
                     return;
                 }
             }
         });
-        let mut t = Self { dir, child, ours, sent, seen: Vec::new() };
+        let mut t = Self { dir, child, ours, sent, reader: Some(reader), seen: Vec::new() };
         t.until("Commands");
         t.quiet();
         t
@@ -176,6 +193,32 @@ fn a_lost_connection_keeps_the_unsaved_text() {
     t.end();
     let text = std::fs::read_to_string(t.robot().join(".solder/rescued/src/main.cpp")).unwrap();
     assert!(text.starts_with("precious "), "{text}");
+}
+
+/// The window is closed or the connection breaks. Several times, because what the editor
+/// does at that moment differs.
+#[test]
+fn it_ends_when_its_terminal_is_gone() {
+    std::thread::scope(|s| {
+        for wait in [0, 0, 7, 20, 150, 400] {
+            s.spawn(move || {
+                let mut t = Terminal::open((80, 24), &[], |_| {});
+                t.send("precious ");
+                t.quiet();
+                std::thread::sleep(Duration::from_millis(wait));
+                t.reader = None;
+                while t.sent.recv().is_ok() {}
+                t.ours = std::fs::File::open("/dev/null").unwrap();
+                let end = Instant::now() + Duration::from_secs(10);
+                while t.child.try_wait().unwrap().is_none() {
+                    assert!(Instant::now() < end, "it still runs");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let text = std::fs::read_to_string(t.robot().join(".solder/rescued/src/main.cpp")).unwrap();
+                assert!(text.starts_with("precious "), "{text}");
+            });
+        }
+    });
 }
 
 #[test]

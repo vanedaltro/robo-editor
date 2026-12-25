@@ -289,6 +289,7 @@ pub fn run(project: Project, port: Option<String>, start: assistant::Start) -> R
     // A closed terminal must not leave an upload running that nobody sees.
     let _held = Interrupts::catch();
     let mut session = Session::open(options, Theme::default()).context("this needs an interactive terminal")?;
+    terminal::watch();
     let ran = terminal::guarded(|| app.live(&mut session));
     // Nobody could be asked, as after a lost connection or a crash.
     let rescued = if app.quit { None } else { terminal::rescue(&app, &session) };
@@ -320,7 +321,7 @@ impl App {
         self.show(session)?;
         self.focus_editor(session)?;
         let mut draw = true;
-        while !self.quit && toolchain::interrupted().is_none() {
+        while !self.quit && !terminal::gone() && toolchain::interrupted().is_none() {
             // Every drawing moves the terminal's cursor, so an idle editor
             // draws nothing: over a slow connection even that adds up.
             if draw {

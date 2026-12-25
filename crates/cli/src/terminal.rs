@@ -5,6 +5,7 @@ use crate::app::{App, Tone};
 use solder_core::circuit::Circuit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use termite::{ColorDepth, ColorPolicy, Error, NoColorPreference, Session, TerminalCaret};
 
@@ -35,6 +36,40 @@ pub fn suit(session: &mut Session) -> Result<ColorDepth, Error> {
     session.set_terminal_caret(TerminalCaret::Follow)?;
     Ok(if std::env::var_os("NO_COLOR").is_some() { ColorDepth::Monochrome } else { depth })
 }
+
+/// Whether the terminal is gone, as after a lost connection.
+static GONE: AtomicBool = AtomicBool::new(false);
+
+pub fn gone() -> bool {
+    GONE.load(Ordering::SeqCst)
+}
+
+/// Notices when the terminal goes away. The library that reads the keys then reads the end
+/// of its input for ever, and neither a signal nor its time limit gets it out of there. So
+/// it is given an input that is only empty, and the editor can end and keep unsaved text.
+#[cfg(unix)]
+pub fn watch() {
+    std::thread::spawn(|| unsafe {
+        // macOS tells about a hang-up only to those who also ask for input.
+        let mut input = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        while input.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0 {
+            // Keys that wait to be read answer at once, so the pause is not left to `poll`.
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            input.revents = 0;
+            libc::poll(&mut input, 1, 250);
+        }
+        GONE.store(true, Ordering::SeqCst);
+        let mut empty = [0; 2];
+        if libc::pipe(empty.as_mut_ptr()) == 0 {
+            libc::fcntl(empty[0], libc::F_SETFL, libc::O_NONBLOCK);
+            // The other end stays open, or this would be the end of the input again.
+            libc::dup2(empty[0], 0);
+        }
+    });
+}
+
+#[cfg(not(unix))]
+pub fn watch() {}
 
 /// What went wrong while the editor had the screen, where nobody could read it.
 static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());

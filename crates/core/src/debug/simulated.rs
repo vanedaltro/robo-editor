@@ -121,7 +121,13 @@ fn adapter() -> Option<(Step, Dialect)> {
     let names: Vec<String> = ["lldb-dap".into(), "lldb-vscode".into()].into_iter()
         .chain((14..=30).rev().flat_map(|v| [format!("lldb-dap-{v}"), format!("lldb-vscode-{v}")])).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    Some((Step { program: find(&names, &[])?, args: Vec::new() }, Dialect::Lldb))
+    // LLVM for Windows brings one that cannot start without a certain version of Python.
+    let program = find(&names, &[]).filter(|p| {
+        let mut ask = crate::toolchain::command(p);
+        ask.arg("--help");
+        crate::toolchain::answer(ask, PATIENCE).is_some()
+    })?;
+    Some((Step { program, args: Vec::new() }, Dialect::Lldb))
 }
 
 /// Whether GDB of this version has the Debug Adapter Protocol.
