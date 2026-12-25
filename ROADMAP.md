@@ -4,10 +4,10 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 
 ## Most important
 
-1. **Ready-made downloads** for Mac, Windows and Linux, tested on all three.
-2. **Real Arduino libraries in the simulator.** Compile the libraries that a project names against simulated I2C and SPI, instead of rewriting them one by one.
-3. **Step debugging in the simulator.** Pause code, circuit and motors together, without a JTAG probe.
-4. **More robot parts:** stepper motors, LED strips, colour displays, LCD text displays, line and laser distance sensors, relays, voltage regulators and logic chips.
+1. **Schematics with SPICE.** Draw a circuit as a schematic, see its SPICE code beside it as you draw, and simulate it with ngspice: operating point, sweeps, frequency and time, with a viewer for the waveforms. In the desktop app and in the terminal.
+2. **Languages for chips and circuits:** SystemVerilog, Verilog, Verilog-A, Verilog-AMS and SPICE beside C, C++ and Rust.
+3. **A terminal app that keeps up,** with step debugging, the assistant and search inside the editor.
+4. **More robot parts:** stepper motors, LED strips, LCD text displays, line and laser distance sensors, relays, voltage regulators and logic chips.
 5. **Your own parts,** described in a small file that can be shared.
 
 ## What makes Solder special
@@ -23,7 +23,8 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 - Signal generator that feeds a circuit
 - Networking: MQTT, web requests and Bluetooth
 - Battery life, with sleep modes
-- Schematic view, parts list and KiCad export
+- A schematic made from the breadboard and back, parts lists, and exchange with KiCad and xschem
+- Mixed simulation: digital Verilog together with analog SPICE
 - Projects shared by a link in the browser demo
 
 **Not planned:** PCB layout, which KiCad does well; other chip families; programming with flowcharts; emulating the chip exactly.
@@ -41,7 +42,8 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 | 1. Second engine | Circuit, motors and loads solved together. The built-in solver stays, and both run the same test circuits | Electrical, rotational and event parts, which exist, and a published crate |
 | 2. Better parts | Transistors from their manufacturers' models | 0.4, Verilog-A |
 | 3. Mixed signal | Logic chips, I2C and SPI devices, and pin edges at their exact time | 0.7, digital engine |
-| 4. Multibody | Wheels, arms and joints that move and push back on the motors | After 1.0, 3-D mechanics |
+| 4. Second SPICE | Schematics simulated without ngspice, also in the browser | 0.6, SPICE exchange |
+| 5. Multibody | Wheels, arms and joints that move and push back on the motors | After 1.0, 3-D mechanics |
 
 **To settle in step 1:**
 
@@ -52,7 +54,7 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 - *Burnt parts.* Overload limits stay in Solder and are checked on the results.
 - *I2C parts.* They live in `crates/core/src/i2c.rs`, outside the engine. An engine only has to report the volts across each part.
 
-**For step 4,** `circuit.json` needs a sibling file for bodies and joints, and the app needs a 3-D view.
+**For step 5,** `circuit.json` needs a sibling file for bodies and joints, and the app needs a 3-D view.
 
 ## Loose ends
 

@@ -3,7 +3,6 @@ name: Downloads
 on:
   push:
     tags: ["v*"]
-    branches: [downloads]
   workflow_dispatch:
 permissions:
   contents: read
