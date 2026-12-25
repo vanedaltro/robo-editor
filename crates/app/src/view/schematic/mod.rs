@@ -4,11 +4,13 @@ mod fields;
 mod paint;
 mod palette;
 mod simulate;
+mod waves;
 
 pub use palette::Palette;
 
 use super::mono;
 use crate::bench::{Redo, Undo};
+use crate::schematic::probe::Probe;
 use crate::schematic::stage::{Ghost, Tool, Words};
 use crate::schematic::*;
 use gpui::prelude::*;
@@ -329,6 +331,24 @@ impl Schem {
             .child(stage)
             .when(empty, |d| d.child(self.render_empty(cx)))
             .child(tools)
+            .children(self.when().filter(|_| self.sim.numbers).map(|when| {
+                let theme = cx.theme();
+                h_flex()
+                    .absolute()
+                    .top(px(10.))
+                    .left(px(10.))
+                    .px_2()
+                    .py_0p5()
+                    .gap_1p5()
+                    .rounded(theme.radius)
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(div().size(px(6.)).rounded_full().bg(theme.primary))
+                    .child(when)
+            }))
             .children(card)
             .children(tip)
             .children(inline)
@@ -414,7 +434,18 @@ impl Schem {
         let probing = matches!(self.stage.tool, Tool::Probe);
         let over = self.stage.hover.and_then(|h| self.stage.called(h));
         match over {
-            Some(o) if probing => format!("Click to plot {o}").into(),
+            Some(_) if probing && self.stage.hover.is_some() => {
+                let what = self.stage.hover.and_then(|h| self.probed(h));
+                match what {
+                    Some(Probe::Net(n)) => match &self.plots.against {
+                        Some(a) => format!("Click to plot v({n},{a})"),
+                        None => format!("Click to plot v({n}), Alt-click to measure from it"),
+                    },
+                    Some(Probe::Current(t)) => format!("Click to plot {t}"),
+                    None => "No single current here. Click a pin or a wire".into(),
+                }
+                .into()
+            }
             Some(o) => o.into(),
             None if probing => "Click a net for its voltage or a part for its current. Esc ends".into(),
             None => match self.stage.ed.selection.len() {

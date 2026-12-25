@@ -3,11 +3,14 @@
 
 pub mod camera;
 pub mod code;
+pub mod plotting;
+pub mod probe;
 pub mod quick;
 pub mod readings;
 pub mod setup;
 pub mod simulate;
 pub mod stage;
+pub mod waves;
 
 use crate::bench;
 use gpui::{
@@ -17,6 +20,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use code::Code;
 use simulate::Sim;
+use plotting::Plots;
 use quick::{Choice, Thing, choices};
 use solder_core::clock::Instant;
 use solder_core::pins::Severity;
@@ -37,6 +41,8 @@ actions!(schematic, [Copy, Cut, Paste, Duplicate, SelectAll, Fit, Previous, Next
 pub enum Happened {
     /// The circuit is not what it was.
     Changed,
+    /// The user wants a file of this, under this name to start with.
+    Export { name: &'static str, text: Cell<Option<gpui::Task<Option<String>>>> },
 }
 
 /// The line for adding parts by typing.
@@ -67,6 +73,7 @@ pub struct Fields {
 /// What the panel under the drawing shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
+    Curves,
     Problems,
     Log,
 }
@@ -88,6 +95,7 @@ pub struct Schem {
     pub show_code: Option<bool>,
     pub sim: Sim,
     pub panel: Option<Tab>,
+    pub plots: Plots,
     /// Something to tell until the next change.
     pub said: Option<SharedString>,
     /// Lit from outside of the drawing.
@@ -159,6 +167,7 @@ impl Schem {
             show_code: None,
             sim: Sim::new(folder, window, cx),
             panel: None,
+            plots: Plots::new(window, cx),
             said: None,
             lit: None,
             carried: false,
@@ -220,7 +229,7 @@ impl Schem {
                 self.act(window, cx, |s| s.enter(part));
             }
             Act::Say(text) => self.said = Some(text.into()),
-            Act::Plot { .. } => {}
+            Act::Plot { hit, against } => self.plot(hit, against, cx),
         }
         cx.notify();
     }
@@ -384,12 +393,6 @@ impl Schem {
     pub fn toggle_code(&mut self, _: &ToggleCode, window: &mut Window, cx: &mut Context<Self>) {
         self.show_code = Some(!self.show_code.unwrap_or(false));
         window.focus(&self.focus, cx);
-        cx.notify();
-    }
-    pub fn toggle_probe(&mut self, cx: &mut Context<Self>) {
-        let on = matches!(self.stage.tool, Tool::Probe);
-        self.stage.idle();
-        self.stage.tool = if on { Tool::Select } else { Tool::Probe };
         cx.notify();
     }
     pub fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -869,8 +869,10 @@ impl Workspace {
     /// Asks where to save a text, and does.
     #[cfg(not(target_family = "wasm"))]
     pub fn export(&mut self, name: &'static str, text: gpui::Task<Option<String>>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = &self.project else { return };
-        let path = cx.prompt_for_new_path(&p.root, Some(name));
+        // A schematic can be open without a project.
+        let beside = self.active_tab().and_then(|t| t.path.parent()).map(|p| p.to_path_buf());
+        let Some(folder) = self.project.as_ref().map(|p| p.root.clone()).or(beside) else { return };
+        let path = cx.prompt_for_new_path(&folder, Some(name));
         cx.spawn_in(window, async move |this, cx| {
             let Some(text) = text.await else { return };
             let picked = path.await;

@@ -502,9 +502,14 @@ impl Workspace {
         let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let schem = cx.new(|cx| Schem::new(schematic, folder, window, cx));
         let editor = schem.read(cx).code.editor.clone();
-        let change = cx.subscribe(&schem, |this, schem, event, cx| {
-            let Happened::Changed = event;
-            if let Some(tab) = this.tabs.iter_mut().find(|t| t.schematic.as_ref() == Some(&schem)) {
+        let change = cx.subscribe_in(&schem, window, |this, schem, event, window, cx| {
+            if let Happened::Export { name, text } = event {
+                if let Some(text) = text.take() {
+                    this.export(name, text, window, cx);
+                }
+                return;
+            }
+            if let Some(tab) = this.tabs.iter_mut().find(|t| t.schematic.as_ref() == Some(schem)) {
                 let s = schem.read(cx);
                 // A handmade file may be written in another way, which is no change.
                 tab.dirty = s.text() != tab.saved && Schematic::from_text(&tab.saved).ok().as_ref() != Some(&**s.stage.ed.schematic());

@@ -80,10 +80,13 @@ impl Names<'_> {
 
 /// The state at one place of the axis, such as a moment.
 pub fn at(plot: &Plot, x: f64) -> Operating {
-    let Some(axis) = plot.axis.as_ref().map(|a| a.data.magnitudes()) else { return plot.operating() };
+    let axis = match plot.axis.as_ref().map(|a| &a.data) {
+        Some(Data::Real(x)) => x,
+        _ => return plot.operating(),
+    };
     let vectors = plot.vectors.iter().filter_map(|v| {
         let Data::Real(y) = &v.data else { return None };
-        Some(Vector { name: v.name.clone(), unit: v.unit.clone(), data: Data::Real(vec![measure::value_at(&axis, y, x)?]) })
+        Some(Vector { name: v.name.clone(), unit: v.unit.clone(), data: Data::Real(vec![measure::value_at(axis, y, x)?]) })
     });
     Plot { vectors: vectors.collect(), axis: None, kind: plot.kind, title: String::new(), step: Vec::new() }.operating()
 }
@@ -205,7 +208,8 @@ impl Taken {
 
     /// The first of the best places, which is taken from then on. None if a text would be covered.
     fn find(&mut self, spots: &[(P, Side)], text: &str) -> Option<(P, Side)> {
-        let wide = text.chars().count() as f32 * LETTER * SIZE;
+        // Room for the longest one, so that it stays while the number changes.
+        let wide = text.chars().count().max(7) as f32 * LETTER * SIZE;
         let area = |((x, y), side): (P, Side)| {
             let l = match side { Side::Left => x, Side::Centre => x - wide / 2., Side::Right => x - wide };
             (l, y - 0.5, l + wide, y + 0.5)

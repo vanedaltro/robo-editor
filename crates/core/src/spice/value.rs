@@ -100,7 +100,8 @@ pub fn show(v: f64, unit: &str) -> String {
     match (unit, ending) {
         ("", e) => format!("{}{e}", &text[..cut]),
         ("°" | "%", _) => format!("{:.1}{unit}", v),
-        ("dB", _) => format!("{v:.2} dB"),
+        // Adding zero takes the sign from what rounds to nothing.
+        ("dB", _) => format!("{:.2} dB", (v * 100.).round() / 100. + 0.),
         _ => format!("{} {ending}{unit}", &text[..cut]),
     }
 }
@@ -132,6 +133,11 @@ pub fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_has_no_sign() {
+        assert_eq!((show(-0.001, "dB"), show(-3.0103, "dB")), ("0.00 dB".into(), "-3.01 dB".into()));
+    }
 
     #[test]
     fn reads_every_ending() {

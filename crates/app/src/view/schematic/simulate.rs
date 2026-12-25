@@ -44,7 +44,13 @@ impl Schem {
                 d.child(Button::new("troubles").ghost().small().icon(Icon::new(IconName::TriangleAlert).text_color(c)).label(n.to_string()).selected(self.panel == Some(Tab::Problems)).tooltip("Problems of the circuit").on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Tab::Problems, cx))))
             })
             .when(POSSIBLE, |d| {
-                d.when(sim.done.is_some(), |d| d.child(toggle("numbers", IconName::Gauge, sim.numbers, if stale { "Voltages and currents on the drawing. They are from before the last change" } else { "Voltages and currents on the drawing" }).on_click(cx.listener(|this, _, _, cx| {
+                d.when(self.plots.waves.results.is_some(), |d| {
+                    d.child(toggle("curves-button", IconName::AudioWaveform, self.panel == Some(Tab::Curves), "Curves of the last run").on_click(cx.listener(|this, _, _, cx| {
+                        this.plots.closed = this.panel == Some(Tab::Curves);
+                        this.toggle_panel(Tab::Curves, cx);
+                    })))
+                })
+                .when(sim.done.is_some(), |d| d.child(toggle("numbers", IconName::Gauge, sim.numbers, if stale { "Voltages and currents on the drawing. They are from before the last change" } else { "Voltages and currents on the drawing" }).on_click(cx.listener(|this, _, _, cx| {
                     this.sim.numbers = !this.sim.numbers;
                     cx.notify();
                 }))))
@@ -212,9 +218,11 @@ impl Schem {
         let panel = self.panel?;
         let troubles = self.troubles();
         let body = match panel {
+            Tab::Curves => self.render_curves(cx).into_any_element(),
             Tab::Problems => self.render_problems(cx).into_any_element(),
             Tab::Log => self.render_log(cx).into_any_element(),
         };
+        let tools = (panel == Tab::Curves).then(|| self.render_curve_tools(cx));
         let theme = cx.theme();
         let tab = |id: &'static str, label: String, tab: Tab| {
             let on = panel == tab;
@@ -244,10 +252,15 @@ impl Schem {
             .text_sm()
             .border_b_1()
             .border_color(theme.border)
+            .when(self.plots.waves.results.is_some(), |d| d.child(tab("tab-curves", "Curves".into(), Tab::Curves)))
             .child(tab("tab-problems", if count > 0 { format!("Problems {count}") } else { "Problems".into() }, Tab::Problems))
             .when(self.sim.done.is_some(), |d| d.child(tab("tab-log", "Log".into(), Tab::Log)))
-            .child(div().flex_1())
+            .map(|d| match tools {
+                Some(t) => d.child(div().w(px(8.))).child(t),
+                None => d.child(div().flex_1()),
+            })
             .child(Button::new("close-panel").ghost().xsmall().icon(IconName::X).tooltip("Close this panel").on_click(cx.listener(|this, _, _, cx| {
+                this.plots.closed = true;
                 this.panel = None;
                 cx.notify();
             })));

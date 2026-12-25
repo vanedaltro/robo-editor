@@ -185,15 +185,23 @@ pub fn sources(ed: &mut Editor) -> Vec<String> {
     out
 }
 
-/// The nets of the main sheet that somebody named, outputs first.
+/// The nets of the main sheet that somebody named, outputs first and supplies last.
 pub fn named_nets(ed: &mut Editor) -> Vec<String> {
+    named(ed).into_iter().map(|n| n.0).collect()
+}
+/// Those worth a curve without being asked for: a supply is only a straight line.
+pub fn signals(ed: &mut Editor) -> Vec<String> {
+    named(ed).into_iter().filter(|n| !n.1).map(|n| n.0).collect()
+}
+/// Their names, and whether each is a supply.
+fn named(ed: &mut Editor) -> Vec<(String, bool)> {
     let n = ed.netlist();
     let main = &ed.schematic().sheets[0];
     let output = |l: &u32| main.label(*l).is_some_and(|l| l.kind == LabelKind::Output || l.text.to_lowercase().starts_with("out"));
     let supply = |l: &u32| main.label(*l).is_some_and(|l| l.kind == LabelKind::Power);
     let mut nets: Vec<_> = n.connections[0].nets.iter().filter(|n| n.named && n.name != "0").collect();
     nets.sort_by_key(|n| (n.labels.iter().any(supply), !n.labels.iter().any(output)));
-    nets.into_iter().map(|n| n.name.clone()).collect()
+    nets.into_iter().map(|n| (n.name.clone(), n.labels.iter().any(supply))).collect()
 }
 
 /// A new analysis that already makes sense for the circuit.
@@ -324,6 +332,13 @@ mod tests {
         assert!(set(&mut a, "uic", ""));
         assert_eq!(a.to_string(), ".tran {tstep} 20ms 0 1u");
         assert_eq!(title(&a), "Transient 20 ms");
+    }
+
+    #[test]
+    fn outputs_come_first() {
+        let mut ed = ed("amplifier");
+        assert_eq!((named_nets(&mut ed).first().unwrap().as_str(), named_nets(&mut ed).last().unwrap().as_str()), ("out", "VCC"));
+        assert!(!signals(&mut ed).contains(&"VCC".to_string()));
     }
 
     #[test]

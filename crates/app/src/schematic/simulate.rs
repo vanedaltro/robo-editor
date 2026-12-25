@@ -11,7 +11,7 @@ use solder_core::pins::Severity;
 use solder_core::schematic::check::Finding;
 use solder_core::schematic::netlist::{Netlist, Target};
 use solder_core::schematic::{Setup, pt};
-use solder_core::spice::{self, Event, Failure, Job, Operating, Permission, Problem, Results, Running, Simulator, Step, Trust, Unavailable};
+use solder_core::spice::{self, Event, Failure, Job, Operating, Permission, PlotKind, Problem, Results, Running, Simulator, Step, Trust, Unavailable, value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -165,6 +165,9 @@ impl Schem {
         job.analyses = setup::wanted(&netlist.text);
         job.trust = self.sim.trust;
         self.sim.asked = netlist.text.clone();
+        if !self.sim.auto {
+            self.plots.closed = false;
+        }
         self.sim.failed = None;
         // Events come from another thread, or in a browser before `start` returns.
         let (tell, mut heard) = futures::channel::mpsc::unbounded();
@@ -226,10 +229,14 @@ impl Schem {
         }
         // Without a result, the last good one is more use than none. The problems are new in any case.
         self.sim.done = Some(Done { number, results: results.clone(), netlist });
+        if !nothing {
+            self.show_curves(results);
+        }
+        let curves = !self.plots.waves.kinds().is_empty();
         if failed && !self.sim.auto {
             self.panel = Some(super::Tab::Problems);
-        } else if !failed && self.panel == Some(super::Tab::Problems) {
-            self.panel = None;
+        } else if !failed && matches!(self.panel, None | Some(super::Tab::Problems)) {
+            self.panel = (curves && !self.plots.closed).then_some(super::Tab::Curves);
         }
     }
 
@@ -301,9 +308,29 @@ impl Schem {
         }
     }
 
+    /// The first cursor, if it is on curves over time.
+    pub fn moment(&self) -> Option<f64> {
+        let w = &self.plots.waves;
+        w.cursors[0].filter(|_| self.panel == Some(super::Tab::Curves) && w.kind == Some(PlotKind::Tran) && !w.spectrum)
+    }
+
+    /// What the numbers on the drawing are for, unless that is the whole circuit at rest.
+    pub fn when(&self) -> Option<String> {
+        let results = &self.sim.done.as_ref()?.results;
+        let moment = self.moment().map(|x| format!("cursor A, {}", value::show(x, "s")));
+        // The first of the steps is the one that is found.
+        let step = results.plots.first().filter(|p| !p.step.is_empty()).map(|p| p.step.iter().map(|(n, v)| format!("{n} = {}", value::format_with(*v, 4))).collect::<Vec<_>>().join(", "));
+        let all: Vec<String> = moment.into_iter().chain(step).collect();
+        (!all.is_empty()).then(|| format!("Values at {}", all.join(", ")))
+    }
+
     /// The voltages and currents to show: at rest, or at the first cursor of the curves.
     pub fn state(&self) -> Option<Operating> {
-        self.sim.done.as_ref()?.results.operating()
+        let results = &self.sim.done.as_ref()?.results;
+        match self.moment() {
+            Some(x) => results.plot(PlotKind::Tran).map(|p| readings::at(p, x)),
+            None => results.operating(),
+        }
     }
 
     pub fn readings(&mut self) -> Arc<Vec<Reading>> {
@@ -311,7 +338,7 @@ impl Schem {
             return Arc::default();
         }
         let Some(number) = self.sim.done.as_ref().map(|d| d.number) else { return Arc::default() };
-        let key = (self.stage.ed.revision(), self.stage.ed.sheet_index(), self.way(), number, None);
+        let key = (self.stage.ed.revision(), self.stage.ed.sheet_index(), self.way(), number, self.moment().map(f64::to_bits));
         if let Some((k, r)) = &self.sim.placed && *k == key {
             return r.clone();
         }
