@@ -1,6 +1,6 @@
 //! Editing circuit.json in the terminal: keys, mouse, undo and the file.
 
-use crate::app::{App, Connection, Prompt, Tone};
+use crate::app::{App, Connection, Prompt, Tone, View};
 use crate::canvas::{Canvas, HELP, Hit, Spot, Tool, WIRE_NAMES, end_name, ghost, menu, part_title, things_at, wire_ink};
 use crate::view::{self, COPPER, DIM, RED, SILK, severity_color};
 use anyhow::Result;
@@ -18,8 +18,6 @@ const MARGIN: i32 = 20;
 
 /// The circuit view. The circuit itself is `App::circuit`.
 pub struct Sheet {
-    /// The view stands in place of the code.
-    pub open: bool,
     pub cursor: Spot,
     /// A part or wire id.
     pub selected: Option<u32>,
@@ -64,7 +62,6 @@ fn set_setting(p: &mut Part, ix: usize, to: f64) {
 impl Sheet {
     pub fn new(app_board: &'static solder_core::board::Board) -> Self {
         Self {
-            open: false,
             cursor: (0, 0),
             selected: None,
             tool: Tool::None,
@@ -134,6 +131,16 @@ impl App {
         let known = |id: &u32| self.circuit.as_ref().is_some_and(|c| c.part(*id).is_some() || c.wires.iter().any(|w| w.id == *id));
         self.sheet.selected = self.sheet.selected.filter(known);
         self.circuit_edited();
+    }
+
+    /// The project got another board, which may have fewer legs.
+    pub fn retarget_circuit(&mut self, board: &'static solder_core::board::Board) {
+        self.load_circuit();
+        self.sheet.canvas.update(|c| c.board = board);
+        if let Some(c) = &mut self.circuit {
+            c.prune(board);
+            self.save_circuit();
+        }
     }
 
     pub fn circuit_dirty(&self) -> bool {
@@ -833,8 +840,8 @@ impl App {
     pub fn toggle_circuit(&mut self, session: &mut Session) -> Result<()> {
         self.finish_move();
         self.prompt = None;
-        self.sheet.open = !self.sheet.open;
-        if self.sheet.open && self.sheet.selected.is_none() {
+        self.view = if self.view == View::Code { View::Circuit } else { View::Code };
+        if self.view == View::Circuit && self.sheet.selected.is_none() {
             // Start at the board, where most wires begin.
             let board = self.circuit.as_ref().and_then(|c| c.board_part()).map(|p| p.id);
             if let Some(id) = board {

@@ -1,39 +1,19 @@
 //! The screen: a file tree, the editor, a panel below and a line of key hints.
 
+use crate::actions::{self, LOWER, NEXT_VALUE, QUIT, RAISE, SHOW_CIRCUIT};
+use crate::app::{App, Connection, Log, Panel, Prompt, Tone, View};
 use crate::circuit;
-use crate::app::{App, Connection, Log, Panel, Prompt, Tone};
 use solder_core::circuit::{Circuit, Kind, Part};
 use solder_core::diagnostics::Severity;
 use solder_core::project::Node as FileNode;
-use solder_core::serial::SIMULATOR;
+use solder_core::serial::{SIMULATED_BOARD, SIMULATOR};
 use std::path::Path;
 use termite::{
     BindingScope, ChartAxis, ChartDataset, ChartDatasetKind, ChartLegend, ChartLegendLimit, ChartLegendPosition, ChartNumberFormat,
     ChartPresentation, ChartTickFormat, ChartTicks, Choice, ChoiceItem, ChoiceKind, Color, EditMode, Editor, EditorWidget, Error,
-    KeyBinding, KeySymbol, LogView, Modifiers, Node, RichText, Session, Shortcut, SyntaxProfile, SyntaxTheme,
+    KeyBinding, KeySymbol, LogView, Modifiers, Node, Rect, RichText, Session, Shortcut, SyntaxProfile, SyntaxTheme,
     SystemCommands, TextSpan, TextStyle, Tree, TreeChildren, TreeEntry, Widget,
 };
-
-pub const SAVE: u64 = 1;
-pub const BUILD: u64 = 2;
-pub const UPLOAD: u64 = 3;
-pub const SIMULATE: u64 = 4;
-pub const CONNECT: u64 = 5;
-pub const NEXT_PANEL: u64 = 6;
-pub const FOCUS_FILES: u64 = 7;
-pub const NEXT_FILE: u64 = 8;
-pub const FIND: u64 = 9;
-pub const FIND_NEXT: u64 = 10;
-pub const NEW_FILE: u64 = 11;
-pub const PORT: u64 = 12;
-pub const RESET: u64 = 13;
-pub const RAISE: u64 = 14;
-pub const LOWER: u64 = 15;
-pub const QUIT: u64 = 16;
-pub const SHOW_CIRCUIT: u64 = 17;
-pub const NEXT_VALUE: u64 = 18;
-pub const DEFINITION: u64 = 40;
-pub const COMPLETE: u64 = 41;
 
 /// Node keys. Rows of trees and lists live in their own ranges.
 pub const TABS: u64 = 100;
@@ -46,10 +26,18 @@ const MONITOR: u64 = 205;
 pub const CIRCUIT: u64 = 206;
 pub const SLIDERS: u64 = 207;
 pub const SCOPE: u64 = 208;
+pub const PICKER: u64 = 209;
+pub const DEBUGGER: u64 = 210;
+/// The assistant asks before it does something.
+pub const QUESTION: u64 = 211;
+const TALK: u64 = 212;
+pub const SCREENS: u64 = 213;
 pub const OFFERS: u64 = 240;
 pub const ITEMS: u64 = 1_000;
 pub const PATHS: u64 = 100_000;
 pub const INPUTS: u64 = 1_000_000;
+/// Fields to ask the assistant in.
+pub const QUESTIONS: u64 = 1_500_000;
 pub const EDITORS: u64 = 2_000_000;
 
 pub const COPPER: Color = Color::Rgb(0xe3, 0xb0, 0x62);
@@ -68,6 +56,13 @@ const CSS: &str = "
     #files { width: 24; height: 1fr; border: round #2a6a50; border-title-color: #8aa396; }
     #code { width: 1fr; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
     #files:focus, #code:focus { border: round #e3b062; }
+    .m4 { padding: 0 0 0 4; }
+    .m5 { padding: 0 0 0 5; }
+    .m6 { padding: 0 0 0 6; }
+    .m7 { padding: 0 0 0 7; }
+    .m8 { padding: 0 0 0 8; }
+    .m9 { padding: 0 0 0 9; }
+    .m10 { padding: 0 0 0 10; }
     #tabs { height: 1; background: #10201a; }
     .tab { width: auto; height: 1; padding: 0 1; background: #10201a; color: #8aa396; }
     .tab:focus { color: #e8efe6; }
@@ -81,6 +76,9 @@ const CSS: &str = "
     #status { height: 1; }
     #keys { height: 1; background: #10201a; }
 ";
+
+/// As the stylesheet has it.
+const FILES_WIDTH: u16 = 24;
 
 fn ink(color: Color) -> TextStyle {
     TextStyle::new().with_foreground(color)
@@ -110,46 +108,19 @@ pub fn severity_color(s: Severity) -> Color {
 }
 
 pub fn port_name(port: &str) -> String {
-    if port == SIMULATOR { "simulated motor".into() } else { port.trim_start_matches("/dev/").into() }
+    match port {
+        SIMULATOR => "simulated motor".into(),
+        SIMULATED_BOARD => "simulated ESP32".into(),
+        _ => port.trim_start_matches("/dev/").into(),
+    }
 }
 
-/// Stylesheet, keys and languages. Function keys repeat the letters because
-/// some terminals and multiplexers keep Ctrl+letter for themselves.
+/// Stylesheet, keys and languages.
 pub fn prepare(session: &mut Session) -> Result<(), Error> {
     session.set_stylesheet(CSS)?;
     session.set_title("Solder")?;
     session.set_system_commands(SystemCommands { quit_action: Some(QUIT), ..SystemCommands::new() })?;
-    let control = |c| (KeySymbol::Character(c), Modifiers::CONTROL);
-    let function = |n| (KeySymbol::Function(n), Modifiers::NONE);
-    let bindings = [
-        (control('s'), SAVE, "Save"),
-        (control('b'), BUILD, "Build"),
-        (function(7), BUILD, "Build"),
-        (control('u'), UPLOAD, "Upload"),
-        (function(8), UPLOAD, "Upload"),
-        (control('r'), SIMULATE, "Simulate"),
-        (function(5), SIMULATE, "Simulate"),
-        (control('t'), CONNECT, "Monitor"),
-        (function(9), CONNECT, "Monitor"),
-        (function(6), NEXT_PANEL, "Next panel"),
-        (function(2), SHOW_CIRCUIT, "Circuit"),
-        (control('e'), FOCUS_FILES, "Files"),
-        (function(4), NEXT_FILE, "Next file"),
-        (control('f'), FIND, "Find"),
-        (function(3), FIND_NEXT, "Find next"),
-        (control('n'), NEW_FILE, "New file"),
-        (control('p'), PORT, "Port"),
-        (function(10), RESET, "Restart board"),
-        (control('q'), QUIT, "Quit"),
-        (function(12), DEFINITION, "Definition"),
-        (function(1), COMPLETE, "Complete"),
-        (control(' '), COMPLETE, "Complete"),
-        // What some terminals send for Ctrl+Space.
-        ((KeySymbol::Null, Modifiers::NONE), COMPLETE, "Complete"),
-    ];
-    for ((key, modifiers), action, label) in bindings {
-        session.bind_key(BindingScope::Global, KeyBinding::new(Shortcut { key, modifiers }, action, label).with_priority(10))?;
-    }
+    actions::bind(session)?;
     session.define_syntax_theme("solder", syntax_theme())?;
     session.register_syntax_grammar("cpp", tree_sitter_cpp::LANGUAGE)?;
     // The C++ query only adds to the one for C.
@@ -182,7 +153,9 @@ fn syntax_theme() -> SyntaxTheme {
 
 /// Editor options for a file.
 pub fn dress(editor: &mut Editor, path: &Path) {
-    editor.line_numbers = true;
+    // The numbers are drawn with the marks. The editor's own cost seconds per key in
+    // long files, because it counts all lines again for each number.
+    editor.line_numbers = false;
     editor.word_movement = true;
     editor.indent = "  ".into();
     let profile = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
@@ -214,6 +187,8 @@ pub fn panel_focus(app: &App) -> Option<u64> {
         Panel::Monitor => Some(app.input),
         Panel::Scope => Some(SCOPE),
         Panel::Tune if !app.knobs.is_empty() => Some(SLIDERS),
+        Panel::Debug => Some(DEBUGGER),
+        Panel::Ask => Some(app.assistant.field),
         _ => None,
     }
 }
@@ -232,15 +207,28 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
         let start = before.rfind('\n').map_or(0, |i| i + 1);
         (before.matches('\n').count() as u32, before[start..].chars().count() as u32)
     });
-    let views = if app.sheet.open { vec![drawing(app)] } else { vec![files(app), code(app)] };
+    let views = match app.view {
+        View::Code => vec![files(app), code(app)],
+        View::Circuit => vec![drawing(app)],
+        View::Screens => {
+            app.show_screens();
+            vec![app.screens.view.node(SCREENS).with_id("code").with_border_title(RichText::plain(" Displays and pins "))]
+        }
+    };
     let work = Node::row(2, views).with_id("work");
-    let root = Node::column(
+    let screen = Node::column(
         1,
         vec![title(app), work, tabs(app), panel(app), status(app, caret), keys(app, session.focused_key())],
     )
     .with_id("app");
+    // Always in layers, so that opening the list does not mount the editor anew.
+    let root = Node::layers(14, screen, app.layer().into_iter().collect());
     let had_bench = session.widget(BENCH).is_some();
+    let editor = app.buffers.get(app.active).map(|b| b.key).filter(|k| app.view == View::Code && session.widget(*k).is_none());
     session.submit(root)?;
+    if let Some(key) = editor {
+        actions::bind_editor(session, key)?;
+    }
     // These keys last as long as the list they belong to.
     if !had_bench && session.widget(BENCH).is_some() {
         for (c, action, label) in [('+', RAISE, "Turn up"), ('=', RAISE, "Turn up"), ('-', LOWER, "Turn down"), ('v', NEXT_VALUE, "Next value")] {
@@ -256,6 +244,7 @@ fn follow(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let (key, log): (u64, &Log) = match app.panel {
         Panel::Output => (OUTPUT, &app.output),
         Panel::Monitor => (MONITOR, &app.monitor),
+        Panel::Ask => (TALK, &app.talked),
         _ => {
             app.shown = None;
             return Ok(());
@@ -321,6 +310,9 @@ fn files(app: &App) -> Node {
     Node::widget(FILES, Widget::tree(tree)).with_id("files").with_border_title(RichText::plain(" Files "))
 }
 
+/// Lines up to which a file is shown with colours.
+const COLOURED: usize = 2500;
+
 fn code(app: &App) -> Node {
     let Some(b) = app.buffers.get(app.active) else {
         return Node::label(4, "Choose a file on the left and press Enter.").with_id("code");
@@ -329,8 +321,15 @@ fn code(app: &App) -> Node {
     let mut editor = EditorWidget::new(b.editor.clone(), work_rows(app));
     // Used when the file is first shown: the caret starts mid-screen.
     let line = b.editor.value()[..b.editor.cursor()].matches('\n').count();
-    editor.scroll_y = (line as u16).saturating_sub(editor.rows / 2);
-    Node::widget(b.key, Widget::Editor(Box::new(editor))).with_id("code").with_border_title(RichText::plain(name))
+    editor.scroll_y = b.scroll.unwrap_or((line as u16).saturating_sub(editor.rows / 2));
+    // The time for colours grows with the square of the text and is spent on every key.
+    let lines = editor.editor.value().bytes().filter(|b| *b == b'\n').count();
+    if lines > COLOURED {
+        editor.editor.syntax_profile = None;
+    }
+    // Room for the numbers and marks, see `marks.rs`.
+    let margin = format!("m{}", crate::marks::margin(editor.editor.value()));
+    Node::widget(b.key, Widget::Editor(Box::new(editor))).with_id("code").with_class(margin).with_border_title(RichText::plain(name))
 }
 
 fn drawing(app: &App) -> Node {
@@ -344,13 +343,19 @@ fn tabs(app: &App) -> Node {
         let label = match p {
             Panel::Problems if app.problems.is_empty() => "Problems".into(),
             Panel::Problems => format!("Problems {}", app.problems.len()),
+            Panel::Ask if app.assistant.waits() => "Ask !".into(),
             p => format!("{p:?}"),
         };
         let key = TABS + i as u64;
         let tab = Node::button(key, label, key).with_class("tab");
         if *p == app.panel { tab.with_class("open") } else { tab }
     });
-    let other = if app.sheet.open { "Show code" } else { "Show circuit" };
+    let other = match (app.view, app.width < 100) {
+        (View::Code, false) => "Show circuit",
+        (View::Code, true) => "Circuit",
+        (_, false) => "Show code",
+        (_, true) => "Code",
+    };
     let switch = Node::button(SHOW_CIRCUIT, other, SHOW_CIRCUIT).with_class("tool");
     Node::row(5, row.chain([switch]).collect()).with_id("tabs")
 }
@@ -362,12 +367,17 @@ fn rows(app: &App) -> u16 {
 
 /// In a small terminal the drawing takes most of the height.
 fn low(app: &App) -> bool {
-    app.sheet.open && app.height < 36
+    app.view != View::Code && app.height < 36
 }
 
 /// Rows inside the frames above it. Title, tabs, status, keys and the frame take six.
 fn work_rows(app: &App) -> u16 {
     app.height.saturating_sub(rows(app) + 6).max(1)
+}
+
+/// The cells of the text editor and its margin: right of the file tree, inside its frame.
+pub fn text_area(app: &App) -> Rect {
+    Rect::new(FILES_WIDTH as i32 + 1, 2, app.width.saturating_sub(FILES_WIDTH + 2), work_rows(app))
 }
 
 fn list(rows: u16, key: u64, items: Vec<(u64, RichText)>) -> Node {
@@ -405,12 +415,22 @@ fn panel(app: &App) -> Node {
             let input = Node::widget(app.input, Widget::editor(field, 1)).with_class("field");
             Node::column(7, vec![log(MONITOR), input]).with_class("fill")
         }
+        Panel::Ask => {
+            let mut field = Editor::new(EditMode::Field, app.assistant.draft.as_str());
+            field.placeholder = app.assistant.placeholder();
+            let input = Node::widget(app.assistant.field, Widget::editor(field, 1)).with_class("field");
+            Node::column(7, vec![log(TALK), input]).with_class("fill")
+        }
         Panel::Plot => plot(app),
         Panel::Scope => {
             app.show_scope();
             app.scope.traces.node(SCOPE).with_class("fill")
         }
         Panel::Bench => bench(app),
+        Panel::Debug => {
+            app.show_debugger();
+            app.debug.panel.0.node(DEBUGGER).with_class("fill")
+        }
         Panel::Tune if app.knobs.is_empty() => {
             note("Values marked in the code get a slider here, for example: float kp = 1.2; // @tune 0..10")
         }
@@ -499,6 +519,17 @@ fn status(app: &App, caret: Option<(u32, u32)>) -> Node {
             Prompt::Find => (" Find: ".into(), "Enter finds, F3 finds the next, Esc cancels".into()),
             Prompt::NewFile => (" New file: ".into(), "such as src/motor.h".into()),
             Prompt::Probe => (" Look at: ".into(), "a pin such as 4, its voltage as 4 volts, or a leg such as LED A".into()),
+            Prompt::Line => (" Go to line: ".into(), "120, or 120:8 with a column".into()),
+            Prompt::Search => (" Search in all files: ".into(), "Enter lists the places".into()),
+            Prompt::Replace => (" Replace in all files: ".into(), "the text to replace, exactly as it is written".into()),
+            Prompt::ReplaceWith => {
+                let (what, count, files) = app.replacing.clone().unwrap_or_default();
+                let shown: String = what.chars().take(20).collect();
+                (format!(" Replace {count} of \"{shown}\" with: "), format!("in {files} files, saved only when you save; Esc cancels"))
+            }
+            Prompt::Watch => (" Watch: ".into(), "a value, such as speed or buffer[0]".into()),
+            Prompt::NewProject => (" Folder of the new project: ".into(), "a name such as my-robot, or a path; Esc cancels".into()),
+            Prompt::Folder => (" Open folder: ".into(), "a path such as ~/robots/arm".into()),
             _ => circuit::question(app, prompt).unwrap_or_default(),
         };
         let mut field = Editor::new(EditMode::Field, "");
@@ -509,14 +540,15 @@ fn status(app: &App, caret: Option<(u32, u32)>) -> Node {
     }
     let (line, column) = caret.unwrap_or_default();
     let mut spans = Vec::new();
-    if caret.is_some() && !app.sheet.open {
+    if caret.is_some() && app.view == View::Code {
         spans.push(span(format!(" {}:{}  ", line + 1, column + 1), DIM));
     }
     let path = app.buffers.get(app.active).map(|b| &b.path);
     let here = app.problems.iter().find(|p| p.at.as_ref().is_some_and(|(f, l, _)| Some(f) == path && *l == line));
     match (&app.status, here) {
         (Some((text, tone)), _) => spans.push(span(text.as_str(), tone_color(*tone))),
-        (_, Some(p)) if !app.sheet.open => spans.push(span(p.message.as_str(), severity_color(p.severity))),
+        (_, Some(p)) if app.view == View::Code => spans.push(span(p.message.as_str(), severity_color(p.severity))),
+        _ if app.view == View::Code => spans.extend(app.language.hint(line, column).map(|h| span(h, DIM))),
         _ => {}
     }
     Node::rich_text(12, RichText::new(spans)).with_id("status")
@@ -526,7 +558,17 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
     let hints = match focus {
         Some(PROMPT) => vec![("Enter", "Accept"), ("Esc", "Cancel")],
         Some(OFFERS) => vec![("↑↓", "Choose"), ("Enter", "Insert"), ("Esc", "Cancel")],
+        Some(PICKER) => vec![("type", "Search"), ("↑↓", "Choose"), ("Enter", "Take"), ("Esc", "Cancel")],
+        Some(DEBUGGER) => app.debug_hints(),
+        Some(QUESTION) => vec![("y", "Yes"), ("n", "No"), ("↑↓", "Scroll")],
+        Some(k) if k == app.assistant.field => {
+            let mut keys = vec![("Enter", "Ask")];
+            keys.extend(app.assistant.is_working().then_some(("Alt+S", "Stop")));
+            keys.extend([("^P", "Commands"), ("Esc", "Editor"), ("F6", "Panel")]);
+            keys
+        }
         Some(CIRCUIT) => app.circuit_hints(),
+        Some(SCREENS) => app.screens_hints(),
         Some(SCOPE) => app.scope_hints(),
         Some(SLIDERS) => vec![
             ("↑↓", "Choose"),
@@ -563,6 +605,9 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
 
 /// What F5 does now, if it does anything.
 pub fn simulate(app: &App) -> Option<&'static str> {
+    if app.busy_debugging() {
+        return app.stopped().then_some("Go on");
+    }
     match (&app.link, &app.job) {
         (Some(Connection::Simulation(_)), _) => Some("Stop"),
         (_, Some(job)) => job.simulates().then_some("Cancel"),
@@ -571,23 +616,23 @@ pub fn simulate(app: &App) -> Option<&'static str> {
 }
 
 fn editor_keys(app: &App) -> Vec<(&'static str, &'static str)> {
-    let mut keys = vec![
-        ("^S", "Save"),
-        ("F5", simulate(app).unwrap_or_default()),
+    let mut keys = vec![("^P", "Commands"), ("^S", "Save"), ("F5", simulate(app).unwrap_or_default())];
+    if app.stopped() {
+        keys.extend([("F10", "Next line"), ("F11", "Into"), ("^K", "Breakpoint"), ("F6", "Panel")]);
+    }
+    keys.extend([
         ("F7", if app.job.is_some() { "Cancel" } else { "Build" }),
-        ("F8", if app.job.is_some() { "" } else { "Upload" }),
+        ("F8", if app.job.is_some() || app.busy_debugging() { "" } else { "Upload" }),
         ("F9", if app.link.is_some() { "Disconnect" } else { "Monitor" }),
-        ("F6", "Panel"),
-        ("F2", if app.sheet.open { "Code" } else { "Circuit" }),
+        ("^D", if app.busy_debugging() { "" } else { "Debug" }),
+        ("F6", if app.stopped() { "" } else { "Panel" }),
+        ("F2", if app.view != View::Code { "Code" } else { "Circuit" }),
         ("F1", "Complete"),
         ("F12", "Definition"),
         ("^E", "Files"),
         ("^F", "Find"),
         ("^Q", "Quit"),
-        ("^N", "New"),
-        ("^P", "Port"),
-        ("F10", "Restart"),
-    ];
-    keys.retain(|k| !k.1.is_empty() && !(app.sheet.open && matches!(k.0, "F1" | "F12")));
+    ]);
+    keys.retain(|k| !k.1.is_empty() && !(app.view != View::Code && matches!(k.0, "F1" | "F12")));
     keys
 }

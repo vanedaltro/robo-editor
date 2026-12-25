@@ -55,7 +55,26 @@ cargo install --path .   # installs solder-cli
 solder-cli ~/robot       # opens the editor
 ```
 
-This needs only Rust and, on Linux, `pkg-config` and `libudev-dev`. The editor has C++ and Rust highlighting, completion, go to definition, live wiring checks, find, build, upload, monitor, plot, circuit editing, tuning sliders, and a Bench panel with the reading of every simulated part. The bottom line shows the keys for where you are.
+This needs only Rust and, on Linux, `pkg-config` and `libudev-dev`. The editor has C++ and Rust highlighting, completion, live wiring checks, build, upload, debugging, monitor, plot, scope, circuit editing, tuning sliders, an assistant, and a Bench panel with the reading of every simulated part. The bottom line shows the keys for where you are. [What differs from the desktop app](terminal-parity.md) is listed apart.
+
+**Ctrl+P lists every command** with its key. Type some of its name and press Enter. Some have no key of their own: new project, recent projects, open folder, the board, the port, the monitor's speed, and replace in all files.
+
+| Key | In the code |
+| --- | --- |
+| Ctrl+O, F4, Ctrl+W | Open a file by name, next open file, close |
+| Ctrl+F, F3 | Find in this file, find next |
+| Ctrl+L | Search in all files |
+| Ctrl+G | Go to a line |
+| F1, F12, Alt+H | Complete, go to the definition, explain the name |
+| Ctrl+D, Ctrl+K | Debug, set or remove a breakpoint |
+| Alt+A, Alt+S | Ask the assistant or answer its question, stop it |
+| Alt+D | Displays and live pins |
+
+Replacing in all files changes the open text only. Nothing is written until you save, so look at it first.
+
+**Over SSH.** Copied text goes to your own computer's clipboard if your terminal allows it (OSC 52). Colours follow `TERM`, `COLORTERM` and `NO_COLOR`. Files over 2,500 lines are shown without colours to stay quick. If the connection is lost or Solder crashes, your unsaved text is in `.solder/rescued` in the project. If Alt does not work, set your terminal to send it as Esc or Meta, or use Ctrl+P.
+
+**Displays.** Alt+D shows the simulated displays with the pins below. `b` switches between colours and fine dots.
 
 F2 shows the circuit instead of the code: breadboard, board pins, parts and wires, with a list beside them. Everything works from the keyboard, and the mouse can place parts, drag wires and move parts.
 
@@ -175,7 +194,7 @@ These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, M
 The circuit can hold an SSD1306 OLED display (128x64), an ST7735 colour display (128x160) and an MPU-6050 motion sensor. Create a "Tilt level" project to see the first and the last.
 
 - **Wiring counts.** A part answers only with power, a shared ground, and SDA and SCL on the pins your sketch uses. A bus scanner finds exactly what is wired correctly.
-- **The OLED display** shows its live picture on the canvas of the desktop app. Select it to choose address 0x3C or 0x3D. The terminal app shows only how much of it is lit; `solder-cli simulate --seconds 5` prints the picture at the end.
+- **The OLED display** shows its live picture on the canvas of the desktop app. Select it to choose address 0x3C or 0x3D. The terminal app shows it with Alt+D; `solder-cli simulate --seconds 5` prints the picture at the end.
 - **The colour display** uses SPI: SCK and MOSI (often printed SDA on the module), DC, CS and RES. It works on the pins of the SPI hardware and on any others. Modules come with a black or a green tab on their protective film; choose the same one for the part and in `initR`, or the colours are swapped and the picture is shifted, as on a real one. BLK dims the light and may stay unconnected.
 - **The sensor** has values for pitch, roll, turning and shaking that you change while the sketch runs: sliders in the desktop app, `v` and `+` / `-` in the terminal app. Its address is 0x68, or 0x69 with AD0 on 3V3.
 
@@ -260,8 +279,8 @@ Solder starts clangd for C, C++ and `.ino`, and rust-analyzer for Rust, by itsel
 | --- | --- | --- |
 | Complete | As you type, or Ctrl+Space | F1 or Ctrl+Space, then Enter |
 | Go to definition | F12, or Cmd/Ctrl-click | F12 |
-| Explain a name | Hover | Not available |
-| Mistakes while typing | Problems | Problems |
+| Explain a name | Hover | A line at the bottom, or Alt+H |
+| Mistakes while typing | Problems | Problems, the margin and the end of the line |
 
 Library files open for reading only.
 
@@ -284,7 +303,16 @@ Solder warns you if your code uses a pin that the debugger needs. It asks for yo
 
 **In the desktop app,** click beside a line number to set a breakpoint, then press **Debug**. The Debug tab shows the call stack, threads, local values and your watch expressions. The keys are under [Shortcuts](#shortcuts).
 
-**In a terminal,** debugging is a command of its own, not part of the editor:
+**In the terminal app,** Ctrl+K or a click beside the line number sets a breakpoint, and Ctrl+D starts. The Debug panel shows the call stack, tasks, values, watches and breakpoints.
+
+| Key | When the program has stopped |
+| --- | --- |
+| Ctrl+D or F5 | Go on |
+| F10, F11 | Next line, step into |
+| `c` `n` `s` `f`, `p`, `q` | In the panel: go on, next line, into, out; pause; end |
+| `w`, `d`, Enter | In the panel: watch a value, remove, show this call or breakpoint |
+
+**As a command:**
 
 ```sh
 solder-cli debug my-robot --break src/main.cpp:12
@@ -317,7 +345,7 @@ You can also debug without a board or a probe. When the sketch stops, the circui
 
 **In the desktop app,** choose **Simulated ESP32** in the port menu, set a breakpoint and press **Debug**. The Debug tab and the keys are the same as for a board. Without a breakpoint, the sketch stops at the start of `setup()`.
 
-**In a terminal:**
+**In the terminal app,** press Ctrl+D. Without a board it debugs in the simulator. As a command:
 
 ```sh
 solder-cli debug my-robot --simulate --break src/main.cpp:12
@@ -405,6 +433,10 @@ If the client does not find `solder-cli`, write its full path, usually `~/.cargo
 
 ### The built-in assistant in the terminal
 
+**In the editor,** Alt+A opens the Ask panel. The key is stored with `solder-cli key set`, as below. Solder asks before it first sends anything from a project, and shows each change in full before it is made: `y` agrees, `n` declines, `a` agrees for the rest of the conversation. A key pressed within a second of the question is ignored. While you type in the code, a question only shows as **Ask !** and waits for Alt+A. Text of the assistant is indented; Solder's own lines are not. The command list can explain the problem on the current line, take back the last change and start a new conversation.
+
+**As a command:**
+
 ```sh
 solder-cli key set                       # type your OpenAI key, hidden
 solder-cli ask "Wire an LED to GPIO4 and make it blink" ~/robot
@@ -436,7 +468,7 @@ python3 -m http.server -d out
 
 ## Shortcuts
 
-In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. The terminal app shows its keys on the bottom line.
+In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. The terminal app's keys are [here](#in-the-terminal).
 
 | | |
 | --- | --- |
@@ -489,7 +521,10 @@ solder-cli spice import filter.cir            # makes filter.schem from SPICE co
   - `schematic/` has schematics: symbols, editing, nets, checks, and SPICE code in both directions. `spice/` simulates and measures; the trait `Simulator` in `spice.rs` is where another simulator than ngspice fits in. [schematic-api.md](schematic-api.md) shows how a front end uses them. Tests that need ngspice are skipped without it; `SOLDER_NGSPICE` can name the program.
 - `crates/app`: the GPUI application. `workspace.rs` holds project state, `session.rs` builds and serial, `language.rs` completion, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
 - `crates/app/web` and `crates/app/src/web`: the browser demo. In the core, `sketch/` interprets the sketch there, `clock.rs` and `disk.rs` stand in for the time and files of the computer. `.github/workflows/pages.yml` publishes it with the page in `site/`.
-- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands.
+- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, and `terminal.rs` colours and crashes. `tests/screen.rs` runs the editor in a terminal of its own.
+  - **Add a command:** a number and a line in `actions.rs`, and what it does in `App::act`. The key and the command list follow from that.
+  - **Add a full-screen view:** copy `screens.rs`, the smallest one. It is a `CustomWidget` that the app fills before each frame and that queues its input. Then add a variant to `View` in `app.rs`, a key number in `view.rs`, and one line each in `view::submit` (what is drawn), `view::keys` (the hints), `App::focus_editor` (what gets the keys) and `App::on_widget` (its input). The panel below stays, so a view can have a pane beside it: `submit` takes a list of nodes for the row.
+  - **Add a panel:** a variant in `Panel` and `Panel::ALL`, and one line each in `view::panel`, `view::panel_focus`, `view::keys` and `App::on_widget`. `stepping.rs` is an example. The tabs just fit 80 columns, so choose a short name or shorten another.
 
 See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
@@ -497,17 +532,17 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
 - Schematics have no buses. They were simulated with ngspice 47 on macOS only, and Verilog-A only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
-- Step debugging has not been tried on a real board. In the simulator, it was tested with a stand-in for the debugger and by reading a crashed sketch with LLDB. A whole session with LLDB or GDB has not been tried yet.
+- Step debugging has not been tried on a real board. In the simulator, it was tested with a stand-in for the debugger and by reading a crashed sketch with LLDB. The terminal editor's tests run a session with LLDB on macOS. GDB has not been tried yet.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.
 - Looking for I2C parts ran on a real ESP32 without parts on it. No real part has been found with it yet. A scan cannot be stopped halfway in the desktop app.
 - An assistant cannot simulate an Arduino sketch with libraries from your Arduino folder, because it sees nothing outside the project. PlatformIO's downloads do work.
 - The browser demo has no SPI, so the colour display stays dark there.
 - An assistant cannot simulate a Rust project whose `Cargo.toml` uses folders outside the project. Simulate it yourself with Ctrl+R.
 - The terminal app's Scope panel shows the simulation only. Use `solder-cli scope --port` for a second ESP32.
+- In the terminal editor, debugging was tried in the simulator on macOS, not on a board, and the assistant only with a stand-in server.
 - The built-in assistant was tested against a stand-in server, not yet with OpenAI. Other programs cannot connect to the open app on Windows.
 - Completion, simulation and debugging were tested on macOS only.
 - rust-analyzer was tried on an ordinary Rust project, not yet on one for the ESP32.
-- The terminal app cannot switch the project to another board.
 - The pin checker reads source text. It does not follow pins held in arrays or passed through function parameters.
 
 JetBrains Mono is bundled under the SIL Open Font License.

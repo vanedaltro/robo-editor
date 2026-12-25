@@ -1,8 +1,10 @@
 //! Solder in the terminal: an editor for ESP32 projects, and the same checks,
 //! builds and simulation as plain commands for scripts.
 
+mod actions;
 mod ai;
 mod app;
+mod assistant;
 mod batch;
 mod canvas;
 mod circuit;
@@ -12,9 +14,16 @@ mod knobs;
 mod instrument;
 mod language;
 mod live;
+mod marks;
 mod panel;
+mod picker;
+mod projects;
 mod scope;
 mod spice;
+mod screens;
+mod search;
+mod stepping;
+mod terminal;
 mod traces;
 mod view;
 #[cfg(test)]
@@ -167,8 +176,10 @@ fn main() -> ExitCode {
 
 fn run(args: Args) -> Result<bool> {
     let Some(command) = args.command else {
+        // First, while there is one thread and nothing has been opened.
+        let start = assistant::Start::begin();
         let project = open(args.folder.unwrap_or_else(|| ".".into()))?;
-        app::run(project, args.port)?;
+        app::run(project, args.port, start)?;
         return Ok(true);
     };
     match command {

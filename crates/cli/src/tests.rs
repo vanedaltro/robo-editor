@@ -1,6 +1,8 @@
 mod commands;
+mod assistant;
+mod editor;
 
-use crate::app::{App, Panel, press, press_with};
+use crate::app::{App, Panel, View, press, press_with};
 use crate::view;
 use solder_core::board;
 use solder_core::capture::Capture;
@@ -52,6 +54,7 @@ impl Bench {
 
     fn settle(&mut self) {
         for _ in 0..4 {
+            self.app.paint_marks(&mut self.session).unwrap();
             self.app.fit(self.session.draw().unwrap().size());
             self.app.turn(&mut self.session, Duration::ZERO).unwrap();
         }
@@ -64,6 +67,10 @@ impl Bench {
 
     fn key(&mut self, key: KeySymbol) {
         self.input(press(key));
+    }
+
+    fn alt(&mut self, c: char) {
+        self.input(press_with(KeySymbol::Character(c), Modifiers::ALT));
     }
 
     /// Types plain characters one by one, as a keyboard sends them.
@@ -167,6 +174,7 @@ impl Bench {
     }
 
     fn screen(&mut self) -> String {
+        self.app.paint_marks(&mut self.session).unwrap();
         self.session.draw().unwrap().snapshot_text()
     }
 
@@ -530,7 +538,7 @@ fn problems_follow_the_circuit_and_undo_goes_back() {
     b.settle();
     b.click("no resistor");
     b.key(KeySymbol::Enter);
-    assert!(b.app.sheet.open && b.app.sheet.selected == Some(led));
+    assert!((b.app.view == View::Circuit) && b.app.sheet.selected == Some(led));
 }
 
 #[test]
@@ -670,7 +678,7 @@ fn an_open_circuit_file_follows_the_drawing() {
 fn the_mouse_draws_wires_moves_parts_and_chooses_from_lists() {
     let mut b = Bench::new();
     b.click("Show circuit");
-    assert!(b.app.sheet.open);
+    assert!((b.app.view == View::Circuit));
     // Screen cell of a named place.
     let cell = |b: &mut Bench, name: &str, dy: i32| {
         b.go(name);
@@ -726,7 +734,7 @@ fn a_slider_changes_a_running_simulation_and_the_code() {
     b.wait(10, |a| light(a) > dim);
 
     b.key(KeySymbol::Enter);
-    assert!(!b.app.sheet.open);
+    assert!((b.app.view == View::Code));
     let text = |b: &Bench| b.session.widget_value(b.app.buffers[0].key).unwrap().value().to_string();
     assert_eq!(text(&b), DIMMER.replace("level = 0;", "level = 255;"));
     assert_eq!(b.disk(), DIMMER, "writing to the code is an edit, not a save");
@@ -863,10 +871,10 @@ fn completion_keys_leave_the_circuit_alone() {
     b.key(KeySymbol::Function(2));
     for n in [1, 12] {
         b.key(KeySymbol::Function(n));
-        assert!(b.app.sheet.open && b.screen().contains("work in the code"), "{}", b.screen());
+        assert!((b.app.view == View::Circuit) && b.screen().contains("work in the code"), "{}", b.screen());
     }
     b.key(KeySymbol::Function(2));
-    assert!(!b.app.sheet.open);
+    assert!((b.app.view == View::Code));
 }
 
 #[test]
@@ -1104,7 +1112,7 @@ fn leaving_the_circuit_takes_its_question_along() {
     b.keys("g");
     assert!(b.app.prompt.is_some());
     b.control('e');
-    assert!(b.app.prompt.is_none() && !b.app.sheet.open);
+    assert!(b.app.prompt.is_none() && (b.app.view == View::Code));
 }
 
 #[test]
