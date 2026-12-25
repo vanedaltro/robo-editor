@@ -34,6 +34,10 @@ pub const DEBUGGER: u64 = 210;
 pub const QUESTION: u64 = 211;
 const TALK: u64 = 212;
 pub const SCREENS: u64 = 213;
+pub const SCHEMATIC: u64 = 214;
+pub const SPICE: u64 = 215;
+pub const GRAPH: u64 = 216;
+pub const STACK: u64 = 217;
 pub const OFFERS: u64 = 240;
 pub const SYMBOLS: u64 = 241;
 pub const ITEMS: u64 = 1_000;
@@ -58,7 +62,14 @@ const CSS: &str = "
     #work { height: 1fr; }
     #files { width: 24; height: 1fr; border: round #2a6a50; border-title-color: #8aa396; }
     #code { width: 1fr; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
-    #files:focus, #code:focus { border: round #e3b062; }
+    #spice { width: 42; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
+    #spice-wide { width: 66; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
+    #spice-alone { width: 1fr; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
+    #stack { width: 1fr; height: 1fr; }
+    #curves { width: 1fr; height: 16; border: round #2a6a50; border-title-color: #e8efe6; }
+    #curves-tall { width: 1fr; height: 22; border: round #2a6a50; border-title-color: #e8efe6; }
+    #curves-alone { width: 1fr; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
+    #curves:focus, #curves-tall:focus, #curves-alone:focus, #files:focus, #code:focus, #spice:focus, #spice-wide:focus, #spice-alone:focus { border: round #e3b062; }
     .m4 { padding: 0 0 0 4; }
     .m5 { padding: 0 0 0 5; }
     .m6 { padding: 0 0 0 6; }
@@ -136,18 +147,24 @@ pub fn prepare(session: &mut Session) -> Result<(), Error> {
     Ok(())
 }
 
+const SYNTAX: [(&[&str], Color); 6] = [
+    (&["comment"], DIM),
+    (&["string", "string.special"], GREEN),
+    (&["number", "constant", "constant.builtin", "boolean"], Color::Rgb(0xf0, 0xa0, 0x75)),
+    (&["keyword"], COPPER),
+    (&["function", "function.special", "function.macro", "function.method"], BLUE),
+    (&["type", "type.builtin", "property"], Color::Rgb(0x8f, 0xd6, 0xc8)),
+];
+
+/// The colour of a kind of word, outside the editor.
+pub fn syntax_color(name: &str) -> Option<Color> {
+    SYNTAX.iter().find(|(names, _)| names.contains(&name)).map(|s| s.1)
+}
+
 fn syntax_theme() -> SyntaxTheme {
     let style = |c: Color| termite::SyntaxStyle::new().foreground(c);
     let mut theme = SyntaxTheme::termite();
-    let groups: [(&[&str], Color); 6] = [
-        (&["comment"], DIM),
-        (&["string", "string.special"], GREEN),
-        (&["number", "constant", "constant.builtin", "boolean"], Color::Rgb(0xf0, 0xa0, 0x75)),
-        (&["keyword"], COPPER),
-        (&["function", "function.special", "function.macro", "function.method"], BLUE),
-        (&["type", "type.builtin", "property"], Color::Rgb(0x8f, 0xd6, 0xc8)),
-    ];
-    for (captures, color) in groups {
+    for (captures, color) in SYNTAX {
         for c in captures {
             theme = theme.style(*c, style(color));
         }
@@ -202,22 +219,28 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let views = match app.view {
         View::Code => vec![files(app), code(app)],
         View::Circuit => vec![drawing(app)],
+        View::Schematic => app.schematic_panes(),
         View::Screens => {
             app.show_screens();
             vec![app.screens.view.node(SCREENS).with_id("code").with_border_title(RichText::plain(" Displays and pins "))]
         }
     };
     let work = Node::row(2, views).with_id("work");
-    let screen = Node::column(
-        1,
-        vec![title(app), work, tabs(app), panel(app), status(app, caret), keys(app, session.focused_key())],
-    )
-    .with_id("app");
+    let mut parts = vec![title(app), work];
+    // A schematic has the whole height, because its panes stand beside it.
+    if app.view != View::Schematic {
+        parts.extend([tabs(app), panel(app)]);
+    }
+    parts.extend([status(app, caret), keys(app, session.focused_key())]);
+    let screen = Node::column(1, parts).with_id("app");
     // Always in layers, so that opening the list does not mount the editor anew.
     let root = Node::layers(14, screen, app.layer().into_iter().collect());
     let had_bench = session.widget(BENCH).is_some();
     let editor = app.buffers.get(app.active).map(|b| b.key).filter(|k| app.view == View::Code && session.widget(*k).is_none());
     session.submit(root)?;
+    if app.view == View::Schematic {
+        crate::schematic::bind(session, app)?;
+    }
     if let Some(key) = editor {
         actions::bind_editor(session, key)?;
     }
@@ -234,6 +257,10 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
 /// Brings the mounted log up to date with new lines only.
 fn follow(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let (key, log): (u64, &Log) = match app.panel {
+        _ if app.view == View::Schematic => {
+            app.shown = None;
+            return Ok(());
+        }
         Panel::Output => (OUTPUT, &app.output),
         Panel::Monitor => (MONITOR, &app.monitor),
         Panel::Ask => (TALK, &app.talked),
@@ -261,6 +288,7 @@ fn follow(app: &mut App, session: &mut Session) -> Result<(), Error> {
 
 fn title(app: &App) -> Node {
     let state = match (&app.job, &app.link) {
+        _ if app.desk.run.is_some() => span(app.simulation_progress().unwrap_or_default(), YELLOW),
         (Some(j), _) => span(
             format!("{}{}...", j.label, j.progress.map(|p| format!(" {p}%")).unwrap_or_default()),
             YELLOW,
@@ -511,7 +539,7 @@ fn bench(app: &App) -> Node {
     list(rows(app), BENCH, items)
 }
 
-fn status(app: &App, caret: Option<(u32, u32)>) -> Node {
+fn status(app: &mut App, caret: Option<(u32, u32)>) -> Node {
     if let Some(prompt) = app.prompt {
         let (label, hint) = match prompt {
             Prompt::Find => (" Find: ".into(), "Enter finds, F3 finds the next, Esc cancels".into()),
@@ -528,7 +556,7 @@ fn status(app: &App, caret: Option<(u32, u32)>) -> Node {
             Prompt::Watch => (" Watch: ".into(), "a value, such as speed or buffer[0]".into()),
             Prompt::NewProject => (" Folder of the new project: ".into(), "a name such as my-robot, or a path; Esc cancels".into()),
             Prompt::Folder => (" Open folder: ".into(), "a path such as ~/robots/arm".into()),
-            _ => circuit::question(app, prompt).unwrap_or_default(),
+            _ => circuit::question(app, prompt).or_else(|| crate::schematic::keys::question(app, prompt)).unwrap_or_default(),
         };
         let mut field = Editor::new(EditMode::Field, "");
         // The reason an answer was refused matters more than the hint.
@@ -546,6 +574,10 @@ fn status(app: &App, caret: Option<(u32, u32)>) -> Node {
     match (&app.status, here) {
         (Some((text, tone)), _) => spans.push(span(text.as_str(), tone_color(*tone))),
         (_, Some(p)) if app.view == View::Code => spans.push(span(p.message.as_str(), severity_color(p.severity))),
+        _ if app.view == View::Schematic => {
+            spans.push(span(" ", DIM));
+            spans.extend(app.schematic_info().into_iter().map(|(text, color)| span(text, color)));
+        }
         _ if app.view == View::Code => spans.extend(app.language.hint(line, column).map(|h| span(h, DIM))),
         _ => {}
     }
@@ -568,6 +600,7 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
         Some(SYMBOLS) => vec![("↑↓", "Choose"), ("Enter", "Go there"), ("Esc", "Cancel")],
         Some(CIRCUIT) => app.circuit_hints(),
         Some(SCREENS) => app.screens_hints(),
+        Some(SCHEMATIC | SPICE | GRAPH) => app.schematic_hints(),
         Some(SCOPE) => app.scope_hints(),
         Some(SLIDERS) => vec![
             ("↑↓", "Choose"),

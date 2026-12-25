@@ -4,6 +4,7 @@
 //! The tools run on a thread of their own. What they need from the editor goes
 //! through one channel, and whoever stops listening has thereby refused.
 
+use crate::schematic::simulate::Allowed;
 use crate::app::{App, Connection, Incoming, Panel, Tone, View};
 use crate::canvas::queue;
 use crate::marks::width;
@@ -72,6 +73,8 @@ pub enum About {
     /// Taking back the last change, which the user asked for.
     Undo(Box<Change>),
     Run { title: &'static str, warning: &'static str },
+    /// A circuit wants to start programs, or else read files outside its folder.
+    Simulate { file: String, programs: bool, shown: String, path: PathBuf, allowed: Allowed },
 }
 
 /// A conversation, kept between questions.
@@ -444,7 +447,7 @@ impl App {
 
     /// Asks the user. A question of the assistant waits for a user who is at
     /// something else, so that no key typed there can answer it.
-    fn put(&mut self, about: About, reply: Option<Sender<Answer>>, session: &mut Session) -> Result<()> {
+    pub fn put(&mut self, about: About, reply: Option<Sender<Answer>>, session: &mut Session) -> Result<()> {
         let at_panel = self.panel == Panel::Ask && self.prompt.is_none() && !self.popup.open && session.focused_key() == Some(self.assistant.field);
         let own = reply.is_none();
         // One that is still open is hereby refused.
@@ -493,6 +496,17 @@ impl App {
                 let mut lines = barred(&brief(&change.title), SILK, room);
                 lines.extend(diff(&change.preview, room));
                 (format!("Take back the last change to {}?", brief(&change.path)), lines, "y yes   n no")
+            }
+            About::Simulate { file, programs, shown, .. } => {
+                let mut lines = own(if *programs {
+                    "The circuit has commands for the simulator, or compiled models. They can start any program and change or delete any file, as you can. Say yes only if you know where the circuit comes from and what these lines do. They have a bar in front:"
+                } else {
+                    "The circuit reads files outside its folder. Their text goes to the simulator, and mistakes in it can show up in messages. Files that these include are read too. They have a bar in front:"
+                });
+                lines.extend(barred(shown, SILK, room));
+                lines.extend(own("The answer is for this circuit as it is now, and only until Solder closes. With no, they stay out, as now."));
+                let title = if *programs { format!("Let {} start programs?", brief(file)) } else { format!("Let {} read other files?", brief(file)) };
+                (title, lines, "y yes   n no")
             }
             About::Run { title, warning } => (format!("The assistant wants to: {title}"), own(warning), "y yes   n no   a always in this conversation"),
         };
@@ -544,7 +558,7 @@ impl App {
                 return Ok(self.still_typing());
             }
             // What was typed since the question came must not get lost.
-            if !matches!(q.about, About::Consent(..)) && let Err(why) = self.save_for_assistant(session) {
+            if !matches!(q.about, About::Consent(..) | About::Simulate { .. }) && let Err(why) = self.save_for_assistant(session) {
                 self.say(why, Tone::Error);
                 return Ok(());
             }
@@ -567,6 +581,15 @@ impl App {
                 }
             }
             About::Undo(_) => {}
+            About::Simulate { path, allowed, .. } => {
+                if answer == Answer::No {
+                    self.say("Not allowed. What the simulator could do without it is shown.", Tone::Plain);
+                } else {
+                    self.allow_simulation(&path, allowed);
+                }
+                self.show(session)?;
+                return self.focus_editor(session);
+            }
             _ if answer == Answer::No => self.note("Declined.", Tone::Hint),
             _ => {}
         }

@@ -100,6 +100,8 @@ F2 shows the circuit instead of the code: breadboard, board pins, parts and wire
 
 Edits reach a running simulation at once. If the desktop app changed `circuit.json` in the meantime, Ctrl+S warns before it replaces that version.
 
+Alt+C shows a schematic, with its SPICE code and curves. See [Schematics in the terminal](#schematics-in-the-terminal).
+
 The Tune panel (F6 goes from panel to panel) has a slider for each `// @tune` value:
 
 | Key | In the Tune panel |
@@ -568,6 +570,53 @@ solder-cli spice import filter.cir            # makes filter.schem from SPICE co
 
 **Verilog-A.** A circuit can use `.va` files with `.hdl "file.va"`. This needs [OpenVAF-Reloaded](https://github.com/OpenVAF/OpenVAF-Reloaded) on the PATH and `--allow-programs`, because the model becomes a program.
 
+### Schematics in the terminal
+
+Open a `.schem` file in `solder-cli`, or choose **New schematic** from the command list (Ctrl+P): empty, or one of the six examples. The drawing, its SPICE code and the curves are three panes, and F6 goes from one to the next. From 100 columns on, the code stands beside the drawing, and from 34 lines on, the curves stand below it. In a smaller terminal, such as 80x24, you see one at a time.
+
+| Key | In the drawing |
+| --- | --- |
+| Arrows or `h` `j` `k` `l` | Move. With Shift, five steps |
+| Tab, Shift+Tab | Next or previous part, or pin while wiring. `.` and `,` always go to a pin |
+| `a` | Add: type `10k`, `100n`, `npn`, `V sin 5 1k`, `gnd` or `+5V`, then Enter to put it down |
+| `w` | Start a wire. Enter sets a corner or ends it, Space bends it the other way |
+| `e` | Values of the part, or the text |
+| `n` | Name the net here |
+| `m`, `r`, `x`, `d`, `D` | Move with its wires, rotate, mirror, delete, duplicate |
+| `s`, `v`, `*`, `N` | Choose one more, with a box, everything, the whole net |
+| `y`, `p` | Copy and paste. Lines of SPICE can be pasted too |
+| `u`, `U` | Undo, redo |
+| `+` `-` `0` | Nearer, further, show all |
+| `g` | Go to a part or net by name |
+| `i`, `o` | Into the sheet of a part, and out |
+| `f`, `F` | Next mistake, list of mistakes. They are marked in the drawing, with the reason in the line below |
+| `A`, F5 | Choose what to simulate; simulate, or stop |
+| `V` | Voltages at rest, with currents, or none |
+| `t`, `c` | Show or hide the SPICE code, the curves |
+| `C` | Put the voltage of this net, or the current of this part, on the curves |
+| `b` | Plain characters instead of fine dots, for fonts without braille |
+| `?` | Show all keys |
+
+The mouse chooses, moves parts, scrolls and zooms.
+
+**In the SPICE code,** the lines of the chosen part are marked, and the cursor in the code marks the part or net in the drawing. Type a new value, and the drawing follows. Connections change only in the drawing; if a change is not possible, the line below says why, and Esc brings the old text back.
+
+**Simulating** needs ngspice. Without it, everything else works. If a circuit wants to start programs or read files outside of its folder, Solder shows them and asks. The answer counts for this file until you close Solder, and Solder asks again if those lines or files change.
+
+| Key | In the curves |
+| --- | --- |
+| Left, Right | Move the cursor. With Shift, ten steps. A click sets it, Shift+click sets the second one |
+| `b` | Leave a second cursor here, to measure from |
+| `+` `-` `0`, mouse wheel | Nearer, further, show all |
+| Page Up, Page Down | Earlier, later |
+| Tab | Next analysis: over time, over frequency (gain and phase), over a source |
+| Up, Down | Choose a curve |
+| `s`, `a`, `d` | Choose from a list, add an expression such as `v(out)-v(in)`, remove |
+| `m` | Measurements: peak to peak, frequency, rise time, corner frequencies and more |
+| `x` | Logarithmic axis |
+| `e` | Write the points to a CSV file beside the schematic |
+| Enter | Show the net or part in the drawing |
+
 ## Code layout
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
@@ -579,7 +628,7 @@ solder-cli spice import filter.cir            # makes filter.schem from SPICE co
   - `schematic/` has schematics: symbols, editing, nets, checks, and SPICE code in both directions. `spice/` simulates and measures; the trait `Simulator` in `spice.rs` is where another simulator than ngspice fits in. [schematic-api.md](schematic-api.md) shows how a front end uses them. Tests that need ngspice are skipped without it; `SOLDER_NGSPICE` can name the program.
 - `crates/app`: the GPUI application. `workspace.rs` holds project state, `schematic/` what the schematic editor does and `view/schematic/` how it looks, `session.rs` builds and serial, `language.rs` completion, `colours.rs` Verilog and SPICE in the editor, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
 - `crates/app/web` and `crates/app/src/web`: the browser demo. In the core, `sketch/` interprets the sketch there, `clock.rs` and `disk.rs` stand in for the time and files of the computer. `.github/workflows/pages.yml` publishes it with the page in `site/`.
-- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, and `terminal.rs` colours and crashes. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`. `tests/screen.rs` runs the editor in a terminal of its own.
+- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, `schematic.rs` and its folder the schematics (`pen.rs` and `scene.rs` draw, `keys.rs` edits, `text.rs` is the SPICE code, `simulate.rs` runs it, `graph.rs` and `waves.rs` show the curves), and `terminal.rs` colours and crashes. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`. `tests/screen.rs` runs the editor in a terminal of its own.
   - **Add a command:** a number and a line in `actions.rs`, and what it does in `App::act`. The key and the command list follow from that.
   - **Add a full-screen view:** copy `screens.rs`, the smallest one. It is a `CustomWidget` that the app fills before each frame and that queues its input. Then add a variant to `View` in `app.rs`, a key number in `view.rs`, and one line each in `view::submit` (what is drawn), `view::keys` (the hints), `App::focus_editor` (what gets the keys) and `App::on_widget` (its input). The panel below stays, so a view can have a pane beside it: `submit` takes a list of nodes for the row.
   - **Add a panel:** a variant in `Panel` and `Panel::ALL`, and one line each in `view::panel`, `view::panel_focus`, `view::keys` and `App::on_widget`. `stepping.rs` is an example. The tabs just fit 80 columns, so choose a short name or shorten another.
@@ -588,6 +637,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
 ## Limits
 
+- In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
 - Schematics have no buses. They were simulated with ngspice 47 on macOS only, and Verilog-A only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.

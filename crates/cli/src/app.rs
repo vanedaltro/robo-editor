@@ -9,6 +9,7 @@ use crate::language::Language;
 use crate::marks::Marks;
 use crate::panel::Scope;
 use crate::picker::{Item, Pick, Popup};
+use crate::schematic::{self, Desk};
 use crate::screens::Shown;
 use crate::stepping::{Planned, Stepping};
 use crate::{projects, terminal, view};
@@ -71,6 +72,8 @@ pub enum View {
     Circuit,
     /// The simulated displays and the live pins.
     Screens,
+    /// Schematics for SPICE.
+    Schematic,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -163,6 +166,7 @@ pub enum Incoming {
     Planned(Result<Planned, debug::Unavailable>),
     Debugger(debug::Event),
     Assistant(assistant::Say),
+    Spice(solder_core::spice::Event),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -185,6 +189,16 @@ pub enum Prompt {
     /// The folder of a new project, or of one that exists.
     NewProject,
     Folder,
+    /// The file of a new schematic, made from an example or empty.
+    NewSchematic(Option<&'static str>),
+    /// A part or net to go to.
+    FindPart,
+    NetName,
+    /// An expression over the results of a simulation.
+    AddCurve,
+    /// The file for the points of the curves.
+    ExportCurves,
+    NewSheet,
 }
 
 /// A question answered by pressing the same key again.
@@ -223,6 +237,7 @@ pub struct App {
     pub circuit: Option<Circuit>,
     pub sheet: Sheet,
     pub screens: Shown,
+    pub desk: Desk,
     pub knobs: Vec<Knob>,
     /// The slider the keys move.
     pub knob: usize,
@@ -254,7 +269,7 @@ pub struct App {
     /// What the mounted log shows: its panel, how often it was cleared, and the line count.
     pub shown: Option<(Panel, usize, usize)>,
     /// Number of the running job or connection; older events are dropped.
-    epoch: [usize; 4],
+    epoch: [usize; 5],
     tx: Sender<(Instant, usize, Incoming)>,
     rx: Receiver<(Instant, usize, Incoming)>,
     pub changed_at: Option<Instant>,
@@ -289,6 +304,7 @@ pub fn run(project: Project, port: Option<String>, start: assistant::Start) -> R
     // A closed terminal must not leave an upload running that nobody sees.
     let _held = Interrupts::catch();
     let mut session = Session::open(options, Theme::default()).context("this needs an interactive terminal")?;
+    terminal::watch();
     let ran = terminal::guarded(|| app.live(&mut session));
     // Nobody could be asked, as after a lost connection or a crash.
     let rescued = if app.quit { None } else { terminal::rescue(&app, &session) };
@@ -316,11 +332,12 @@ impl App {
     /// The editor from its first picture to its end.
     fn live(&mut self, session: &mut Session) -> Result<()> {
         self.screens.dots = terminal::suit(session)? == termite::ColorDepth::Monochrome;
+        self.desk.suit(&std::env::var("TERM").unwrap_or_default());
         view::prepare(session)?;
         self.show(session)?;
         self.focus_editor(session)?;
         let mut draw = true;
-        while !self.quit && toolchain::interrupted().is_none() {
+        while !self.quit && !terminal::gone() && toolchain::interrupted().is_none() {
             // Every drawing moves the terminal's cursor, so an idle editor
             // draws nothing: over a slow connection even that adds up.
             if draw {
@@ -362,6 +379,7 @@ impl App {
             circuit: None,
             sheet: Sheet::new(project.board),
             screens: Shown::default(),
+            desk: Desk::default(),
             knobs: Vec::new(),
             knob: 0,
             sliders: WidgetHandle::new(Sliders::default()),
@@ -385,7 +403,7 @@ impl App {
             next_key: view::EDITORS,
             input: view::INPUTS,
             shown: None,
-            epoch: [0; 4],
+            epoch: [0; 5],
             tx,
             rx,
             changed_at: None,
@@ -472,6 +490,7 @@ impl App {
             self.on_incoming(at, epoch, event, session)?;
         }
         changed |= self.poll_language(session)?;
+        changed |= self.follow_code();
         changed |= self.watch_circuit() | self.follow_circuit_file(session)?;
         if self.changed_at.is_some_and(|t| t.elapsed() >= SETTLE) {
             self.changed_at = None;
@@ -491,7 +510,7 @@ impl App {
 
     // ---- Files ----
 
-    fn read_tree(&mut self) {
+    pub fn read_tree(&mut self) {
         fn walk(nodes: &[FileNode], out: &mut Vec<PathBuf>) {
             for n in nodes {
                 out.push(n.path.clone());
@@ -564,6 +583,9 @@ impl App {
     }
 
     pub fn open(&mut self, path: &Path, at: Option<(u32, u32)>, session: &mut Session) -> Result<()> {
+        if schematic::is_schematic(path) {
+            return self.open_schematic(path, session);
+        }
         if !self.bring_up(path, session) {
             return Ok(());
         }
@@ -585,6 +607,7 @@ impl App {
             View::Code => key,
             View::Circuit => view::CIRCUIT,
             View::Screens => view::SCREENS,
+            View::Schematic => self.desk.key(),
         };
         Ok(session.focus(key)?)
     }
@@ -633,6 +656,14 @@ impl App {
         self.confirm = Some(Confirm::Overwrite(path));
     }
 
+    pub fn confirmed_discard(&self, path: &Path) -> bool {
+        matches!(&self.confirm, Some(Confirm::Discard(p)) if p == path)
+    }
+
+    pub fn ask_discard(&mut self, path: PathBuf) {
+        self.confirm = Some(Confirm::Discard(path));
+    }
+
     pub fn clear_confirm(&mut self) {
         self.confirm = None;
     }
@@ -677,7 +708,7 @@ impl App {
                 return Ok(false);
             }
         }
-        Ok(true)
+        self.save_schematics(session)
     }
 
     fn create_file(&mut self, name: &str, session: &mut Session) -> Result<()> {
@@ -772,6 +803,7 @@ impl App {
             self.focus_editor(session)?;
         }
         match action {
+            actions::SAVE if self.view == View::Schematic => drop(self.save_schematic(self.desk.at)),
             actions::SAVE if self.view != View::Code => self.save_circuit(),
             actions::SAVE => {
                 if self.active < self.buffers.len() {
@@ -781,6 +813,7 @@ impl App {
             }
             actions::BUILD => self.start(Action::Build, session)?,
             actions::UPLOAD => self.start(Action::Upload, session)?,
+            actions::SIMULATE if self.view == View::Schematic => self.simulate_schematic(),
             actions::SIMULATE if self.busy_debugging() => self.debug(session)?,
             actions::SIMULATE => self.simulate(session)?,
             actions::CLEAN => self.start(Action::Clean, session)?,
@@ -793,6 +826,13 @@ impl App {
                 Some(Connection::Simulation(s)) => s.reset(),
                 None => self.say("Nothing is connected to restart.", Tone::Hint),
             },
+            actions::NEXT_PANEL if self.view == View::Schematic => self.next_pane(session)?,
+            // It opens by itself at a stop, so the first press goes into it, not past it.
+            actions::NEXT_PANEL if self.panel == Panel::Debug && self.stopped() && session.focused_key() != view::panel_focus(self) => {
+                if let Some(key) = view::panel_focus(self) {
+                    session.focus(key)?;
+                }
+            }
             actions::NEXT_PANEL => {
                 let ix = Panel::ALL.iter().position(|p| *p == self.panel).unwrap_or(0);
                 self.panel = Panel::ALL[(ix + 1) % Panel::ALL.len()];
@@ -804,6 +844,12 @@ impl App {
                 }
             }
             actions::SHOW_SCREENS => self.toggle_screens(session)?,
+            actions::SHOW_SCHEMATIC => self.toggle_schematic(session)?,
+            actions::NEW_SCHEMATIC => self.choose_schematic(session)?,
+            actions::IMPORT_SCHEMATIC => self.import_schematic(session)?,
+            actions::NEXT_PIN | actions::LAST_PIN => self.schematic_action(action),
+            actions::NEW_SHEET if self.view == View::Schematic => self.ask(Prompt::NewSheet, session)?,
+            actions::NEW_SHEET => self.say("Open a schematic first: Alt+C.", Tone::Hint),
             actions::FIND | actions::FIND_NEXT | actions::GO_TO_LINE if self.view == View::Screens => {
                 self.say("There is nothing to search here. F2 goes back to the code.", Tone::Hint);
             }
@@ -815,12 +861,19 @@ impl App {
                 self.show(session)?;
                 session.focus(view::FILES)?;
             }
+            actions::NEXT_FILE if self.view == View::Schematic || self.active + 1 >= self.buffers.len() && !self.desk.docs.is_empty() => {
+                if !self.next_schematic(session)? && let Some(path) = self.buffers.first().map(|b| b.path.clone()) {
+                    self.open(&path, None, session)?;
+                }
+            }
             actions::NEXT_FILE => {
                 if self.buffers.len() > 1 {
                     let path = self.buffers[(self.active + 1) % self.buffers.len()].path.clone();
                     self.open(&path, None, session)?;
                 }
             }
+            actions::FIND | actions::GO_TO_LINE if self.view == View::Schematic => self.ask(Prompt::FindPart, session)?,
+            actions::FIND_NEXT if self.view == View::Schematic => self.find_part(None),
             actions::FIND if self.view != View::Code => self.ask(Prompt::GoTo, session)?,
             actions::FIND_NEXT if self.view != View::Code => self.go_to_name(None),
             actions::FIND => self.ask(Prompt::Find, session)?,
@@ -882,6 +935,7 @@ impl App {
                 if self.circuit_dirty() {
                     unsaved.push("the circuit".into());
                 }
+                unsaved.extend(self.desk.docs.iter().filter(|d| d.dirty()).map(|d| self.relative(&d.path)));
                 let uploads = self.job.as_ref().is_some_and(Job::uploads);
                 if unsaved.is_empty() && !uploads || self.confirm == Some(Confirm::Quit) {
                     self.quit = true;
@@ -966,6 +1020,40 @@ impl App {
                             projects::switch(self, &folder, session)?;
                             self.focus_editor(session)?;
                         }
+                        Some(Prompt::NewSchematic(example)) => {
+                            if !self.create_schematic(&text, example, session)? {
+                                let why = self.status.take();
+                                self.ask(Prompt::NewSchematic(example), session)?;
+                                self.status = why;
+                            }
+                        }
+                        Some(Prompt::FindPart) => {
+                            self.find_part(Some(&text));
+                            self.focus_editor(session)?;
+                        }
+                        Some(Prompt::NetName) => {
+                            self.name_net(&text);
+                            self.focus_editor(session)?;
+                        }
+                        Some(Prompt::AddCurve | Prompt::ExportCurves) => {
+                            let export = prompt == Some(Prompt::ExportCurves);
+                            if if export { self.export_curves(&text) } else { self.add_curve(&text) } {
+                                self.focus_editor(session)?;
+                            } else {
+                                let why = self.status.take();
+                                self.ask(if export { Prompt::ExportCurves } else { Prompt::AddCurve }, session)?;
+                                self.status = why;
+                            }
+                        }
+                        Some(Prompt::NewSheet) => {
+                            if self.add_sheet(&text) {
+                                self.focus_editor(session)?;
+                            } else {
+                                let why = self.status.take();
+                                self.ask(Prompt::NewSheet, session)?;
+                                self.status = why;
+                            }
+                        }
                         None => {}
                     }
                 }
@@ -1029,6 +1117,9 @@ impl App {
             }
             WidgetOutcome::CustomMessage { .. } if key == view::PICKER => self.picker_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::QUESTION => self.question_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::SCHEMATIC => self.schematic_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::SPICE => self.code_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::GRAPH => self.curves_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SCREENS => self.screens_input(),
             WidgetOutcome::CustomMessage { .. } if key == view::DEBUGGER => self.debug_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::CIRCUIT => self.circuit_input(session)?,
@@ -1117,6 +1208,9 @@ impl App {
 
     /// Ctrl+W. Losing changes needs a second press.
     fn close_file(&mut self, session: &mut Session) -> Result<()> {
+        if self.view == View::Schematic {
+            return self.close_schematic(session);
+        }
         if self.view != View::Code {
             return self.toggle_circuit(session);
         }
@@ -1398,6 +1492,7 @@ impl App {
             Incoming::Serial(_) | Incoming::Simulation(_) => 1,
             Incoming::Planned(_) | Incoming::Debugger(_) => 2,
             Incoming::Assistant(_) => 3,
+            Incoming::Spice(_) => 4,
         };
         if epoch != self.epoch[slot] {
             if let Incoming::Assistant(assistant::Say::Result(tool, _, wrong)) = event {
@@ -1407,6 +1502,7 @@ impl App {
         }
         match event {
             Incoming::Assistant(say) => self.on_assistant(say, session)?,
+            Incoming::Spice(e) => self.on_simulated(e, session)?,
             Incoming::Planned(p) => self.on_planned(p, session)?,
             Incoming::Debugger(e) => self.on_debugger(e, session)?,
             Incoming::Tool(toolchain::Event::Line(l)) => self.on_output(l),

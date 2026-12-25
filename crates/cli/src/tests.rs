@@ -2,6 +2,7 @@ mod circuits;
 mod commands;
 mod assistant;
 mod editor;
+mod schematic;
 
 use crate::app::{App, Panel, View, press, press_with};
 use crate::view;

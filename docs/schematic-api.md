@@ -11,6 +11,7 @@ For those who build a front end. Everything is in `solder-core`, knows nothing o
 | `schematic::draw` | A sheet as strokes and texts in grid units; also `draw::svg` |
 | `schematic::nets`, `netlist`, `check` | Nets with names, the SPICE text with its source map, mistakes in plain words |
 | `schematic::apply`, `import` | From SPICE back to the drawing: single edits, or a whole file |
+| `schematic::typed` | What someone types to get a part, such as `10k`, `npn` or `V sin 5 1k`, as a list of things to place |
 | `schematic::examples` | Six circuits to start from |
 | `spice` | Analyses, the trait `Simulator`, results. `spice::parse` reads SPICE text, `measure` and `expression` serve the waveform viewer |
 

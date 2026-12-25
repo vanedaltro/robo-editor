@@ -6,6 +6,7 @@ use crate::project::{Kind, Project};
 use crate::sim;
 use crate::toolchain::{Missing, Step, find};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Stdio;
 
 /// The two debuggers that speak the Debug Adapter Protocol, which editors use too.
@@ -47,12 +48,13 @@ pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
     Ok(Plan { build, program, adapter, dialect, root: plan.dir, notes })
 }
 
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 const MISSING: Missing = Missing {
     tool: "A debugger for this computer",
     install: if cfg!(target_os = "macos") {
         "It comes with the Xcode command line tools. If xcode-select --install says that they are there, update them in the System Settings."
     } else if cfg!(windows) {
-        "Install MSYS2's mingw-w64 gdb package, version 14 or newer, and add it to the PATH."
+        "Install MSYS2's mingw-w64 gdb package, version 14 or newer, and put it first on the PATH. The GDB that comes with some compilers does not work for this."
     } else {
         "Install GDB 14 or newer, for example: sudo apt install gdb. On an older system, install LLDB instead: sudo apt install lldb"
     },
@@ -95,8 +97,9 @@ pub(crate) fn for_debugging(mut steps: Vec<Step>, program: &Path) -> (Vec<Step>,
 #[cfg(target_os = "macos")]
 fn adapter() -> Option<(Step, Dialect)> {
     // Not through xcrun, which opens a window when the tools are missing.
-    let chosen = crate::toolchain::command("xcode-select").arg("-p").stdin(Stdio::null()).output().ok();
-    let chosen = chosen.map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).unwrap_or_default();
+    let mut ask = crate::toolchain::command("xcode-select");
+    ask.arg("-p");
+    let chosen = crate::toolchain::answer(ask, PATIENCE).map(|o| PathBuf::from(o.trim())).unwrap_or_default();
     let at = ["usr/bin/lldb-dap", "Toolchains/XcodeDefault.xctoolchain/usr/bin/lldb-dap"].map(|p| chosen.join(p));
     let found = at.into_iter().chain(["/Library/Developer/CommandLineTools/usr/bin/lldb-dap".into()]).find(|p| p.is_absolute() && p.is_file());
     found.or_else(|| find(&["lldb-dap"], &[])).map(|p| (Step { program: p, args: Vec::new() }, Dialect::Lldb))
@@ -106,8 +109,10 @@ fn adapter() -> Option<(Step, Dialect)> {
 fn adapter() -> Option<(Step, Dialect)> {
     // GDB's side of the protocol is written in Python, which not every GDB has.
     let gdb = find(&["gdb"], &[]).filter(|p| {
-        let asked = crate::toolchain::command(p).args(["-nx", "-batch", "-ex", "python print(gdb.VERSION)"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-        asked.is_ok_and(|o| speaks(&String::from_utf8_lossy(&o.stdout)))
+        let mut ask = crate::toolchain::command(p);
+        ask.args(["-nx", "-batch", "-ex", "python print(gdb.VERSION)"]);
+        // Some that come with a compiler for Windows never answer.
+        crate::toolchain::answer(ask, PATIENCE).is_some_and(|v| speaks(&v))
     });
     if let Some(program) = gdb {
         return Some((Step { program, args: ["-q", "-nx", "-i", "dap"].map(Into::into).into() }, Dialect::Gdb));
@@ -116,7 +121,13 @@ fn adapter() -> Option<(Step, Dialect)> {
     let names: Vec<String> = ["lldb-dap".into(), "lldb-vscode".into()].into_iter()
         .chain((14..=30).rev().flat_map(|v| [format!("lldb-dap-{v}"), format!("lldb-vscode-{v}")])).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    Some((Step { program: find(&names, &[])?, args: Vec::new() }, Dialect::Lldb))
+    // LLVM for Windows brings one that cannot start without a certain version of Python.
+    let program = find(&names, &[]).filter(|p| {
+        let mut ask = crate::toolchain::command(p);
+        ask.arg("--help");
+        crate::toolchain::answer(ask, PATIENCE).is_some()
+    })?;
+    Some((Step { program, args: Vec::new() }, Dialect::Lldb))
 }
 
 /// Whether GDB of this version has the Debug Adapter Protocol.

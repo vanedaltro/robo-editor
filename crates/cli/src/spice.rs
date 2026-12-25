@@ -282,12 +282,8 @@ fn width() -> usize {
     terminal.map_or(72, |(w, _)| (w as usize).saturating_sub(16).clamp(20, 160))
 }
 
-/// The curves to show, and how many were left out.
-fn curves(p: &Plot, chosen: &[String], drawing: Option<&Schematic>) -> Result<(Vec<Vector>, usize), String> {
-    let response = p.kind == PlotKind::Ac;
-    if !chosen.is_empty() {
-        return Ok((chosen.iter().map(|e| expression::evaluate(p, e)).collect::<Result<_, _>>()?, 0));
-    }
+/// The names of the curves that are shown when nobody chose any, and how many were left out.
+pub fn usual(p: &Plot, drawing: Option<&Schematic>) -> (Vec<String>, usize) {
     // Nets that somebody named, if there are any, and otherwise all voltages.
     let named = |name: &str| drawing.is_some_and(|s| s.sheets[0].labels.iter().any(|l| l.kind != LabelKind::Power && l.kind != LabelKind::Ground && name.eq_ignore_ascii_case(&format!("v({})", l.text.trim()))));
     let voltage = |v: &&Vector| v.name.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("v("));
@@ -301,8 +297,18 @@ fn curves(p: &Plot, chosen: &[String], drawing: Option<&Schematic>) -> Result<(V
     }
     let most = if p.axis.is_some() { 4 } else { usize::MAX };
     let more = all.len().saturating_sub(most);
+    (all.into_iter().take(most).map(|v| v.name.clone()).collect(), more)
+}
+
+/// The curves to show, and how many were left out.
+fn curves(p: &Plot, chosen: &[String], drawing: Option<&Schematic>) -> Result<(Vec<Vector>, usize), String> {
+    let response = p.kind == PlotKind::Ac;
+    if !chosen.is_empty() {
+        return Ok((chosen.iter().map(|e| expression::evaluate(p, e)).collect::<Result<_, _>>()?, 0));
+    }
+    let (names, more) = usual(p, drawing);
     let show = |v: &Vector| if response { expression::evaluate(p, &format!("db({})", v.name)).unwrap_or_else(|_| v.clone()) } else { v.clone() };
-    Ok((all.into_iter().take(most).map(show).collect(), more))
+    Ok((names.iter().filter_map(|n| p.vectors.iter().find(|v| v.name == *n)).map(show).collect(), more))
 }
 
 /// Runs the job, shows how far it is, and ends it on Ctrl+C.

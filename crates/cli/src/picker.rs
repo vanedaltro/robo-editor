@@ -34,6 +34,13 @@ pub enum Pick {
     ProjectBoard(Template, &'static Board),
     Project(PathBuf),
     Probe(&'static str),
+    /// A new schematic, empty or from an example.
+    Schematic(Option<&'static str>),
+    Analysis(&'static str),
+    /// A mistake in the open schematic.
+    Finding(usize),
+    /// A voltage or current, to put on the curves or take off.
+    Curve(String),
     /// The rows are only to be read.
     Nothing,
 }
@@ -238,6 +245,19 @@ impl App {
             Pick::ProjectBoard(t, board) => projects::ask_place(self, t, board, session),
             Pick::Project(folder) => projects::switch(self, &folder, session),
             Pick::Probe(id) => self.debug_with(id, session),
+            Pick::Schematic(example) => self.ask_schematic(example, session),
+            Pick::Analysis(line) => {
+                self.add_analysis(line);
+                Ok(())
+            }
+            Pick::Finding(ix) => {
+                self.show_finding(ix);
+                Ok(())
+            }
+            Pick::Curve(name) => {
+                self.toggle_curve(&name);
+                Ok(())
+            }
             Pick::Nothing => Ok(()),
         }
     }
