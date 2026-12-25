@@ -596,6 +596,16 @@ impl Stage {
         self.ed.paste(text, Self::place(at))
     }
 
+    /// A copy beside the selection, or below it if that is nearer.
+    pub fn duplicate(&mut self) {
+        self.idle();
+        let clip = self.ed.copy();
+        if let (Some((l, t, _, _)), Some((left, top, right, bottom))) = (self.corner(), edit::bounds(self.ed.sheet(), self.ed.library(), &self.ed.selection)) {
+            let (w, h) = ((right - left).ceil() as i32 + 2, (bottom - top).ceil() as i32 + 2);
+            self.ed.paste(&clip, if w < h { pt(l + w, t) } else { pt(l, t + h) });
+        }
+    }
+
     // ---- Sheets ----
 
     /// Goes into the sheet that a part stands for.

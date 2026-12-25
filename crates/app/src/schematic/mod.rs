@@ -75,6 +75,8 @@ pub struct Schem {
     /// A part from the palette is being dragged here.
     pub carried: bool,
     seen: (u64, usize, Ids),
+    /// When Enter ended a field. The same press can still arrive at the drawing after that.
+    entered: Option<Instant>,
     glided: Option<Instant>,
     _search: Subscription,
 }
@@ -131,6 +133,7 @@ impl Schem {
             lit: None,
             carried: false,
             seen: Default::default(),
+            entered: None,
             glided: None,
             _search: searching,
         }
@@ -191,6 +194,8 @@ impl Schem {
     }
 
     pub fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Otherwise the canvas takes the focus back from a field that opens here.
+        window.prevent_default();
         // Taking the focus also ends an edit in place, and keeps what was typed.
         window.focus(&self.focus, cx);
         self.quick = None;
@@ -300,6 +305,7 @@ impl Schem {
             "down" => shift(0, 1),
             "escape" => self.act(window, cx, Stage::cancel),
             "delete" | "backspace" => self.remove(window, cx),
+            "enter" if self.entered.take().is_some_and(|e| e.elapsed().as_millis() < 80) => {}
             "enter" => match self.stage.tool {
                 Tool::Wiring(_) => {
                     let act = self.act(window, cx, Stage::finish_wire);
@@ -364,7 +370,7 @@ impl Schem {
         }
     }
     pub fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.act(window, cx, |s| s.ed.duplicate());
+        self.act(window, cx, Stage::duplicate);
     }
     pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.act(window, cx, |s| s.ed.select_all());
@@ -410,7 +416,10 @@ impl Schem {
                     q.picked = 0;
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => this.pick_quick(None, window, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.entered = Some(Instant::now());
+                    this.pick_quick(None, window, cx);
+                }
                 InputEvent::Blur => {
                     this.quick = None;
                     cx.notify();
@@ -466,6 +475,7 @@ impl Schem {
                 this.follow(act, window, cx);
             }
             if enter {
+                this.entered = Some(Instant::now());
                 window.focus(&this.focus, cx);
             }
             cx.notify();
@@ -548,6 +558,7 @@ impl Schem {
                 InputEvent::PressEnter { .. } => {
                     let text = input.read(cx).value();
                     this.set_field(id, &k, &text, window, cx);
+                    this.entered = Some(Instant::now());
                     window.focus(&this.focus, cx);
                 }
                 InputEvent::Blur => {

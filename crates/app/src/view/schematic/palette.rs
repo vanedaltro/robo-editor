@@ -80,7 +80,9 @@ impl Render for Palette {
                     group = s.group;
                     rows.push(heading(group));
                 }
-                rows.push(self.row(part(&s.id), s.name.clone().into(), "".into(), &library, armed == s.id, cx).into_any_element());
+                // What tells the sources apart comes last in their names, where there is no room for it.
+                let name = s.name.replace("Voltage source, ", "V ").replace("Current source, ", "I ");
+                rows.push(self.row(part(&s.id), name.into(), "".into(), &library, armed == s.id, cx).into_any_element());
             }
             rows.push(heading("This schematic"));
             for s in library.own() {

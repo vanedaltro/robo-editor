@@ -18,6 +18,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, 
 use gpui_kit_assets::IconName;
 use paint::{Inks, Picture};
 use solder_core::pins::Severity;
+use solder_core::schematic::check::Rule;
 use solder_core::schematic::draw::Ink;
 use solder_core::schematic::edit::Hit;
 use solder_core::schematic::netlist::Target;
@@ -129,8 +130,11 @@ impl Schem {
         // Errors come first, and stay.
         for f in &findings {
             match f.at {
-                Some(p) => places.push(((p.x as f32, p.y as f32), f.severity)),
-                None => {
+                // An open pin has its own small circle. More would be noise while somebody is still drawing.
+                Some(_) if matches!(f.rule, Rule::FloatingPin | Rule::OnePin) => {}
+                // A ring in the middle of a part would look like a piece of its symbol.
+                Some(p) if !f.ids.iter().any(|id| s.ed.sheet().part(*id).is_some()) => places.push(((p.x as f32, p.y as f32), f.severity)),
+                _ => {
                     for id in &f.ids {
                         marks.entry(*id).or_insert(f.severity);
                     }
@@ -439,7 +443,7 @@ impl Schem {
                 .gap_2()
                 .rounded(theme.radius)
                 .cursor_pointer()
-                .when(i == q.picked, |d| d.bg(theme.list_active))
+                .when(i == q.picked, |d| d.bg(theme.primary.opacity(0.16)))
                 .hover(|d| d.bg(theme.list_hover))
                 .child(palette::picture(&c.thing, library, cx))
                 .child(div().flex_none().child(c.title.clone()))

@@ -168,6 +168,18 @@ fn alt_drags_a_copy() {
 }
 
 #[test]
+fn a_copy_lies_beside_and_touches_nothing() {
+    let mut s = stage((examples::by_slug("rc-low-pass").unwrap().build)());
+    let before = s.ed.netlist().text.clone();
+    s.ed.select_all();
+    s.duplicate();
+    assert!(s.ed.joined.is_empty());
+    assert_eq!(s.ed.sheet().parts.len(), 6);
+    s.undo();
+    assert_eq!(s.ed.netlist().text, before);
+}
+
+#[test]
 fn sheets_are_entered_and_left() {
     let mut s = Schematic::default();
     let mut inner = Sheet::named("filter");

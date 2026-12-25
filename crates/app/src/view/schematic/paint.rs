@@ -259,7 +259,7 @@ impl Picture {
             let c = i.of_ink(ink);
             let group = |f: &dyn Fn(&Drawn) -> bool| shapes(&|d| d.ink == ink && f(d));
             for (set, c) in [
-                (group(&|d| !chosen(d) && !lit(d)), if ink == Ink::Pin { i.name } else { c }),
+                (group(&|d| !chosen(d) && !lit(d)), if ink == Ink::Pin { i.warning } else { c }),
                 (group(&|d| lit(d) && !chosen(d)), if ink == Ink::Symbol { i.symbol } else { i.lit }),
                 (group(&chosen), i.accent),
             ] {

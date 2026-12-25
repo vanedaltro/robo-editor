@@ -273,21 +273,24 @@ impl Workspace {
             .tooltip("Ask about the project, or let another assistant work on it")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)));
 
+        // The ESP32 has nothing to do with a schematic, but what runs can be stopped.
+        let drawing = self.active_schematic().is_some();
+        let busy = simulating || s.job.is_some() || debugging != State::Off;
         // The bar drags the window, so controls must keep their own mouse presses.
         bar.child(
             h_flex()
                 .flex_1()
                 .justify_between()
                 .pr_2()
-                .child(h_flex().gap_2().child(project_menu).child(board_menu))
+                .child(h_flex().gap_2().child(project_menu).when(!drawing, |d| d.child(board_menu)))
                 .child(if DEMO {
                     // Says here once what every missing button would have to say.
                     let desktop = Button::new("desktop").small().primary().icon(IconName::Download).label("Get the desktop app")
                         .tooltip("Building, uploading, debugging, real boards and the assistant are not in the browser demo")
                         .on_click(|_, _, cx| cx.open_url(DESKTOP));
-                    h_flex().gap_2().child(run).child(desktop)
+                    h_flex().gap_2().when(!drawing || busy, |d| d.child(run)).child(desktop)
                 } else {
-                    h_flex().gap_2().child(port_menu).child(connect).child(run).child(assistant)
+                    h_flex().gap_2().when(!drawing, |d| d.child(port_menu).child(connect)).when(!drawing || busy, |d| d.child(run)).child(assistant)
                 }),
         )
     }
