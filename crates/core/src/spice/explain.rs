@@ -30,6 +30,13 @@ const SMALL_STEP: &str = "The time steps became too small to go on. Something ch
 and a small resistor in series with coils and capacitors";
 const FLOATING: &str = "Nothing holds the voltage of {name}: no path for direct current leads from it to ground. Add a large resistor to ground, such as 10meg, or connect it";
 
+const OWN_PART: &str = "ngspice could not load a library that comes with it, so POLY sources, digital gates and some other parts do not work. Installing ngspice again may help";
+
+/// Whether it is about a library of ngspice's own, which it goes on without.
+fn own_part(low: &str) -> bool {
+    low.contains(".cm couldn't be loaded")
+}
+
 /// Reads the log of a run over `lines`, which stood in the file from its second line on.
 /// `worked` says whether the analysis gave a result.
 pub fn problems(log: &[String], lines: &[Line], worked: bool) -> Vec<Problem> {
@@ -82,6 +89,13 @@ pub fn problems(log: &[String], lines: &[Line], worked: bool) -> Vec<Problem> {
             settles = false;
             continue;
         }
+        if own_part(&low) {
+            // Most circuits need none of these.
+            if !worked {
+                add(Severity::Warning, OWN_PART.into(), l, None, None);
+            }
+            continue;
+        }
         // Solder asks for a few values that some models do not have.
         if low.contains("unrecognized variable") {
             continue;
@@ -103,7 +117,7 @@ pub fn problems(log: &[String], lines: &[Line], worked: bool) -> Vec<Problem> {
     if !worked && !out.iter().any(|p| p.severity == Severity::Error) {
         let said = log.iter().find(|l| {
             let l = l.to_lowercase();
-            l.contains("error") || l.contains("fatal")
+            !own_part(&l) && (l.contains("error") || l.contains("fatal"))
         });
         let text = said.map(|l| l.trim().trim_end_matches('!').to_string());
         out.push(Problem {
@@ -157,6 +171,10 @@ mod tests {
         assert!(told("doAnalyses: OP:  Timestep too small; cause unrecorded.\nDC solution failed -", false)[0].message.contains("parallel"));
         assert!(told("Fatal error: something new", false)[0].message.contains("something new"));
         assert_eq!(told("all is well", true), []);
+        let own = "Error: Library /ucrt64/lib/ngspice/spice2poly.cm couldn't be loaded!";
+        assert_eq!(told(own, true), []);
+        let p = told(&format!("{own}\nFatal error: something new"), false);
+        assert!(p[0].severity == Severity::Warning && p[0].message.contains("POLY") && p[1].message.contains("something new"), "{p:?}");
         assert_eq!(told("", false).len(), 1);
     }
 }
