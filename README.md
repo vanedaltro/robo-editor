@@ -30,13 +30,24 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 >
 > GPIO12 is on ADC2, which WiFi takes over. Readings fail while WiFi is on.
 
+## Design the electronics
+
+![A transistor amplifier as a schematic, with its SPICE code beside it and the simulated curves below](docs/schematic.png)
+
+Draw a schematic and its SPICE code appears beside it as you work. Click a part to find its line, or change a value in the code and the drawing follows.
+
+- **Quick to draw.** Type `10k` for a resistor, drag from pin to pin, and see mistakes marked where they are.
+- **Simulated with [ngspice](https://ngspice.sourceforge.io):** operating point, sweeps, frequency response, time and noise.
+- **Curves you can question.** Click a wire to plot it, then use cursors, measurements, FFT and expressions.
+- **SPICE in and out.** Open an existing SPICE file as a schematic, or export yours.
+
 ## Write, tune, measure
 
 ![C++ motor control code, with its pins live on the board drawing and its signals on the scope](docs/editor.png)
 
 | | |
 | --- | --- |
-| **Code editor** | Completion, definitions and live mistakes for C++ and Rust, with clangd and rust-analyzer |
+| **Code editor** | Completion, definitions and live mistakes for C++ and Rust, with clangd and rust-analyzer. Verilog, SystemVerilog, Verilog-A, Verilog-AMS and SPICE too |
 | **Tuning sliders** | `float kp = 1.2; // @tune 0..10` becomes a slider. Move it while the robot runs, then write the value back to the code |
 | **Plotter** | `Serial.printf("target:%.1f,rpm:%.1f\n", ...)` becomes two curves. Teleplot and plain numbers work too |
 | **Scope and logic analyser** | Voltages, digital signals and decoded UART, I2C and SPI on one time axis, with trigger, cursors, measurements, CSV and VCD |
@@ -59,12 +70,13 @@ claude mcp add solder -- solder-cli mcp /path/to/robot
 
 ![The terminal app with C++ code and the readings of every simulated part](docs/terminal.png)
 
-The terminal app has the editor, the circuit, the sliders and the scope. Each tool is also a command, for scripts and CI:
+The terminal app has the editor, the circuit, schematics, step debugging, the assistant, the sliders and the scope. Each tool is also a command, for scripts and CI:
 
 ```sh
 solder-cli check                      # fails on wiring mistakes
 solder-cli simulate --seconds 5       # fails if a part burns out
 solder-cli scope --pins 21,22 --decode i2c
+solder-cli spice run amplifier.schem  # simulates a schematic
 ```
 
 ## Install
@@ -80,7 +92,7 @@ solder-cli scope --pins 21,22 --decode i2c
 
 The warnings come because the programs are not signed with a paid certificate.
 
-To simulate, Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and MinGW-w64 on Windows (`winget install BrechtSanders.WinLibs.POSIX.UCRT`). To upload, it offers to install PlatformIO. For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
+To simulate, Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and MinGW-w64 on Windows (`winget install BrechtSanders.WinLibs.POSIX.UCRT`). Schematics are simulated by ngspice: `brew install ngspice` on a Mac, `sudo apt install ngspice` on Linux, and on Windows the 64-bit download from [ngspice.sourceforge.io](https://ngspice.sourceforge.io/download.html), unpacked to `C:\Spice64`. To upload, it offers to install PlatformIO. For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
 
 **First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders.
 
@@ -118,6 +130,7 @@ If PlatformIO is missing, Solder offers to install it. ESP-IDF projects build an
 Solder is young, so here is what has been tried and what has not:
 
 - **Tried:** both apps and the simulator on macOS. On one real ESP32, from the terminal: the instrument, live pins and chip reading.
+- **New and little used:** schematics. The desktop editor for them was tried in its browser build, not yet in the real window.
 - **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3, and wired to another board.
 - **The browser demo** was tried in Chromium on macOS only.
 - **Linux and Windows:** the tests run there on every change, and each download is installed, opened and simulated with. Nobody has worked with them for longer, or uploaded to a real board from there.

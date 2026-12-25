@@ -31,6 +31,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers
+      # The tests of schematics skip themselves without ngspice.
+      - if: matrix.suite != 'desktop'
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get install -y ngspice; ngspice=$(command -v ngspice) ;;
+            macOS) brew install ngspice; ngspice=$(command -v ngspice) ;;
+            Windows) C:/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-ngspice; ngspice=C:/msys64/ucrt64/bin/ngspice_con.exe
+              [ -f "$ngspice" ] || ngspice=C:/msys64/ucrt64/bin/ngspice.exe ;;
+          esac
+          test -f "$ngspice"
+          echo "SOLDER_NGSPICE=$ngspice" >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
       - uses: actions/cache@v6
         with:

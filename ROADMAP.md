@@ -4,19 +4,16 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 
 ## Most important
 
-1. **Schematics with SPICE.** Draw a circuit as a schematic, see its SPICE code beside it as you draw, and simulate it with ngspice: operating point, sweeps, frequency and time, with a viewer for the waveforms. In the desktop app and in the terminal.
-2. **Languages for chips and circuits:** SystemVerilog, Verilog, Verilog-A, Verilog-AMS and SPICE beside C, C++ and Rust.
-3. **A terminal app that keeps up,** with step debugging, the assistant and search inside the editor.
-4. **More robot parts:** stepper motors, LED strips, LCD text displays, line and laser distance sensors, relays, voltage regulators and logic chips.
-5. **Your own parts,** described in a small file that can be shared.
+1. **More robot parts:** stepper motors, LED strips, LCD text displays, line and laser distance sensors, relays, voltage regulators and logic chips.
+2. **Your own parts,** described in a small file that can be shared.
 
 ## What makes Solder special
 
-6. **A world for the robot.** A 2D floor with walls and lines, where the wheels of the simulated circuit move the robot and its sensors see the surroundings.
-7. **Simulation against reality.** Simulated and measured signals on top of each other, and motor models that adjust to match.
-8. **Things that break on purpose:** a loose wire, a weak battery, a noisy sensor, a stalled motor.
-9. **Automatic tuning.** Try many `@tune` values or part tolerances, compare the curves and pick the best.
-10. **Robot tests,** such as "reaches 120 rpm within 1 second", in the app and on every push.
+3. **A world for the robot.** A 2D floor with walls and lines, where the wheels of the simulated circuit move the robot and its sensors see the surroundings.
+4. **Simulation against reality.** Simulated and measured signals on top of each other, and motor models that adjust to match.
+5. **Things that break on purpose:** a loose wire, a weak battery, a noisy sensor, a stalled motor.
+6. **Automatic tuning.** Try many `@tune` values or part tolerances, compare the curves and pick the best.
+7. **Robot tests,** such as "reaches 120 rpm within 1 second", in the app and on every push.
 
 ## Later
 
@@ -58,8 +55,10 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 
 ## Loose ends
 
-- Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; breakpoints that are kept when the project closes; stepping inside the terminal editor
-- Language server: help with parameters while typing a call, hover in the terminal app, and the Arduino framework's source files as well as its headers
+- Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; breakpoints that are kept when the project closes
+- Language server: help with parameters while typing a call and the Arduino framework's source files as well as its headers
+- Schematics: use them for real work in the desktop window and on Windows; simulate in the browser demo; try Verilog-A models with OpenVAF
+- Terminal app: what [the comparison with the desktop app](docs/terminal-parity.md) still lists
 - I2C parts: the "Tilt level" project on a real board, the display's picture in the terminal app, and more libraries, such as U8g2 and MPU6050_light
 - Scope: encoder pulses at an even pace instead of whole numbers every 10 ms; traffic on the simulated I2C bus, marked as reconstructed; continuous capture with the second ESP32; voltages and levels in one capture; probes and settings remembered for each project; a second ESP32 inside the terminal editor
 - Real boards: the instrument wired to another board, and on an S3 and C3; finding a real I2C part; stopping an upload with each build tool
