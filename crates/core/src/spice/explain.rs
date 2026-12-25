@@ -90,6 +90,10 @@ pub fn problems(log: &[String], lines: &[Line], worked: bool) -> Vec<Problem> {
             // Names stand in quotes or at the start of the line the message is about.
             let at = low.split(['"', ' ', ':']).filter(|w| w.len() > 1).find_map(|w| lines.iter().find(|l| l.text.split_whitespace().next().is_some_and(|n| n.eq_ignore_ascii_case(w)))).or(place);
             let name = at.and_then(|l| l.text.split_whitespace().next()).filter(|n| !n.starts_with('.'));
+            // For these it only means a value that is no number, which another message says.
+            if low.contains("can't find model") && name.is_some_and(|n| n.starts_with(['R', 'C', 'L', 'r', 'c', 'l'])) {
+                continue;
+            }
             let word = l.split_once('[').and_then(|(_, r)| r.split_once(']')).map_or("?", |(w, _)| w);
             let message = says.replace("{name}", name.unwrap_or("A part")).replace("{word}", word);
             let harmless = low.contains("ignored") || low.contains("set to");
