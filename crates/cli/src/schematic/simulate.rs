@@ -227,7 +227,16 @@ impl App {
         }
         let needs = results.problems.iter().find_map(|p| p.needs.clone());
         let problems = results.problems.clone();
-        self.desk.docs[at].done = Some(Done { results, netlist: run.netlist.clone() });
+        let doc = &mut self.desk.docs[at];
+        let drawing = doc.ed.schematic().clone();
+        doc.waves.renew(&results, |p| crate::spice::usual(p, Some(&drawing)).0);
+        // The first curves show themselves, if there is room. After that the user decides.
+        let first = doc.done.is_none() && results.plots.iter().any(|p| p.axis.is_some());
+        doc.done = Some(Done { results, netlist: run.netlist.clone() });
+        if first && at == self.desk.at && !self.desk.curves {
+            self.desk.curves = true;
+            self.fit_drawing();
+        }
         self.say(summary.0, summary.1);
         // Only about what is on the screen. Elsewhere the message has to do.
         if let Some(needs) = needs

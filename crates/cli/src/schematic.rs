@@ -4,11 +4,13 @@
 
 mod card;
 mod drawing;
+mod graph;
 pub mod keys;
 mod pen;
 mod scene;
 pub mod simulate;
 mod text;
+pub mod waves;
 
 use crate::actions;
 use crate::app::{App, Prompt, Tone, View};
@@ -47,13 +49,14 @@ pub struct Doc {
     pub code: text::Side,
     pub done: Option<simulate::Done>,
     allowed: simulate::Allowed,
+    waves: waves::Waves,
 }
 
 impl Doc {
     fn new(path: PathBuf, schematic: Schematic, on_disk: Option<String>) -> Self {
         let ed = Editor::new(schematic);
         let saved = ed.schematic().clone();
-        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None, code: Default::default(), done: None, allowed: Default::default() };
+        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None, code: Default::default(), done: None, allowed: Default::default(), waves: Default::default() };
         doc.start();
         doc
     }
@@ -116,10 +119,13 @@ pub enum Pane {
     #[default]
     Drawing,
     Code,
+    Curves,
 }
 
 /// From this width on, drawing and code stand side by side.
 const WIDE: u16 = 100;
+/// From this height on, the curves have a place below the drawing.
+const TALL: u16 = 34;
 
 /// All open schematics, and how they are shown.
 pub struct Desk {
@@ -130,6 +136,9 @@ pub struct Desk {
     pub pane: Pane,
     /// Shows the code beside the drawing.
     beside: bool,
+    graph: WidgetHandle<graph::Graph>,
+    /// Shows the curves below the drawing.
+    pub curves: bool,
     /// Another one can be put here, as the tests do.
     pub simulator: Arc<dyn Simulator>,
     pub run: Option<simulate::Run>,
@@ -148,7 +157,7 @@ pub struct Desk {
 
 impl Default for Desk {
     fn default() -> Self {
-        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), code: WidgetHandle::new(Default::default()), pane: Pane::Drawing, beside: true, simulator: solder_core::spice::builtin(), run: None, rest: 1, clip: String::new(), plain: false, find: String::new(), fault: None, pressed: None, clicked: None }
+        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), code: WidgetHandle::new(Default::default()), pane: Pane::Drawing, beside: true, graph: WidgetHandle::new(Default::default()), curves: false, simulator: solder_core::spice::builtin(), run: None, rest: 1, clip: String::new(), plain: false, find: String::new(), fault: None, pressed: None, clicked: None }
     }
 }
 
@@ -158,14 +167,25 @@ impl Desk {
     }
 
     /// The panes there is room for.
-    fn shown(&self, width: u16) -> Vec<Pane> {
-        if width >= WIDE && self.beside { vec![Pane::Drawing, Pane::Code] } else { vec![self.pane] }
+    fn shown(&self, width: u16, height: u16) -> Vec<Pane> {
+        let mut left = match self.pane {
+            _ if height >= TALL && self.curves => vec![Pane::Drawing, Pane::Curves],
+            Pane::Curves => vec![Pane::Curves],
+            _ => vec![Pane::Drawing],
+        };
+        if width >= WIDE && self.beside {
+            left.push(Pane::Code);
+        } else if self.pane == Pane::Code {
+            return vec![Pane::Code];
+        }
+        left
     }
 
     fn key_of(pane: Pane) -> u64 {
         match pane {
             Pane::Drawing => view::SCHEMATIC,
             Pane::Code => view::SPICE,
+            Pane::Curves => view::GRAPH,
         }
     }
 
@@ -412,6 +432,7 @@ impl App {
     pub fn schematic_panes(&mut self) -> Vec<Node> {
         self.show_drawing();
         self.show_code();
+        self.show_curves();
         let title = match self.desk.docs.get(self.desk.at) {
             Some(d) => {
                 let s = d.ed.schematic();
@@ -427,8 +448,20 @@ impl App {
             _ => "spice-wide",
         };
         let code = self.desk.code.node(view::SPICE).with_id(id).with_border_title(RichText::plain(" SPICE "));
-        let shown = self.desk.shown(self.width);
-        [(Pane::Drawing, drawing), (Pane::Code, code)].into_iter().filter(|p| shown.contains(&p.0)).map(|p| p.1).collect()
+        let shown = self.desk.shown(self.width, self.height);
+        let id = match self.height {
+            _ if !shown.contains(&Pane::Drawing) => "curves-alone",
+            TALL..45 => "curves",
+            _ => "curves-tall",
+        };
+        let title = self.curves_title();
+        let curves = self.desk.graph.node(view::GRAPH).with_id(id).with_border_title(RichText::plain(title));
+        let left: Vec<Node> = [(Pane::Drawing, drawing), (Pane::Curves, curves)].into_iter().filter(|p| shown.contains(&p.0)).map(|p| p.1).collect();
+        let mut out = if left.is_empty() { Vec::new() } else { vec![Node::column(view::STACK, left).with_id("stack")] };
+        if shown.contains(&Pane::Code) {
+            out.push(code);
+        }
+        out
     }
 
     /// Puts the keys into a pane, and shows it if there was no room for it.
@@ -445,8 +478,14 @@ impl App {
 
     /// F6.
     pub fn next_pane(&mut self, session: &mut Session) -> Result<()> {
-        let next = if self.desk.pane == Pane::Drawing { Pane::Code } else { Pane::Drawing };
+        let curves = self.desk.doc().is_some_and(|d| d.done.is_some());
+        let next = match self.desk.pane {
+            Pane::Drawing => Pane::Code,
+            Pane::Code if curves => Pane::Curves,
+            _ => Pane::Drawing,
+        };
         self.desk.beside |= next == Pane::Code;
+        self.desk.curves |= next == Pane::Curves;
         self.go_to_pane(next, session)
     }
 
@@ -458,6 +497,17 @@ impl App {
         self.desk.beside ^= true;
         self.fit_drawing();
         self.go_to_pane(Pane::Drawing, session)
+    }
+
+    /// Shows or hides the curves below the drawing, or instead of it where it is low.
+    pub fn toggle_curves(&mut self, session: &mut Session) -> Result<()> {
+        if self.height < TALL {
+            let next = if self.desk.pane == Pane::Curves { Pane::Drawing } else { Pane::Curves };
+            return self.go_to_pane(next, session);
+        }
+        self.desk.curves ^= true;
+        self.fit_drawing();
+        self.go_to_pane(if self.desk.curves { Pane::Curves } else { Pane::Drawing }, session)
     }
 
     fn show_drawing(&mut self) {
@@ -487,6 +537,9 @@ impl App {
     pub fn schematic_info(&mut self) -> Vec<(String, Color)> {
         if self.desk.pane == Pane::Code {
             return self.code_info();
+        }
+        if self.desk.pane == Pane::Curves {
+            return self.curves_info();
         }
         let Some(doc) = self.desk.docs.get_mut(self.desk.at) else { return Vec::new() };
         if let Some(text) = doc.tool_text() {
@@ -536,7 +589,7 @@ impl App {
 pub fn bind(session: &mut Session, app: &App) -> Result<(), termite::Error> {
     for (modifiers, action, name) in [(Modifiers::NONE, actions::NEXT_PIN, "Next part or pin"), (Modifiers::SHIFT, actions::LAST_PIN, "Previous part or pin")] {
         let shortcut = Shortcut { key: KeySymbol::Tab, modifiers };
-        for pane in app.desk.shown(app.width) {
+        for pane in app.desk.shown(app.width, app.height) {
             session.bind_key(BindingScope::Component(Desk::key_of(pane)), KeyBinding::new(shortcut.clone(), action, name).with_repeat(true))?;
         }
     }

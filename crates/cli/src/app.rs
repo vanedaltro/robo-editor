@@ -194,6 +194,10 @@ pub enum Prompt {
     /// A part or net to go to.
     FindPart,
     NetName,
+    /// An expression over the results of a simulation.
+    AddCurve,
+    /// The file for the points of the curves.
+    ExportCurves,
     NewSheet,
 }
 
@@ -1024,6 +1028,16 @@ impl App {
                             self.name_net(&text);
                             self.focus_editor(session)?;
                         }
+                        Some(Prompt::AddCurve | Prompt::ExportCurves) => {
+                            let export = prompt == Some(Prompt::ExportCurves);
+                            if if export { self.export_curves(&text) } else { self.add_curve(&text) } {
+                                self.focus_editor(session)?;
+                            } else {
+                                let why = self.status.take();
+                                self.ask(if export { Prompt::ExportCurves } else { Prompt::AddCurve }, session)?;
+                                self.status = why;
+                            }
+                        }
                         Some(Prompt::NewSheet) => {
                             if self.add_sheet(&text) {
                                 self.focus_editor(session)?;
@@ -1098,6 +1112,7 @@ impl App {
             WidgetOutcome::CustomMessage { .. } if key == view::QUESTION => self.question_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SCHEMATIC => self.schematic_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SPICE => self.code_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::GRAPH => self.curves_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SCREENS => self.screens_input(),
             WidgetOutcome::CustomMessage { .. } if key == view::DEBUGGER => self.debug_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::CIRCUIT => self.circuit_input(session)?,

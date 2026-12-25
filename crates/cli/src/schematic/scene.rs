@@ -11,7 +11,7 @@ use solder_core::schematic::{Point, pt};
 use std::sync::Arc;
 use termite::Color;
 
-const SYMBOL: Color = Color::Rgb(0xf0, 0xa0, 0x75);
+pub const SYMBOL: Color = Color::Rgb(0xf0, 0xa0, 0x75);
 const CHOSEN: Color = Color::Rgb(0x6a, 0x4a, 0x12);
 const FAR: Color = Color::Rgb(0x3a, 0x50, 0x46);
 pub const READING: Color = Color::Rgb(0xc3, 0x9b, 0xf0);

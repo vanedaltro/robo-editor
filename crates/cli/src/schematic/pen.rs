@@ -259,13 +259,16 @@ impl Pen {
 
     /// What a text would hide: much for other texts, little for lines. A place outside is worst.
     pub fn cost(&self, x: i32, y: i32, long: i32) -> u32 {
-        (x..x + long).map(|x| {
+        // Two texts without a space between them read as one: `5` and `10` are not 510.
+        let text = |x: i32| (0..self.wide).contains(&x) && (0..self.high).contains(&y) && self.cells[(y * self.wide + x) as usize].text;
+        let touches = u32::from(text(x - 1)) + u32::from(text(x + long));
+        touches * 20 + (x..x + long).map(|x| {
             if !(0..self.wide).contains(&x) || !(0..self.high).contains(&y) {
                 return 0;
             }
             let c = &self.cells[(y * self.wide + x) as usize];
             if c.text { 20 } else if c.sign.is_some() && !c.under { 30 } else { u32::from(c.line | c.dots != 0) * 4 }
-        }).sum()
+        }).sum::<u32>()
     }
 
     pub fn show(&self, area: Rect, buf: &mut Buffer) {

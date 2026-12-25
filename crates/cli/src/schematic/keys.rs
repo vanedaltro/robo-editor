@@ -365,6 +365,8 @@ impl App {
             'F' => return self.list_findings(session),
             'A' => doc.card = Some(Card::analyses(&doc.ed.schematic().analyses)),
             'V' => self.next_readings(),
+            'c' => return self.toggle_curves(session),
+            'C' => self.curve_here(),
             't' => return self.toggle_code(session),
             '?' => doc.card = Some(Card::Help(0)),
             _ => {}
@@ -872,6 +874,9 @@ impl App {
             let back = if doc.code.waits() { "Old text" } else { "Drawing" };
             return vec![("type", "Change values"), ("Tab", "Next value"), ("^Z", "Undo"), ("Esc", back), ("^S", "Save"), ("F5", "Simulate")];
         }
+        if self.desk.pane == Pane::Curves {
+            return vec![("←→", "Cursor"), ("b", "Second one"), ("+-0", "Zoom"), ("Tab", "Analysis"), ("s", "Choose"), ("a", "Add"), ("d", "Remove"), ("m", "Measure"), ("x", "Log"), ("e", "CSV"), ("Esc", "Drawing")];
+        }
         match (&doc.card, &doc.tool) {
             (Some(Card::Add { .. }), _) => vec![("type", "10k, npn .."), ("↑↓", "Choose"), ("Enter", "Take"), ("Esc", "Close")],
             (Some(Card::Form { .. }), _) => vec![("↑↓", "Field"), ("←→", "Choice"), ("Enter", "Take over"), ("Esc", "Drop")],
@@ -897,7 +902,11 @@ impl App {
 
     pub fn schematic_action(&mut self, action: u64) {
         let forward = action == actions::NEXT_PIN;
-        if self.desk.pane == Pane::Code { self.next_value(forward) } else { self.schematic_jump(forward) }
+        match self.desk.pane {
+            Pane::Drawing => self.schematic_jump(forward),
+            Pane::Code => self.next_value(forward),
+            Pane::Curves => self.next_analysis(forward),
+        }
     }
 }
 
@@ -907,6 +916,8 @@ pub fn question(app: &App, prompt: Prompt) -> Option<(String, String)> {
         Prompt::NewSchematic(example) => (" New schematic: ".into(), format!("Enter for {}, or type another name", app.schematic_name(example))),
         Prompt::FindPart => (" Go to: ".into(), "a part or a net, such as R1 or out".into()),
         Prompt::NetName => (" Name of this net: ".into(), "such as out. The same name twice connects both places".into()),
+        Prompt::AddCurve => (" Curve: ".into(), "such as v(out)-v(in), db(v(out)) or i(V1)".into()),
+        Prompt::ExportCurves => (" Write the curves to: ".into(), format!("Enter for {}, or type another name", app.curves_file())),
         Prompt::NewSheet => (" New sheet: ".into(), "a name such as filter; Esc cancels".into()),
         _ => return None,
     })

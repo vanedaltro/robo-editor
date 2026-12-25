@@ -39,6 +39,8 @@ pub enum Pick {
     Analysis(&'static str),
     /// A mistake in the open schematic.
     Finding(usize),
+    /// A voltage or current, to put on the curves or take off.
+    Curve(String),
     /// The rows are only to be read.
     Nothing,
 }
@@ -250,6 +252,10 @@ impl App {
             }
             Pick::Finding(ix) => {
                 self.show_finding(ix);
+                Ok(())
+            }
+            Pick::Curve(name) => {
+                self.toggle_curve(&name);
                 Ok(())
             }
             Pick::Nothing => Ok(()),

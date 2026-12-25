@@ -301,6 +301,14 @@ fn a_small_terminal_shows_one_pane_at_a_time() {
     }
 }
 
+fn has_ngspice() -> bool {
+    let has = spice::builtin().check().is_ok();
+    if !has {
+        println!("skipped: ngspice is not installed. SOLDER_NGSPICE can name it.");
+    }
+    has
+}
+
 /// Says what a real one would, without one.
 struct Fake(std::sync::Mutex<Vec<spice::Job>>);
 
@@ -407,8 +415,7 @@ fn a_simulation_can_be_stopped_and_a_missing_simulator_is_explained() {
 
 #[test]
 fn the_amplifier_is_simulated_with_ngspice() {
-    if spice::builtin().check().is_err() {
-        println!("skipped: ngspice is not installed. SOLDER_NGSPICE can name it.");
+    if !has_ngspice() {
         return;
     }
     let mut b = Bench::schematic("amplifier", 120, 40);
@@ -435,4 +442,123 @@ fn the_amplifier_is_simulated_with_ngspice() {
     b.go("C3");
     b.keys("f");
     assert_eq!(b.doc().ed.selection.iter().copied().collect::<Vec<_>>(), [r1], "{:?}", b.app.status);
+}
+
+#[test]
+fn curves_have_cursors_zoom_measurements_and_a_file() {
+    if !has_ngspice() {
+        return;
+    }
+    let mut b = Bench::schematic("amplifier", 120, 40);
+    simulate(&mut b);
+    b.settle();
+    let screen = b.screen();
+    assert!(screen.contains("Curves over time") && screen.contains("v(collector)") && screen.contains("R5"), "{screen}");
+    b.shoot("curves");
+    b.key(KeySymbol::Function(6));
+    b.key(KeySymbol::Function(6));
+    assert_eq!(b.app.desk.pane, crate::schematic::Pane::Curves);
+    // Two cursors and their distance.
+    b.keys("l");
+    b.keys("b");
+    b.keys("LL");
+    assert!(b.screen().contains("B-A -"), "{}", b.screen());
+    b.keys("++");
+    b.shoot("zoomed");
+    let near = b.screen();
+    b.keys("0");
+    assert_ne!(near, b.screen());
+    // Frequency: gain and phase in strips of their own.
+    b.key(KeySymbol::Tab);
+    let screen = b.screen();
+    assert!(screen.contains("Curves over frequency") && screen.contains("db(v(out))") && screen.contains("ph(v(out))"), "{screen}");
+    b.keys("m");
+    let screen = b.screen();
+    assert!(screen.contains("low-corner"), "{screen}");
+    b.shoot("bode");
+    b.keys("m");
+    // The mouse sets the cursor, and the wheel zooms.
+    b.keys("a");
+    b.type_text("db(v(nothing))");
+    b.key(KeySymbol::Enter);
+    assert!(b.app.prompt.is_some(), "a wrong expression can be corrected");
+    b.key(KeySymbol::Escape);
+    b.keys("a");
+    b.type_text("db(v(out)/v(in))");
+    b.key(KeySymbol::Enter);
+    assert!(b.screen().contains("db(v(out)/v(in))"), "{}", b.screen());
+    b.keys("e");
+    b.key(KeySymbol::Enter);
+    let csv = std::fs::read_to_string(b.app.project.root.join("amplifier-ac.csv")).unwrap();
+    assert!(csv.starts_with("frequency,") && csv.lines().next().unwrap().ends_with("db(v(out)/v(in))") && csv.lines().count() > 100, "{}", &csv[..200]);
+    // Off again, from the drawing and with the list.
+    b.key(KeySymbol::Escape);
+    b.go("out");
+    b.keys("C");
+    assert!(b.app.status.as_ref().is_some_and(|s| s.0.contains("off the curves")), "{:?}", b.app.status);
+    b.go("R3");
+    b.keys("C");
+    assert!(b.app.status.as_ref().is_some_and(|s| s.0.contains("r3") && s.0.contains("is on")), "{:?}", b.app.status);
+    b.keys("c");
+    assert!(!b.screen().contains("Curves over"));
+}
+
+#[test]
+fn curves_fit_small_and_large_terminals() {
+    if !has_ngspice() {
+        return;
+    }
+    for (columns, rows) in [(80, 24), (200, 50), (30, 8), (100, 34), (60, 60)] {
+        let mut b = Bench::schematic("amplifier", columns, rows);
+        simulate(&mut b);
+        b.keys("c");
+        for (i, key) in ["l", "m", "x", "+", "-", ",", ".", "d", "d", "d", "d", "d"].into_iter().enumerate() {
+            b.keys(key);
+            b.screen();
+            if i == 1 {
+                b.shoot(&format!("measured-{columns}"));
+                b.key(KeySymbol::Tab);
+                b.screen();
+                b.key(KeySymbol::Tab);
+            }
+        }
+        if columns == 200 {
+            b.keys("c");
+            b.keys("c");
+        }
+    }
+    let mut b = Bench::schematic("buck-converter", 80, 24);
+    simulate(&mut b);
+    b.keys("c");
+    b.shoot("buck-80");
+    let mut b = Bench::schematic("amplifier", 200, 50);
+    simulate(&mut b);
+    b.key(KeySymbol::Function(6));
+    b.key(KeySymbol::Function(6));
+    b.keys("lbL");
+    b.key(KeySymbol::Tab);
+    b.keys("m");
+    b.shoot("all-200");
+}
+
+#[test]
+fn every_example_can_be_simulated_and_repeated_with_other_values() {
+    if !has_ngspice() {
+        return;
+    }
+    for e in solder_core::schematic::examples::EXAMPLES {
+        let mut b = Bench::schematic(e.slug, 120, 40);
+        simulate(&mut b);
+        assert!(b.app.status.as_ref().is_some_and(|s| s.0.starts_with("Simulated")), "{}: {:?}", e.slug, b.app.status);
+        assert!(b.screen().contains("Curves over"), "{}", e.slug);
+        b.shoot(&format!("run-{}", e.slug));
+    }
+    let mut b = Bench::schematic("rc-low-pass", 120, 40);
+    b.doc().ed.place_directive(".step R1 1k 3k 1k", pt(0, 12));
+    simulate(&mut b);
+    b.keys("c");
+    b.keys("c");
+    b.key(KeySymbol::Tab);
+    b.shoot("steps");
+    assert!(b.app.desk.doc().unwrap().done.as_ref().unwrap().results.plots.len() >= 6, "{:?}", b.app.status);
 }
