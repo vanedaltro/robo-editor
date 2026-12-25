@@ -3,10 +3,12 @@
 use crate::actions::{self, LOWER, NEXT_VALUE, QUIT, RAISE, SHOW_CIRCUIT};
 use crate::app::{App, Connection, Log, Panel, Prompt, Tone, View};
 use crate::circuit;
+use crate::colours;
 use solder_core::circuit::{Circuit, Kind, Part};
 use solder_core::diagnostics::Severity;
 use solder_core::project::Node as FileNode;
 use solder_core::serial::{SIMULATED_BOARD, SIMULATOR};
+use solder_core::syntax::Language;
 use std::path::Path;
 use termite::{
     BindingScope, ChartAxis, ChartDataset, ChartDatasetKind, ChartLegend, ChartLegendLimit, ChartLegendPosition, ChartNumberFormat,
@@ -33,6 +35,7 @@ pub const QUESTION: u64 = 211;
 const TALK: u64 = 212;
 pub const SCREENS: u64 = 213;
 pub const OFFERS: u64 = 240;
+pub const SYMBOLS: u64 = 241;
 pub const ITEMS: u64 = 1_000;
 pub const PATHS: u64 = 100_000;
 pub const INPUTS: u64 = 1_000_000;
@@ -126,6 +129,7 @@ pub fn prepare(session: &mut Session) -> Result<(), Error> {
     // The C++ query only adds to the one for C.
     let query = format!("{}\n{}", tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY);
     session.define_syntax_profile("cpp", SyntaxProfile::new("cpp", "solder").query(query))?;
+    colours::prepare(session)?;
     for name in ["rust", "toml", "json", "yaml", "markdown", "python"] {
         session.define_syntax_profile(name, SyntaxProfile::new(name, "solder"))?;
     }
@@ -157,21 +161,9 @@ pub fn dress(editor: &mut Editor, path: &Path) {
     // long files, because it counts all lines again for each number.
     editor.line_numbers = false;
     editor.word_movement = true;
-    editor.indent = "  ".into();
-    let profile = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "c" | "cc" | "cpp" | "h" | "hpp" | "ino" => "cpp",
-        "rs" => {
-            editor.indent = "    ".into();
-            "rust"
-        }
-        "toml" => "toml",
-        "json" => "json",
-        "yml" | "yaml" => "yaml",
-        "md" => "markdown",
-        "py" => "python",
-        _ => "",
-    };
-    editor.syntax_profile = (!profile.is_empty()).then(|| profile.into());
+    let language = Language::of(path, editor.value());
+    editor.indent = " ".repeat(language.indent());
+    editor.syntax_profile = colours::profile(language).map(Into::into);
     // Only fails for templates and masked fields.
     let _ = editor.set_cursor_decorations(
         Some(TextStyle::new().with_background(Color::Rgb(0x16, 0x26, 0x1f))),
@@ -398,7 +390,13 @@ fn panel(app: &App) -> Node {
         let kind = if c.detail.is_empty() { String::new() } else { format!("  {}", c.detail) };
         (ITEMS + i as u64, RichText::new(vec![span(c.label.as_str(), SILK), span(kind, DIM)]))
     });
+    let symbols = app.language.symbols.iter().enumerate().map(|(i, (depth, s))| {
+        // An unnamed block has its code for a name.
+        let kind = if s.detail == s.name { String::new() } else { format!("  {}", s.what.label()) };
+        (ITEMS + i as u64, RichText::new(vec![span(format!("{}{}", "  ".repeat(*depth), s.name), SILK), span(kind, DIM)]))
+    });
     let content = match app.panel {
+        _ if !app.language.symbols.is_empty() => list(rows(app), SYMBOLS, symbols.collect()),
         _ if !app.language.offers.is_empty() => list(rows(app), OFFERS, offers.collect()),
         Panel::Problems if app.problems.is_empty() => note("No problems found in the code or the circuit."),
         Panel::Problems => {
@@ -567,6 +565,7 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
             keys.extend([("^P", "Commands"), ("Esc", "Editor"), ("F6", "Panel")]);
             keys
         }
+        Some(SYMBOLS) => vec![("↑↓", "Choose"), ("Enter", "Go there"), ("Esc", "Cancel")],
         Some(CIRCUIT) => app.circuit_hints(),
         Some(SCREENS) => app.screens_hints(),
         Some(SCOPE) => app.scope_hints(),
@@ -629,6 +628,7 @@ fn editor_keys(app: &App) -> Vec<(&'static str, &'static str)> {
         ("F2", if app.view != View::Code { "Code" } else { "Circuit" }),
         ("F1", "Complete"),
         ("F12", "Definition"),
+        ("Alt+O", if app.shows_circuit_code() { "Outline" } else { "" }),
         ("^E", "Files"),
         ("^F", "Find"),
         ("^Q", "Quit"),

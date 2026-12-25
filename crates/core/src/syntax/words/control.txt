@@ -1,0 +1,85 @@
+ac Sweeps the frequency
+alias Gives a command another name
+alter Changes a value of an element: `alter R1 = 2k`
+altermod Changes a parameter of a model
+alterparam Changes a parameter of the netlist
+break Leaves a loop
+cd Changes the folder
+codemodel Loads a library of code models
+compose Makes a vector from values
+continue Goes to the next turn of a loop
+dc Sweeps a source
+define Defines a function
+deftype Defines a type of vector
+destroy Throws a plot away
+devhelp Explains a kind of element
+diff Compares two plots
+display Lists the vectors
+disto Distortion
+dowhile Loop that checks its condition at the end
+echo Prints a text
+edit Edits the netlist
+else The other case of if
+end Ends while, foreach, repeat and if
+foreach Loop over a list of values
+fourier Harmonics of a vector
+fft Spectrum of a vector
+gnuplot Plots with gnuplot
+goto Goes to a label
+hardcopy Writes a plot to a file
+help Shows help
+history Lists earlier commands
+if Runs commands when the condition is true
+label A place for goto
+let Makes a vector: `let gain = v(out)/v(in)`
+linearize Puts a vector on even time steps
+listing Prints the netlist
+load Reads a raw file
+meas Measures a result
+mdump Prints the matrix
+noise Noise at a node
+op Finds the operating point
+option Settings of the simulator
+osdi Loads a compiled Verilog-A model
+plot Shows vectors over their scale: `plot v(out)`
+pre_osdi Loads a compiled Verilog-A model before the netlist
+print Prints vectors
+psd Power spectrum
+pss Periodic steady state
+pz Poles and zeros
+quit Ends ngspice
+repeat Loop with a fixed number of turns
+reset Starts the circuit afresh
+resume Goes on after a stop
+rspice Runs on another computer
+run Runs the analyses of the netlist
+rusage Time and memory used
+save Which vectors to keep
+sens Sensitivity to every value
+set Sets a variable
+setcirc Chooses a circuit
+setplot Chooses a plot
+setscale Chooses the scale of a plot
+shell Runs a command of the operating system
+show Shows an element's values
+showmod Shows a model's values
+source Reads a netlist or script
+spec Spectrum at chosen frequencies
+status Lists traces and stops
+step Goes on for some time steps
+stop Stops at a condition
+strcmp Compares two texts
+sysinfo Describes the computer
+tf Gain and resistances for small signals
+tran Runs over time
+unalias Forgets an alias
+undefine Forgets a function
+unlet Throws a vector away
+unset Forgets a variable
+version Prints the version
+where Shows where the simulation got stuck
+while Loop as long as the condition is true
+wrdata Writes vectors to a text file: `wrdata out.txt v(out)`
+write Writes vectors to a raw file: `write out.raw v(out)`
+wrs2p Writes S-parameters to a file
+xgraph Plots with xgraph

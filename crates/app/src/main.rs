@@ -9,11 +9,13 @@ mod assist;
 #[cfg_attr(target_family = "wasm", path = "web/assistant.rs")]
 mod assistant;
 mod bench;
+mod colours;
 mod debugger;
 mod instrument;
 mod language;
 mod live;
 mod log;
+mod outline;
 mod plugged;
 mod recent;
 mod schematic;
@@ -63,6 +65,7 @@ fn main() {
             if let Err(e) = theme::apply(cx) {
                 eprintln!("solder: could not load the theme: {e}");
             }
+            colours::prepare(cx);
             // These need the desktop, or are the browser's own.
             #[cfg(not(target_family = "wasm"))]
             cx.bind_keys([
@@ -75,6 +78,7 @@ fn main() {
                 KeyBinding::new(shortcut!("r"), Simulate, None),
                 KeyBinding::new(shortcut!("q"), Quit, None),
                 KeyBinding::new("f12", language::Definition, None),
+                KeyBinding::new(shortcut!("shift-o"), outline::Outline, None),
                 KeyBinding::new("f5", debugger::Debug, None),
                 KeyBinding::new("shift-f5", debugger::StopDebugging, None),
                 KeyBinding::new("f6", debugger::Pause, None),
@@ -85,6 +89,7 @@ fn main() {
             ]);
             cx.bind_keys([
                 KeyBinding::new(shortcut!("s"), Save, None),
+                KeyBinding::new(shortcut!("/"), language::Comment, None),
                 KeyBinding::new("ctrl-space", gpui_component::input::ShowCompletions, Some("Input")),
                 // macOS may keep Ctrl+Space for keyboard layouts.
                 KeyBinding::new("alt-escape", gpui_component::input::ShowCompletions, Some("Input")),

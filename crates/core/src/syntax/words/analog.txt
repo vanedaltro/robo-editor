@@ -1,0 +1,39 @@
+above Event when a value rises above zero, also at the start
+abstol The error that is allowed for a nature
+access The function that reads a nature, such as V
+aliasparam Another name for a parameter
+analog Starts the equations of the model
+branch A named pair of nodes
+connect Chooses a connect module in connectrules
+connectmodule Joins analog and digital ports
+connectrules Which connect modules to use
+continuous The signals of a discipline are analog
+cross Event when a value crosses zero
+ddt_nature The nature of the derivative
+discipline A kind of signal, such as electrical
+discrete The signals of a discipline are digital
+domain Whether a discipline is analog or digital
+driver_update Event when a driver changes
+endconnectrules Ends connectrules
+enddiscipline Ends discipline
+endnature Ends nature
+endparamset Ends paramset
+exclude Values that a parameter must not have
+final_step Event at the last point of an analysis
+flow The nature of what flows, such as a current
+from The range that a parameter must be in
+ground The reference node
+idt_nature The nature of the integral
+inf Infinity, for ranges
+initial_step Event at the first point of an analysis
+merged One connect module for all ports
+nature A quantity with its unit, such as Voltage
+net_resolution Which driver wins
+paramset A model with some parameters set
+potential The nature of what is across, such as a voltage
+resolveto The discipline that several resolve to
+split One connect module for each port
+string Text
+timer Event at a time
+units The unit of a nature
+wreal A net with a real value

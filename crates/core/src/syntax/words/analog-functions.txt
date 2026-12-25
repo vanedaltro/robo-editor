@@ -1,0 +1,50 @@
+V Voltage between two nodes, V(a, b), or from a node to ground, V(a)
+I Current through a branch, I(a, b)
+Temp Temperature of a thermal node
+Pwr Heat flow through a thermal branch
+ddt Derivative over time: ddt(q)
+ddx Derivative by a voltage or current: ddx(id, V(g))
+idt Integral over time: idt(x, start)
+idtmod Integral that wraps around: idtmod(x, start, modulus)
+absdelay Delays a signal: absdelay(x, time)
+transition Turns steps into ramps: transition(x, delay, rise, fall)
+slew Limits how fast a value changes: slew(x, up, down)
+last_crossing The time when a value last crossed zero
+laplace_nd Filter from the coefficients of its fraction in s
+laplace_np Filter from coefficients above and poles below
+laplace_zd Filter from zeros above and coefficients below
+laplace_zp Filter from its zeros and poles in s
+zi_nd Filter from the coefficients of its fraction in z
+zi_np Filter from coefficients above and poles below, in z
+zi_zd Filter from zeros above and coefficients below, in z
+zi_zp Filter from its zeros and poles in z
+limexp Exponential that cannot overflow in one step
+white_noise Noise with the same power at every frequency: white_noise(power, name)
+flicker_noise Noise that falls with frequency: flicker_noise(power, exponent, name)
+noise_table Noise from a table of frequencies and powers
+ac_stim A source for the ac analysis
+analysis Whether an analysis runs: analysis("tran")
+abs Without the sign
+acos Arc cosine
+acosh Inverse hyperbolic cosine
+asin Arc sine
+asinh Inverse hyperbolic sine
+atan Arc tangent
+atan2 Arc tangent of y / x in the right quadrant
+atanh Inverse hyperbolic tangent
+ceil Rounds up
+cos Cosine
+cosh Hyperbolic cosine
+exp e to the power of x
+floor Rounds down
+hypot Length of the diagonal of x and y
+ln Natural logarithm
+log Logarithm to base 10
+max The larger of two values
+min The smaller of two values
+pow x to the power of y
+sin Sine
+sinh Hyperbolic sine
+sqrt Square root
+tan Tangent
+tanh Hyperbolic tangent

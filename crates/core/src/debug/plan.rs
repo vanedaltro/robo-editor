@@ -72,6 +72,7 @@ pub fn plan_with(more: &[(String, String)], project: &Project, report: &Report, 
             "Step debugging works with PlatformIO projects. For this ESP-IDF project, run idf.py openocd in one terminal and idf.py gdb in another."),
         Kind::Rust => return other(
             "Step debugging works with PlatformIO projects. For Rust, use probe-rs: its VS Code extension or its command line can debug the ESP32-C3 and S3 over USB."),
+        Kind::Hardware => return other("Step debugging needs a program, and these are circuit files without one."),
     }
     let pio = toolchain::platformio().map_err(Unavailable::Missing)?;
     let config = read_config(&pio, &project.root, more).map_err(|e| Unavailable::Other(format!("{e:#}")))?;

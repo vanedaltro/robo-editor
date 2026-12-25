@@ -1,6 +1,6 @@
 //! The main window's state: project, open files and analysis.
 
-use crate::assist::{Assist, Facts};
+use crate::assist::Facts;
 use crate::assistant::{Assistant, Start};
 use crate::bench::Bench;
 use crate::debugger::Debugger;
@@ -32,6 +32,7 @@ use solder_core::lsp::is_foreign;
 use solder_core::pins::{self, Severity};
 use solder_core::project::{self, Node, Project, Template};
 use solder_core::schematic::{self, Schematic};
+use solder_core::syntax;
 use solder_core::tune::{self, Param};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,7 @@ pub enum BottomTab {
 
 pub struct Tab {
     pub path: PathBuf,
+    pub language: syntax::Language,
     pub editor: Entity<EditorState>,
     /// A drawing instead of text. The editor is empty then.
     pub schematic: Option<Entity<Schem>>,
@@ -244,7 +246,7 @@ impl Workspace {
 
     fn show_project(&mut self, project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.end_sessions();
-        recent::add(&project.root);
+        recent::add(project.only.as_ref().unwrap_or(&project.root));
         window.set_window_title(&format!("{} - Solder", project.name()));
         self.tabs.clear();
         self.knobs.clear();
@@ -281,12 +283,14 @@ impl Workspace {
 
     pub fn pick_folder(
         &mut self,
+        files: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
+            // A Verilog or SPICE file opens by itself, where the system's window can offer both.
+            files: files && cx.can_select_mixed_files_and_dirs(),
             directories: true,
             multiple: false,
             prompt: None,
@@ -308,7 +312,7 @@ impl Workspace {
 
     pub fn open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
         self.guard_unsaved(window, cx, |this, window, cx| {
-            this.pick_folder(window, cx, |this, path, window, cx| this.open_project(&path, window, cx));
+            this.pick_folder(true, window, cx, |this, path, window, cx| this.open_project(&path, window, cx));
         });
     }
 
@@ -457,31 +461,22 @@ impl Workspace {
     }
 
     fn new_tab(&self, path: PathBuf, text: String, window: &mut Window, cx: &mut Context<Self>) -> Tab {
-        let language = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-            "c" | "cc" | "cpp" | "h" | "hpp" | "ino" => "cpp",
-            "rs" => "rust",
-            "toml" | "ini" => "toml",
-            "json" => "json",
-            "md" => "markdown",
-            "py" => "python",
-            "yml" | "yaml" => "yaml",
-            "cmake" => "cmake",
-            _ if path.ends_with("CMakeLists.txt") => "cmake",
-            _ => "text",
-        };
-        let assist = matches!(language, "cpp" | "rust").then(|| Assist(self.facts.clone()));
+        let language = syntax::Language::of(&path, &text);
+        let helped = language.is_hardware() || matches!(language, syntax::Language::Cpp | syntax::Language::Rust);
         let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
         let weak = cx.weak_entity();
-        let tab_size = if language == "rust" { 4 } else { 2 };
         let editor = cx.new(|cx| {
             let mut e = EditorState::new(window, cx)
-                .language(language)
+                .language(language.name())
                 .line_number(true)
-                .tab_size(TabSize { tab_size, hard_tabs: false })
+                .tab_size(TabSize { tab_size: language.indent(), hard_tabs: false })
                 .soft_wrap(false)
                 .default_value(text.clone());
-            if let Some(a) = assist {
-                Self::connect_language(weak, a, &self.language, &path, &mut e);
+            if language.is_hardware() {
+                e.set_highlighter_factory(crate::colours::factory(), cx);
+            }
+            if helped {
+                Self::connect_language(weak, self.smart(&path), &mut e);
             }
             e
         });
@@ -500,7 +495,7 @@ impl Workspace {
             }
         });
         self.watch_breakpoints(&path, &editor, cx);
-        Tab { path, editor, schematic: None, saved: text, dirty: false, read_only, conflict: false, _change: change }
+        Tab { path, language, editor, schematic: None, saved: text, dirty: false, read_only, conflict: false, _change: change }
     }
 
     fn new_schematic_tab(&self, path: PathBuf, text: String, schematic: Schematic, window: &mut Window, cx: &mut Context<Self>) -> Tab {
@@ -516,7 +511,7 @@ impl Workspace {
             }
         });
         let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
-        Tab { path, editor, schematic: Some(schem), saved: text, dirty: false, read_only, conflict: false, _change: change }
+        Tab { language: syntax::Language::by_name(&path), path, editor, schematic: Some(schem), saved: text, dirty: false, read_only, conflict: false, _change: change }
     }
 
     /// The schematic in front, if there is one.
@@ -758,7 +753,15 @@ impl Workspace {
             .filter(|t| project::is_source(&t.path))
             .map(|t| (t.path.clone(), t.editor.read(cx).value().to_string()))
             .collect();
+        let circuits: Vec<(PathBuf, String)> = self.tabs.iter().filter(|t| t.language.is_hardware())
+            .map(|t| (t.path.clone(), t.editor.read(cx).value().to_string())).collect();
+        let index = self.language.index.clone();
         let work = cx.background_executor().spawn(async move {
+            let mistakes = {
+                let mut index = index.lock().unwrap_or_else(|e| e.into_inner());
+                index.refresh(&project, circuits);
+                index.problems()
+            };
             let mut files = project.sources();
             for (path, text) in open {
                 if let Some(f) = files.iter_mut().find(|f| f.0 == path) {
@@ -767,16 +770,17 @@ impl Workspace {
             }
             let report = pins::analyze(&files, project.board);
             let params: Vec<Param> = files.iter().flat_map(|(p, t)| tune::find(p, t)).collect();
-            (project.root, project.board, report, params)
+            (project.root, project.board, report, params, mistakes)
         });
         self.analysis = cx.spawn_in(window, async move |this, cx| {
-            let (root, board, report, params) = work.await;
+            let (root, board, report, params, mistakes) = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 // The project may have changed while this ran.
                 if this.project.as_ref().is_none_or(|p| p.root != root || p.board.id != board.id) {
                     return;
                 }
                 *this.facts.borrow_mut() = Facts { board, report };
+                this.language.own = mistakes;
                 this.check_circuit();
                 this.check_plugged();
                 this.set_params(params, window, cx);

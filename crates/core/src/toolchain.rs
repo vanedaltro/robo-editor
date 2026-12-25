@@ -184,6 +184,8 @@ pub fn steps(project: &Project, board: &Board, action: Action, port: Option<&str
             }
             steps
         }
+        // The apps say `Kind::no_program` before they come here.
+        Kind::Hardware => return Err(Missing { tool: "A build tool for circuit files", install: "Open an ESP32 project to build a program." }),
     })
 }
 

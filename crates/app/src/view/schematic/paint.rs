@@ -194,6 +194,8 @@ pub struct Picture {
     /// The pin under the pointer.
     pub pin: Option<P>,
     pub frame: Option<(P, P, bool)>,
+    /// Too small for a grid and for words.
+    pub bare: bool,
     /// A text that is being edited, so not drawn.
     pub hidden: Option<(u32, Ink)>,
 }
@@ -221,6 +223,7 @@ impl Picture {
             wire: None,
             pin: None,
             frame: None,
+            bare: true,
             hidden: None,
         }
     }
@@ -231,7 +234,9 @@ impl Picture {
             let (w, h): (f32, f32) = (bounds.size.width.into(), bounds.size.height.into());
             (-self.pan.0 / self.zoom - 2., -self.pan.1 / self.zoom - 2., (w - self.pan.0) / self.zoom + 2., (h - self.pan.1) / self.zoom + 2.)
         };
-        self.grid(sight, &mut b);
+        if !self.bare {
+            self.grid(sight, &mut b);
+        }
         let i = &self.inks;
         for body in &self.bodies {
             b.rect(*body, i.body, gpui::transparent_black(), 0.);
@@ -271,7 +276,7 @@ impl Picture {
                 b.dot((*x, *y), (r * self.zoom).max(1.5), if on { i.lit } else { i.wire });
             }
         }
-        for d in seen.iter().filter(|d| self.hidden != Some((d.id, d.ink))) {
+        for d in seen.iter().filter(|_| !self.bare).filter(|d| self.hidden != Some((d.id, d.ink))) {
             let c = if chosen(d) && d.ink != Ink::PinName { i.accent } else if lit(d) && d.ink == Ink::Label { i.lit } else { i.of_ink(d.ink) };
             self.words(d, c, &mut b);
         }

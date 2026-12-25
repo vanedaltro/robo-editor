@@ -196,6 +196,7 @@ impl Schem {
             wire,
             pin,
             frame: s.frame(),
+            bare: false,
             hidden: self.inline.as_ref().map(|i| {
                 let ink = match i.spot.words { Words::Name => Ink::Name, Words::Value => Ink::Value, Words::Text => drawn.iter().find(|d| d.id == i.spot.id && matches!(d.ink, Ink::Label | Ink::Note | Ink::Directive)).map_or(Ink::Label, |d| d.ink) };
                 (i.spot.id, ink)

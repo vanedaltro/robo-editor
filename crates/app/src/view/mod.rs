@@ -61,6 +61,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::simulate))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::show_outline))
+            .on_action(cx.listener(Self::toggle_comment))
             .on_action(cx.listener(Self::debug))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::toggle_breakpoint))
@@ -128,6 +130,7 @@ impl Workspace {
                         }));
                     }
                     menu.menu("Open folder…", Box::new(OpenFolder))
+                        .menu("Go to symbol…", Box::new(crate::outline::Outline))
                         .item(PopupMenuItem::new("Clean build files").on_click(move |_, window, cx| {
                             let _ = clean.update(cx, |this, cx| this.start(Action::Clean, window, cx));
                         }))

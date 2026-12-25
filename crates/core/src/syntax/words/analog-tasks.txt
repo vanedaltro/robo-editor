@@ -1,0 +1,36 @@
+$temperature The temperature of the circuit in kelvin
+$vt The thermal voltage kT/q, about 25.9 mV at room temperature
+$abstime The time now in seconds
+$realtime The time now in units of the time scale
+$simparam A setting of the simulator, such as "gmin"
+$param_given Whether the instance sets this parameter
+$port_connected Whether a port is connected
+$mfactor How many copies of the instance are in parallel
+$bound_step The longest time step the model allows
+$discontinuity Tells the simulator about a jump in a derivative
+$limit Limits how much a voltage changes per iteration
+$table_model Looks a value up in a table
+$rdist_normal Random numbers around a mean
+$rdist_uniform Random numbers, evenly spread
+$arandom A random number of 32 bits
+$strobe Prints a line once the step is solved
+$display Prints a line
+$write Prints without a new line
+$debug Prints a line at every iteration
+$monitor Prints a line whenever a value changes
+$warning Prints a warning
+$error Prints an error
+$fatal Prints an error and ends the simulation
+$finish Ends the simulation
+$stop Pauses the simulation
+$fopen Opens a file
+$fclose Closes a file
+$fstrobe Prints a line to a file
+$fdisplay Prints a line to a file
+$fwrite Prints to a file without a new line
+$ln Natural logarithm
+$log10 Logarithm to base 10
+$exp e to the power of x
+$sqrt Square root
+$pow x to the power of y
+$clog2 The logarithm to base 2, rounded up

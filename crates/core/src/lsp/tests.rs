@@ -209,6 +209,22 @@ fn sketches_need_no_include_and_keep_their_line_numbers() {
 }
 
 #[test]
+fn c_files_and_headers_get_the_same_help() {
+    // Valid C, but not C++.
+    let ramp = "#include \"ramp.h\"\n#include <stdlib.h>\nint ramp_next(struct ramp *r) {\n  int *class = malloc(4);\n  free(class);\n  return ++r->level;\n}\n";
+    let ramp_h = "#pragma once\nstruct ramp { int level; };\nint ramp_next(struct ramp *r);\n";
+    let wheel = "#pragma once\nclass Wheel {\npublic:\n  int turn() { return speed; }\nprivate:\n  int speed = 0;\n};\n";
+    let files = [("platformio.ini", INI), ("src/main.cpp", MAIN), ("src/motor.cpp", MOTOR), ("src/motor.h", MOTOR_H), ("src/ramp.c", ramp), ("src/ramp.h", ramp_h), ("src/wheel.hpp", wheel)];
+    let Some(rig) = Rig::new(&files) else { return };
+    for name in ["src/ramp.c", "src/ramp.h", "src/wheel.hpp"] {
+        rig.open_file(name);
+        assert_eq!(rig.diagnostics(name, |_| true), [], "{name}");
+    }
+    assert_eq!(rig.define_in("src/ramp.c", after(ramp, "r->le"), "src/ramp.h").span.start.line, 1);
+    assert_eq!(rig.define("src/wheel.hpp", after(wheel, "return sp"))[0].span.start.line, 5);
+}
+
+#[test]
 fn a_missing_library_is_one_warning_that_says_what_to_do() {
     let source = "#include <Arduino.h>\n#include <Robot_Arm.h>\nRobotArm arm;\nvoid setup() { arm.begin(); }\nvoid loop() {}\n";
     let Some(rig) = Rig::new(&[("platformio.ini", INI), ("src/main.cpp", source)]) else { return };
@@ -290,12 +306,12 @@ fn a_server_that_keeps_crashing_is_given_up() {
 fn a_tool_that_does_not_run_says_how_to_get_it() {
     let dir = tempfile::tempdir().unwrap();
     let p = create(dir.path(), "robot", Template::RustBlink, by_id("esp32-c3-supermini").unwrap()).unwrap();
-    match detect(&p, None) {
+    match detect(Server::Rust, &p, None) {
         Ok(t) => eprintln!("skipped: {} runs here", t.program.display()),
         Err(Event::Off { why, fix }) => assert!(why.contains("rust-analyzer") && fix.contains("rustup component add"), "{why} {fix}"),
         Err(e) => panic!("{e:?}"),
     }
-    let Err(Event::Off { fix, .. }) = detect(&p, Some(Path::new("/nowhere"))) else { panic!() };
+    let Err(Event::Off { fix, .. }) = detect(Server::Rust, &p, Some(Path::new("/nowhere"))) else { panic!() };
     assert!(fix.contains("SOLDER_RUST_ANALYZER"));
 }
 
@@ -350,7 +366,7 @@ fn stand_in(template: Template, script: &str) -> (tempfile::TempDir, Project, Pa
 fn a_missing_toolchain_is_named_and_not_downloaded() {
     let script = "[ \"$RUSTUP_AUTO_INSTALL\" = 0 ] || touch downloaded\necho \"error: toolchain 'nightly-2025-03-01' is not installed\" >&2\nexit 1\n";
     let (_dir, p, program) = stand_in(Template::RustBlink, script);
-    let Err(Event::Off { why, fix }) = detect(&p, Some(&program)) else { panic!() };
+    let Err(Event::Off { why, fix }) = detect(Server::Rust, &p, Some(&program)) else { panic!() };
     assert!(why.contains("nightly-2025-03-01") && fix.contains("rustup toolchain install nightly-2025-03-01"), "{why} {fix}");
     assert!(!p.root.join("downloaded").exists());
     assert_eq!(missing_toolchain("error: custom toolchain 'esp' specified in override file 'x' is not installed").as_deref(), Some("esp"));
@@ -450,6 +466,94 @@ fn a_built_platformio_project_uses_its_real_flags() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(root_files(&rig.root), before);
     assert!(!rig.root.join("compile_commands.json").exists());
+}
+
+/// Speaks the protocol well enough for one file, and writes down what it is told.
+const VERILOG_SERVER: &str = r#"#!/usr/bin/env python3
+import json, sys
+log = open("seen.txt", "a")
+def send(m):
+    b = json.dumps(dict(m, jsonrpc="2.0")).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(b) + b); sys.stdout.buffer.flush()
+while True:
+    n = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: sys.exit()
+        if line.strip() == b"": break
+        if line.lower().startswith(b"content-length:"): n = int(line.split(b":")[1])
+    m = json.loads(sys.stdin.buffer.read(n))
+    if m.get("method") == "exit": sys.exit()
+    if m.get("method") == "textDocument/didOpen":
+        d = m["params"]["textDocument"]
+        log.write(d["languageId"] + " " + d["uri"].rsplit("/", 1)[1] + "\n"); log.flush()
+        at = {"line": 0, "character": 0}
+        send({"method": "textDocument/publishDiagnostics", "params": {"uri": d["uri"], "version": d["version"], "diagnostics": [
+            {"range": {"start": at, "end": at}, "severity": 1, "message": "unknown module 'x'"}]}})
+    elif m.get("method") == "textDocument/completion":
+        send({"id": m["id"], "result": [{"label": "clk", "kind": 6}, {"label": "count", "kind": 6}]})
+    elif "id" in m:
+        send({"id": m["id"], "result": {"capabilities": {}}})
+"#;
+
+#[cfg(unix)]
+#[test]
+fn verilog_gets_a_server_of_its_own_beside_the_one_for_programs() {
+    use std::os::unix::fs::PermissionsExt;
+    if crate::toolchain::find(&["python3"], &[]).is_none() {
+        return eprintln!("skipped: no python3 to play the server");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = create(dir.path(), "robot", Template::Blink, by_id("esp32-devkit-v1").unwrap()).unwrap();
+    p.root = crate::disk::canonicalize(&p.root).unwrap();
+    let program = dir.path().join("slang-server");
+    std::fs::write(&program, VERILOG_SERVER).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (tx, rx) = channel();
+    let tx = Mutex::new(tx);
+    let mut clients = Clients::start(Vec::new(), p.clone(), move |s, e| drop(tx.lock().unwrap().send((s, e))));
+    clients.program = Some(program);
+    let (code, top) = (p.root.join("src/main.cpp"), p.root.join("rtl/top.sv"));
+    assert_eq!([&code, &top].map(|f| clients.server(f)), [Some(Server::Cpp), Some(Server::Verilog)]);
+    assert_eq!(["a.va", "a.cir", "a.rs", "a.txt"].map(|f| clients.server(Path::new(f))), [None; 4]);
+    // Nobody pays for a server before there is something to read.
+    clients.sync(&code, "void setup() {}\nvoid loop() {}\n");
+    assert!(clients.verilog.lock().unwrap().is_none() && !clients.is_ready(&top));
+    clients.sync(&top, "module top; x y(); endmodule\n");
+    let wait = |wanted: &dyn Fn(&Event) -> bool| loop {
+        let (server, event) = rx.recv_timeout(PATIENCE).unwrap();
+        if server == Server::Verilog && wanted(&event) {
+            return event;
+        }
+    };
+    assert_eq!(wait(&|e| matches!(e, Event::Ready { .. })), Event::Ready { server: "slang-server", real: true });
+    let Event::Diagnostics(path, found) = wait(&|e| matches!(e, Event::Diagnostics(..))) else { unreachable!() };
+    assert_eq!((path, found[0].message.as_str()), (top.clone(), "unknown module 'x'"));
+    let offers = answer(|tx| clients.completion(&top, Position { line: 0, column: 0 }, move |r| drop(tx.send(r)))).unwrap();
+    assert_eq!(offers.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["clk", "count"]);
+    clients.sync(&p.root.join("rtl/old.v"), "module old; endmodule\n");
+    wait(&|e| matches!(e, Event::Diagnostics(..)));
+    assert_eq!(std::fs::read_to_string(p.root.join("seen.txt")).unwrap(), "systemverilog top.sv\nverilog old.v\n");
+    clients.build_starts();
+    clients.build_finished(false);
+}
+
+#[test]
+fn circuit_files_start_no_server_for_programs_and_a_missing_one_is_a_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("top.v"), "module top; endmodule\n").unwrap();
+    let p = Project::open(dir.path()).unwrap();
+    let (tx, rx) = channel();
+    let tx = Mutex::new(tx);
+    let mut clients = Clients::start(Vec::new(), p.clone(), move |s, e| drop(tx.lock().unwrap().send((s, e))));
+    clients.program = Some("/nowhere/slang".into());
+    assert_eq!(clients.server(Path::new("a.cpp")), None);
+    clients.sync(&p.root.join("top.v"), "module top; endmodule\n");
+    match rx.recv_timeout(PATIENCE).unwrap() {
+        (Server::Verilog, Event::Off { why, fix }) => assert!(why.contains("Solder's own completion") && fix.contains("SOLDER_VERILOG_SERVER"), "{why} {fix}"),
+        e => panic!("{e:?}"),
+    }
+    assert!(!dir.path().join(".solder").exists());
 }
 
 #[test]

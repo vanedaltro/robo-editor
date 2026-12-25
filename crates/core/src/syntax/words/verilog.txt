@@ -1,0 +1,124 @@
+always Runs its statement again and again, usually at every event after @
+and Gate: 1 if all inputs are 1
+assign Drives a net all the time
+automatic Gives each call its own variables
+begin Starts a group of statements
+buf Gate: passes its input on
+bufif0 Buffer that lets go of its output while the control is 1
+bufif1 Buffer that lets go of its output while the control is 0
+case Chooses a branch by value
+casex Like case, but x and z match anything
+casez Like case, but z and ? match anything
+cell Names a cell in a configuration
+cmos Switch with an n and a p control
+config Chooses which sources a design is built from
+deassign Ends an assign made in a procedure
+default The branch when nothing else matches
+defparam Changes a parameter of an instance from outside
+design Names the top cell of a configuration
+disable Ends a named block or a task
+edge Any edge, for timing checks
+else The branch when the condition is false
+end Ends begin
+endcase Ends case
+endconfig Ends config
+endfunction Ends function
+endgenerate Ends generate
+endmodule Ends module
+endprimitive Ends primitive
+endspecify Ends specify
+endtable Ends table
+endtask Ends task
+event A named event, triggered with ->
+for Loop with a counter
+force Overrides a signal until release
+forever Loop without an end
+fork Starts statements that run at the same time
+function A calculation that takes no simulated time
+generate Builds parts of a module by loop or condition
+genvar Counter of a generate loop
+highz0 Drives nothing in place of 0
+highz1 Drives nothing in place of 1
+if Runs a statement when the condition is not 0
+ifnone Path delay when no other condition holds
+incdir Folder of included files in a library map
+include Adds a file to a library map
+initial Runs once, at the start of the simulation
+inout Port in both directions
+input Port that is read
+instance Names an instance in a configuration
+integer Signed number of at least 32 bits
+join Waits for all statements of fork
+large Charge strength of a trireg
+liblist Libraries in the order to search
+library Maps files to a library
+localparam Constant that cannot be changed from outside
+macromodule Another word for module
+medium Charge strength of a trireg
+module A block of hardware with ports
+nand Gate: 0 if all inputs are 1
+negedge When the signal falls
+nmos Switch that conducts while its control is 1
+nor Gate: 1 if all inputs are 0
+noshowcancelled Hides pulses that are cancelled
+not Gate: the opposite of its input
+notif0 Inverter that lets go of its output while the control is 1
+notif1 Inverter that lets go of its output while the control is 0
+or Gate: 1 if any input is 1. Also joins events after @
+output Port that is driven
+parameter Constant that each instance can change
+pmos Switch that conducts while its control is 0
+posedge When the signal rises
+primitive A gate described by a table
+pull0 Strength of a pull-down
+pull1 Strength of a pull-up
+pulldown Pulls a net to 0
+pullup Pulls a net to 1
+pulsestyle_ondetect How short pulses show
+pulsestyle_onevent How short pulses show
+rcmos cmos with resistance
+real Floating point number
+realtime Floating point time
+reg Variable that keeps its value between assignments
+release Ends force
+repeat Loop with a fixed number of turns
+rnmos nmos with resistance
+rpmos pmos with resistance
+rtran tran with resistance
+rtranif0 tranif0 with resistance
+rtranif1 tranif1 with resistance
+scalared Vector whose bits may be driven one by one
+showcancelled Shows pulses that are cancelled
+signed Counts below zero too
+small Charge strength of a trireg
+specify Starts the path delays of a module
+specparam Constant for specify
+strong0 Usual strength of 0
+strong1 Usual strength of 1
+supply0 Net that is always 0
+supply1 Net that is always 1
+table Starts the rows of a primitive
+task Statements to call that may take simulated time
+time Whole number for a simulated time
+tran Switch that always conducts, both ways
+tranif0 Switch in both directions, on while the control is 0
+tranif1 Switch in both directions, on while the control is 1
+tri Net with several drivers
+tri0 Net pulled to 0
+tri1 Net pulled to 1
+triand Net that is the and of its drivers
+trior Net that is the or of its drivers
+trireg Net that keeps its charge
+unsigned Counts from zero
+use Names the cell to use in a configuration
+uwire Net with one driver only
+vectored Vector driven only as a whole
+wait Waits until the condition is true
+wand Net that is the and of its drivers
+weak0 Weak strength of 0
+weak1 Weak strength of 1
+while Loop as long as the condition is true
+wire Net that connects parts
+wor Net that is the or of its drivers
+xnor Gate: 1 if an even number of inputs is 1
+xor Gate: 1 if an odd number of inputs is 1
