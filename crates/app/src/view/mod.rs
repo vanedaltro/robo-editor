@@ -8,8 +8,11 @@ mod bottom;
 mod debugger;
 mod plot;
 mod plugged;
+mod schematic;
 mod scope;
 mod welcome;
+
+pub use schematic::Palette;
 
 use crate::{DEMO, DESKTOP};
 use crate::debugger::{Debug, Pause, State, StepInto, StepOut, StepOver, StopDebugging};
@@ -31,13 +34,16 @@ use gpui_kit_assets::IconName;
 use solder_core::board::BOARDS;
 use solder_core::debug::Command;
 use solder_core::pins::Severity;
+use solder_core::schematic::examples::{EXAMPLES, Example};
 use solder_core::serial::{SIMULATED_BOARD, SIMULATOR};
 use solder_core::toolchain::Action;
 use std::path::PathBuf;
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.project.is_some() {
+        let body = if self.active_schematic().is_some() {
+            self.render_schematic(cx).into_any_element()
+        } else if self.project.is_some() {
             self.render_project(cx).into_any_element()
         } else {
             self.render_welcome(cx).into_any_element()
@@ -86,6 +92,12 @@ impl Workspace {
             }
         });
         let Some(project) = &self.project else {
+            if !self.tabs.is_empty() {
+                return bar.child(
+                    h_flex().gap_2().child(div().font_weight(FontWeight::SEMIBOLD).child("Solder")).child(self.new_schematic_menu(Button::new("new-schematic").ghost().small().label("New schematic").dropdown_caret(true), cx))
+                        .child(Button::new("back").ghost().small().label("Close all").on_click(cx.listener(|this, _, window, cx| this.close_project(window, cx)))),
+                );
+            }
             return bar.child(div().font_weight(FontWeight::SEMIBOLD).child("Solder"));
         };
         let board = project.board;
@@ -106,6 +118,10 @@ impl Workspace {
                 move |menu, _, _| {
                     let (weak, clean) = (weak.clone(), weak.clone());
                     let menu = menu.menu("New file…", Box::new(NewFile));
+                    let drawing = weak.clone();
+                    let menu = menu.item(PopupMenuItem::new("New schematic").on_click(move |_, window, cx| {
+                        let _ = drawing.update(cx, |this, cx| this.new_schematic(None, window, cx));
+                    }));
                     if DEMO {
                         return menu.item(PopupMenuItem::new("Other templates…").on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| this.close_project(window, cx));
@@ -273,6 +289,56 @@ impl Workspace {
         )
     }
 
+    /// The menu of a button for an empty schematic and the examples.
+    fn new_schematic_menu(&self, button: Button, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let weak = cx.weak_entity();
+        button.dropdown_menu(move |menu, _, _| {
+            let item = |label: &'static str, example: Option<&'static Example>| {
+                let weak = weak.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.new_schematic(example, window, cx));
+                })
+            };
+            EXAMPLES.iter().fold(menu.item(item("Empty schematic", None)).separator(), |m, e| m.item(item(e.name, Some(e))))
+        })
+    }
+
+    /// A schematic has the whole width: the ESP32 beside it would only take room.
+    fn render_schematic(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let files = self.show_files && self.project.is_some();
+        let left = match &self.palette {
+            Some(p) if !files => p.clone().into_any_element(),
+            _ => self.render_files(cx).into_any_element(),
+        };
+        let theme = cx.theme();
+        let switch = |id: &'static str, label: &'static str, on: bool, files: bool| {
+            div().id(id).px_2().py_0p5().rounded(theme.radius).cursor_pointer()
+                .map(|d| if on { d.bg(theme.list_active).text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD) } else { d.text_color(theme.muted_foreground).hover(|d| d.text_color(theme.foreground)) })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_files = files;
+                    cx.notify();
+                }))
+        };
+        let head = h_flex().h(px(34.)).flex_none().px_2().gap_1().border_b_1().border_color(theme.border)
+            .child(switch("parts", "Parts", !files, false))
+            .when(self.project.is_some(), |d| d.child(switch("files", "Files", files, true)));
+        let left = v_flex().size_full().bg(theme.sidebar).when(!files, |d| d.child(head)).child(div().flex_1().min_h_0().child(left));
+        let schematic = self.active_schematic().cloned();
+        let tabs = self.render_tabs(cx);
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("columns-schematic")
+                        .child(resizable_panel().size(px(200.)).size_range(px(150.)..px(420.)).child(left))
+                        .child(resizable_panel().child(v_flex().size_full().child(tabs).child(div().flex_1().min_h_0().children(schematic)))),
+                ),
+            )
+            .child(self.render_status_bar(cx))
+    }
+
     fn render_project(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (files, editor) = if self.show_circuit {
             (self.render_palette(cx).into_any_element(), self.render_bench(cx).into_any_element())
@@ -314,20 +380,26 @@ impl Workspace {
             .size_full()
             .bg(cx.theme().sidebar)
             .child(
-                panel_header("Files", cx).child(
-                    Button::new("new-file")
+                panel_header("Files", cx).child(h_flex()
+                    .when(self.active_schematic().is_some(), |d| d.child(Button::new("to-parts").ghost().xsmall().label("Parts").on_click(cx.listener(|this, _, _, cx| {
+                        this.show_files = false;
+                        cx.notify();
+                    }))))
+                    .child(self.new_schematic_menu(Button::new("new-schematic-file").ghost().xsmall().icon(IconName::CircuitBoard).tooltip("New schematic"), cx))
+                    .child(Button::new("new-file")
                         .ghost()
                         .xsmall()
                         .icon(IconName::FilePlus)
                         .tooltip_with_action("New file", &NewFile, None)
                         .on_click(cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx))),
-                ),
+                )),
             )
             .child(div().flex_1().min_h_0().px_1().child(tree(&self.tree, move |ix, entry, selected, _, _| {
                 let item = entry.item();
                 let icon = match (entry.is_folder(), entry.is_expanded()) {
                     (true, true) => IconName::FolderOpen,
                     (true, false) => IconName::Folder,
+                    _ if crate::schematic::is_file(item.id.as_ref().as_ref()) => IconName::CircuitBoard,
                     _ if solder_core::project::is_source(item.id.as_ref().as_ref()) => IconName::FileCode,
                     _ => IconName::File,
                 };
@@ -425,7 +497,7 @@ impl Workspace {
             .bg(theme.tab_bar)
             .border_b_1()
             .border_color(theme.border)
-            .child(circuit)
+            .when(self.project.is_some(), |d| d.child(circuit))
             .children(tabs)
     }
 
@@ -442,7 +514,7 @@ impl Workspace {
             LinkState::Opening => (theme.warning, format!("Opening {}", s.port_label())),
             LinkState::Closed => (theme.muted_foreground, if DEMO { "Not simulating" } else { "Not connected" }.into()),
         };
-        let cursor = self.active_tab().filter(|_| !self.show_circuit).map(|t| {
+        let cursor = self.active_tab().filter(|t| !self.show_circuit && t.schematic.is_none()).map(|t| {
             let p = t.editor.read(cx).cursor_position();
             format!("Line {}, column {}", p.line + 1, p.character + 1)
         });

@@ -6,6 +6,7 @@ use solder_core::project::Template;
 impl Workspace {
     pub(super) fn render_welcome(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let weak = cx.weak_entity();
+        let schematics = self.render_schematics(cx).into_any_element();
         let theme = cx.theme();
         let w = &self.welcome;
         let muted = theme.muted_foreground;
@@ -125,7 +126,8 @@ impl Workspace {
                                         cx.listener(|this, _, window, cx| this.create_project(window, cx)),
                                     ),
                                 )),
-                        ),
+                        )
+                        .child(schematics),
                 )
                 .child(
                     v_flex()
@@ -151,5 +153,38 @@ impl Workspace {
                         .children(recent),
                 ),
         )
+    }
+
+    /// Circuits to draw and simulate, which need no project.
+    fn render_schematics(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let card = |ix: usize, name: &'static str, about: &'static str, example: Option<&'static Example>| {
+            v_flex()
+                .id(("schematic", ix))
+                .w(px(214.))
+                .p_3()
+                .gap_1()
+                .rounded(theme.radius)
+                .border_1()
+                .cursor_pointer()
+                .border_color(theme.border)
+                .bg(theme.colors.list)
+                .hover(|d| d.bg(theme.list_hover).border_color(theme.primary))
+                .child(super::schematic::thumbnail(example, cx))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().text_xs().text_color(muted).child(about))
+                .on_click(cx.listener(move |this, _, window, cx| this.new_schematic(example, window, cx)))
+        };
+        let examples = EXAMPLES.iter().enumerate().map(|(ix, e)| card(ix + 1, e.name, e.description, Some(e)));
+        v_flex()
+            .gap_3()
+            .pt_4()
+            .pb(px(64.))
+            .child(
+                h_flex().justify_between().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Or draw and simulate a circuit"))
+                    .when(!DEMO, |d| d.child(Button::new("open-schematic").ghost().small().icon(IconName::CircuitBoard).label("Open schematic").on_click(cx.listener(|this, _, window, cx| this.pick_schematic(window, cx))))),
+            )
+            .child(h_flex().flex_wrap().items_stretch().gap_3().child(card(0, "Empty schematic", "Start with nothing and type the parts", None)).children(examples))
     }
 }

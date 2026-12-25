@@ -16,6 +16,7 @@ mod live;
 mod log;
 mod plugged;
 mod recent;
+mod schematic;
 mod scope;
 mod session;
 mod theme;
@@ -94,6 +95,7 @@ fn main() {
                 KeyBinding::new(shortcut!("z"), bench::Undo, Some("Solder")),
                 KeyBinding::new(shortcut!("shift-z"), bench::Redo, Some("Solder")),
             ]);
+            schematic::bind_keys(if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }, cx);
             #[cfg(target_family = "wasm")]
             web::prepare(cx);
             let bounds = WindowBounds::centered(None, size(px(1440.), px(900.)), cx);

@@ -323,7 +323,7 @@ impl Workspace {
 
     /// Sends the server what a tab says now.
     pub fn sync_language(&self, ix: usize, cx: &App) {
-        let Some(tab) = self.tabs.get(ix) else { return };
+        let Some(tab) = self.tabs.get(ix).filter(|t| t.schematic.is_none()) else { return };
         self.language.with(|c| c.sync(&tab.path, &tab.editor.read(cx).value()));
     }
 
@@ -359,7 +359,7 @@ impl Workspace {
     }
 
     pub fn go_to_definition(&mut self, _: &Definition, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab().filter(|_| !self.show_circuit) else { return };
+        let Some(tab) = self.active_tab().filter(|t| !self.show_circuit && t.schematic.is_none()) else { return };
         match &self.language.status {
             Status::Off { why, fix } => {
                 let text = format!("{why} {fix}");

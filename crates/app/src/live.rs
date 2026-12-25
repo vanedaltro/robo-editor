@@ -237,7 +237,7 @@ impl Workspace {
     /// Unsaved text wins over the file.
     fn text_of(&self, path: &Path, cx: &App) -> Option<String> {
         match self.tabs.iter().find(|t| t.path == path) {
-            Some(t) => Some(t.editor.read(cx).value().to_string()),
+            Some(t) => Some(t.text(cx)),
             None => disk::read_to_string(path).ok(),
         }
     }

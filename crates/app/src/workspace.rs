@@ -9,10 +9,11 @@ use crate::language::Language;
 use crate::live::LivePins;
 use crate::plugged::Plugged;
 use crate::recent;
+use crate::schematic::{Happened, Schem};
 use crate::scope::Scope;
 use crate::session::Session;
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, PathPromptOptions, PromptLevel,
+    App, AppContext as _, Context, Entity, FocusHandle, PathPromptOptions, PromptLevel,
     SharedString, Subscription, Task, Window, actions,
 };
 use gpui_component::WindowExt as _;
@@ -30,6 +31,7 @@ use solder_core::disk;
 use solder_core::lsp::is_foreign;
 use solder_core::pins::{self, Severity};
 use solder_core::project::{self, Node, Project, Template};
+use solder_core::schematic::{self, Schematic};
 use solder_core::tune::{self, Param};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,8 @@ pub enum BottomTab {
 pub struct Tab {
     pub path: PathBuf,
     pub editor: Entity<EditorState>,
+    /// A drawing instead of text. The editor is empty then.
+    pub schematic: Option<Entity<Schem>>,
     /// The text last read from or written to disk.
     saved: String,
     pub dirty: bool,
@@ -64,6 +68,14 @@ pub struct Tab {
 impl Tab {
     pub fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    /// What saving writes.
+    pub fn text(&self, cx: &App) -> String {
+        match &self.schematic {
+            Some(s) => s.read(cx).text(),
+            None => self.editor.read(cx).value().to_string(),
+        }
     }
 
     /// Whether another program wrote the file since it was read or saved.
@@ -124,6 +136,9 @@ pub struct Workspace {
     pub rest: Rest,
     /// The centre shows the circuit instead of the active file.
     pub show_circuit: bool,
+    /// The parts beside a schematic, or the files instead.
+    pub palette: Option<Entity<crate::view::Palette>>,
+    pub show_files: bool,
     /// Compiler messages from the last build.
     pub compiler: Vec<Diagnostic>,
     pub language: Language,
@@ -183,6 +198,8 @@ impl Workspace {
             assistant: Assistant::new(&mut start, window, cx),
             rest: start.rest,
             show_circuit: false,
+            palette: None,
+            show_files: false,
             compiler: Vec::new(),
             language: Language::new(),
             analysis: Task::ready(()),
@@ -194,7 +211,13 @@ impl Workspace {
         this.listen_to_assistants(window, cx);
         if let Some(path) = path {
             // Notifications need the window's root view, which wraps this one later.
-            cx.defer_in(window, move |this, window, cx| this.open_project(&path, window, cx));
+            cx.defer_in(window, move |this, window, cx| {
+                if crate::schematic::is_file(&path) {
+                    this.open_file(&path, None, window, cx);
+                } else {
+                    this.open_project(&path, window, cx);
+                }
+            });
         }
         #[cfg(target_family = "wasm")]
         this.start_demo(window, cx);
@@ -353,16 +376,21 @@ impl Workspace {
 
     /// Picks up edits made by other programs. Files with unsaved changes stay as they are.
     pub fn sync_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.is_none() {
-            return;
-        }
-        if self.circuit_changed_on_disk() {
+        if self.project.is_some() && self.circuit_changed_on_disk() {
             self.adopt_circuit(window, cx);
         }
         for tab in self.tabs.iter_mut().filter(|t| !t.dirty) {
             if let Ok(text) = disk::read_to_string(&tab.path)
                 && text != tab.saved
             {
+                if let Some(s) = &tab.schematic {
+                    // Another program may be in the middle of writing it. The next look finds it whole.
+                    if let Ok(new) = Schematic::from_text(&text) {
+                        tab.saved = text;
+                        s.update(cx, |s, cx| s.replace(new, window, cx));
+                    }
+                    continue;
+                }
                 // The editor reports this as an edit, which brings the rest up to date.
                 tab.saved = text.clone();
                 put_text(&tab.editor, &text, window, cx);
@@ -396,13 +424,29 @@ impl Workspace {
                         return self.notify_error(format!("Cannot open {name}: {e}"), window, cx);
                     }
                 };
-                self.tabs.push(self.new_tab(path.to_path_buf(), text, window, cx));
+                let tab = if crate::schematic::is_file(path) {
+                    match Schematic::from_text(&text) {
+                        Ok(s) => self.new_schematic_tab(path.to_path_buf(), text, s, window, cx),
+                        Err(e) => {
+                            // It can still be mended as text.
+                            self.notify_error(format!("{e:#}. It opens as text"), window, cx);
+                            self.new_tab(path.to_path_buf(), text, window, cx)
+                        }
+                    }
+                } else {
+                    self.new_tab(path.to_path_buf(), text, window, cx)
+                };
+                self.tabs.push(tab);
                 self.sync_language(self.tabs.len() - 1, cx);
                 self.tabs.len() - 1
             }
         };
         self.active = ix;
         self.show_circuit = false;
+        self.focus_schematic(window, cx);
+        if self.tabs[ix].schematic.is_some() {
+            return cx.notify();
+        }
         let editor = self.tabs[ix].editor.clone();
         editor.update(cx, |e, cx| match at {
             Some((line, column)) => e.set_cursor_position(Position::new(line, column), window, cx),
@@ -456,7 +500,70 @@ impl Workspace {
             }
         });
         self.watch_breakpoints(&path, &editor, cx);
-        Tab { path, editor, saved: text, dirty: false, read_only, conflict: false, _change: change }
+        Tab { path, editor, schematic: None, saved: text, dirty: false, read_only, conflict: false, _change: change }
+    }
+
+    fn new_schematic_tab(&self, path: PathBuf, text: String, schematic: Schematic, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let editor = cx.new(|cx| EditorState::new(window, cx));
+        let schem = cx.new(|cx| Schem::new(schematic, window, cx));
+        let change = cx.subscribe(&schem, |this, schem, event, cx| {
+            let Happened::Changed = event;
+            if let Some(tab) = this.tabs.iter_mut().find(|t| t.schematic.as_ref() == Some(&schem)) {
+                let s = schem.read(cx);
+                // A handmade file may be written in another way, which is no change.
+                tab.dirty = s.text() != tab.saved && Schematic::from_text(&tab.saved).ok().as_ref() != Some(&**s.stage.ed.schematic());
+                cx.notify();
+            }
+        });
+        let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
+        Tab { path, editor, schematic: Some(schem), saved: text, dirty: false, read_only, conflict: false, _change: change }
+    }
+
+    /// The schematic in front, if there is one.
+    pub fn active_schematic(&self) -> Option<&Entity<Schem>> {
+        self.active_tab().filter(|_| !self.show_circuit)?.schematic.as_ref()
+    }
+
+    /// Gives a schematic in front its parts and the keys.
+    fn focus_schematic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.active_schematic().cloned() else { return };
+        if self.palette.as_ref().is_none_or(|p| p.read(cx).of() != &s) {
+            self.palette = Some(cx.new(|cx| crate::view::Palette::new(s.clone(), cx)));
+        }
+        let focus = s.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+
+    /// Writes a new schematic beside the other files and opens it. Without a project it goes
+    /// where new projects would go.
+    pub fn new_schematic(&mut self, example: Option<&'static schematic::examples::Example>, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.project.as_ref().map_or(self.welcome.parent.clone(), |p| p.root.clone());
+        let made = example.map_or_else(Schematic::default, |e| (e.build)());
+        match create_schematic(&folder, example.map_or("circuit", |e| e.slug), &made) {
+            Ok(path) => {
+                self.refresh_tree(cx);
+                self.open_file(&path, None, window, cx);
+            }
+            Err(e) => self.notify_error(format!("{e:#}"), window, cx),
+        }
+    }
+
+    /// Opens a schematic from anywhere.
+    pub fn pick_schematic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = paths.await;
+            let _ = this.update_in(cx, |this, window, cx| match picked {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(p) if crate::schematic::is_file(&p) => this.open_file(&p, None, window, cx),
+                    Some(_) => this.notify_error("That is not a schematic. Choose a file that ends in .schem.", window, cx),
+                    None => {}
+                },
+                Ok(Err(e)) => this.notify_error(format!("Could not open the file picker: {e}"), window, cx),
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     pub fn save_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -467,9 +574,13 @@ impl Workspace {
             self.notify_error(format!("{name} changed on disk. Save again to overwrite it."), window, cx);
             return false;
         }
-        let text = tab.editor.read(cx).value().to_string();
-        if let Err(e) = disk::write(&tab.path, &text) {
-            self.notify_error(format!("Cannot save {name}: {e}"), window, cx);
+        let text = tab.text(cx);
+        let written = match &tab.schematic {
+            Some(s) => s.read(cx).stage.ed.schematic().save(&tab.path),
+            None => disk::write(&tab.path, &text).map_err(Into::into),
+        };
+        if let Err(e) = written {
+            self.notify_error(format!("Cannot save {name}: {e:#}"), window, cx);
             return false;
         }
         tab.saved = text;
@@ -510,7 +621,7 @@ impl Workspace {
             if !save {
                 // The breakpoints moved with edits that are gone now.
                 let tab = &this.tabs[ix];
-                let text = tab.editor.read(cx).value();
+                let text = tab.text(cx);
                 this.debug.marks.borrow_mut().discard(&path, &text, &tab.saved);
             }
             if !save || this.save_tab(ix, window, cx) {
@@ -526,6 +637,7 @@ impl Workspace {
             self.active = self.active.saturating_sub(1);
         }
         match self.active_tab().map(|t| t.editor.clone()) {
+            _ if self.active_schematic().is_some() => self.focus_schematic(window, cx),
             Some(e) => e.update(cx, |e, cx| e.focus(window, cx)),
             None => window.focus(&self.focus, cx),
         }
@@ -771,7 +883,7 @@ impl Workspace {
 
     /// Underlines problems in the visible editor.
     pub fn show_diagnostics(&self, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab() else { return };
+        let Some(tab) = self.active_tab().filter(|t| t.schematic.is_none()) else { return };
         let severity = |s| match s {
             Severity::Error => DiagnosticSeverity::Error,
             Severity::Warning => DiagnosticSeverity::Warning,
@@ -833,6 +945,16 @@ fn put_text(editor: &Entity<EditorState>, text: &str, window: &mut Window, cx: &
     });
 }
 
+/// Writes a schematic under a name that is free: `circuit.schem`, `circuit-2.schem`.
+fn create_schematic(folder: &Path, name: &str, s: &Schematic) -> anyhow::Result<PathBuf> {
+    use anyhow::Context as _;
+    disk::create_dir_all(folder).with_context(|| format!("Cannot create {}", folder.display()))?;
+    let file = |n: u32| folder.join(if n == 1 { format!("{name}.{}", schematic::EXTENSION) } else { format!("{name}-{n}.{}", schematic::EXTENSION) });
+    let path = (1..).map(file).find(|p| disk::read_to_string(p).is_err()).expect("one is free");
+    s.save(&path)?;
+    Ok(path)
+}
+
 /// Creates an empty file inside `root`, along with missing folders.
 fn create_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
     use std::path::Component;
@@ -847,7 +969,8 @@ fn create_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_file, difference};
+    use super::{create_file, create_schematic, difference};
+    use solder_core::schematic::Schematic;
 
     #[test]
     fn only_what_differs_is_replaced_also_between_letters_of_several_bytes() {
@@ -856,6 +979,15 @@ mod tests {
             assert_eq!(format!("{}{with}{}", &old[..range.start], &old[range.end..]), new);
         }
         assert_eq!(difference("int a;\nint b;\n", "int a;\nint cc;\n"), (11..12, "cc"));
+    }
+
+    #[test]
+    fn new_schematics_get_a_free_name() {
+        let dir = std::env::temp_dir().join(format!("solder-schem-{}", std::process::id()));
+        let name = |p: std::path::PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name(create_schematic(&dir, "circuit", &Schematic::default()).unwrap()), "circuit.schem");
+        assert_eq!(name(create_schematic(&dir, "circuit", &Schematic::default()).unwrap()), "circuit-2.schem");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
