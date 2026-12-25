@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::bench::{Bench, Redo, Remove, Rotate, Undo, bezier, format_value, wire_curve};
+use crate::scope::Tip;
 use crate::theme::pcb;
 use gpui::{
     App, BorderStyle, Bounds, CursorStyle, Hsla, MouseButton, PathBuilder, Pixels, Point, TextAlign, TextRun, canvas, fill,
@@ -13,6 +14,8 @@ use gpui_component::slider::Slider;
 use solder_core::board::{Board, Led as BoardLed, Pad};
 use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, SPECS, WIRE_COLORS, board_pad, board_width};
 use solder_core::engine::PartState;
+use solder_core::i2c::Screen;
+use solder_core::scope::Point as Probe;
 use std::f32::consts::{PI, TAU};
 
 type P = (f32, f32);
@@ -136,6 +139,8 @@ struct Live {
     spin: f32,
     pressed: bool,
     running: bool,
+    /// What a display shows.
+    screen: Option<Screen>,
 }
 
 const LEAD: u32 = 0xaab2b5;
@@ -151,7 +156,8 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
     // Legs under the body; the free-hanging parts draw their own cables.
     match part.kind {
         Kind::Led | Kind::Capacitor | Kind::Button | Kind::Potentiometer | Kind::LightSensor | Kind::Buzzer
-        | Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Ultrasonic => {
+        | Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Ultrasonic
+        | Kind::Oled | Kind::MotionSensor => {
             for (_, x, y) in part.kind.spec().terminals {
                 pen.line(&[(*x as f32, *y as f32), (*x as f32, *y as f32 - 0.9)], 0.16, lead);
             }
@@ -359,6 +365,41 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 pen.text((*x as f32, -1.), 0.42, white(), *name);
             }
         }
+        Kind::Oled => {
+            let (l, t, r, b) = part.kind.spec().body;
+            pen.rect(l, t, r, b, 0.2, hex(0x23408f));
+            pen.rect(l + 0.1, t + 0.6, r - 0.1, b - 1.1, 0.1, hex(0x0b0d10));
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), *name);
+            }
+            if let Some(screen) = &live.screen {
+                // 128 pixels over ten grid steps.
+                const DOT: f32 = 10. / Screen::WIDTH as f32;
+                let (x0, y0) = ((l + r) / 2. - 5., t + 1.5);
+                let glow = hex(0xbfe6ff).opacity(screen.brightness);
+                for y in 0..Screen::HEIGHT {
+                    let y1 = y0 + y as f32 * DOT;
+                    for (a, z) in screen.runs(y) {
+                        pen.rect(x0 + a as f32 * DOT, y1, x0 + z as f32 * DOT, y1 + DOT, 0., glow);
+                    }
+                }
+            }
+        }
+        Kind::MotionSensor => {
+            pen.rect(-0.7, -6.4, 7.7, -0.5, 0.2, hex(0x1f4f9a));
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), *name);
+            }
+            pen.rect(0., -5., 2.6, -2.4, 0.1, hex(INK));
+            pen.text((1.3, -3.7), 0.42, hex(0xc7d3d9), "MPU-6050");
+            // A level's bubble shows the tilt: it rises to the higher side.
+            let dial = |i: usize| part.dials().get(i).map_or(0., |d| d.1.to_radians().sin() as f32);
+            let (pitch, roll) = (dial(0), dial(1));
+            let c = (5.4, -3.7);
+            pen.dot(c, 1.7, hex(0x9fd86b));
+            pen.ring(c, 0.6, 0.06, hex(INK));
+            pen.dot((c.0 - roll * 1.2, c.1 + pitch * 1.2), 0.4, white());
+        }
     }
     if s.burnt {
         let (l, t, r, b) = part.kind.spec().body;
@@ -432,6 +473,7 @@ fn live_of(b: &Bench, p: &Part) -> Live {
         spin: b.spin.get(&p.id).copied().unwrap_or(0.),
         pressed: b.pressed.contains(&p.id),
         running: b.frame.is_some(),
+        screen: b.frame.as_ref().and_then(|f| f.screens.get(&p.id)).cloned(),
     }
 }
 
@@ -446,6 +488,8 @@ struct Scene {
     /// Curve from the wire's first end to the mouse.
     pending: Option<[P; 4]>,
     hover: Option<P>,
+    /// Probes of the scope: place and colour.
+    probes: Vec<(P, Hsla)>,
     zoom: f32,
     pan: Point<f32>,
     grid: Hsla,
@@ -490,6 +534,14 @@ impl Scene {
             for p in [c[0], bezier(&c, 1.)] {
                 pen.dot(p, 0.24, color);
             }
+        }
+        for (at, color) in &self.probes {
+            // A pen-like tip on the spot, with its handle up and to the right.
+            let end = (at.0 + 1.5, at.1 - 1.9);
+            pen.line(&[*at, end], 0.5, hex(0x0b0d10).opacity(0.6));
+            pen.line(&[*at, end], 0.3, *color);
+            pen.dot(end, 0.42, *color);
+            pen.ring(*at, 0.42, 0.16, *color);
         }
         if let Some(p) = self.hover {
             pen.ring(p, 0.45, 0.12, self.accent);
@@ -538,10 +590,22 @@ impl Workspace {
             turns,
             model: 0,
             value: kind.spec().value.map_or(0., |v| v.default),
+            more: Vec::new(),
+            extra: Default::default(),
         });
         let start = b.wiring.and_then(|e| b.circuit.end_position(e, board)).map(|p| (p.0 as f32, p.1 as f32));
         let hover = b.mouse.filter(|m| b.placing.is_none() && b.end_near(*m, board).is_some()).map(|m| (m.0.round(), m.1.round()));
+        let hover = match b.mouse.filter(|_| self.scope.probing).and_then(|m| b.probe_near(m, board)) {
+            Some(e) => b.circuit.end_position(e, board).map(|p| (p.0 as f32, p.1 as f32)),
+            None => hover,
+        };
+        let probes = self.scope.simulation.channels.iter().filter_map(|c| {
+            let Tip::Point(Probe::Volts(e)) = c.tip else { return None };
+            let p = b.circuit.end_position(e, board)?;
+            Some(((p.0 as f32, p.1 as f32), crate::theme::probe(c.color, cx)))
+        }).collect();
         Scene {
+            probes,
             circuit: b.circuit.clone(),
             board,
             live: b.circuit.parts.iter().map(|p| live_of(b, p)).collect(),
@@ -580,7 +644,7 @@ impl Workspace {
         .size_full();
         let theme = cx.theme();
         let b = &self.bench;
-        let cursor = if b.placing.is_some() || b.wiring.is_some() { CursorStyle::Crosshair } else { CursorStyle::Arrow };
+        let cursor = if b.placing.is_some() || b.wiring.is_some() || self.scope.probing { CursorStyle::Crosshair } else { CursorStyle::Arrow };
         let hint: SharedString = self.bench_hint();
         let tool = |id: &'static str, icon: IconName| Button::new(id).ghost().xsmall().icon(icon);
         let tools = h_flex()
@@ -653,6 +717,12 @@ impl Workspace {
             };
             Some(format!("{} {name}{volts}", p.kind.spec().name))
         });
+        if self.scope.probing {
+            return match over {
+                Some(o) => format!("Click to put a voltage probe on {o}, or to take it away").into(),
+                None => "Click a leg, hole or wire to see its voltage. Esc ends.".into(),
+            };
+        }
         match (over, b.wiring.is_some()) {
             (Some(o), true) => format!("Connect to {o}").into(),
             (None, true) => "Click a hole or leg to finish the wire. Esc cancels.".into(),
@@ -724,13 +794,14 @@ impl Workspace {
                 })
         });
         let inspector = self.bench.inspector.as_ref().filter(|i| i.part == id);
-        let value = spec.value.zip(inspector).map(|(v, i)| {
+        let dials: Vec<_> = inspector.into_iter().flat_map(|i| part.dials().into_iter().zip(&i.sliders)).map(|((v, now), s)| {
+            let text = format!("{}: {now:.0} {}", v.label, v.unit);
+            v_flex().gap_1().child(div().text_xs().text_color(theme.muted_foreground).child(text)).child(Slider::new(s))
+        }).collect();
+        let value = spec.value.filter(|v| !v.live).zip(inspector).map(|(v, i)| {
             let label = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
             v_flex()
                 .gap_1()
-                .children(i.slider.as_ref().map(|s| {
-                    v_flex().gap_1().child(label(format!("{}: {:.0} {}", v.label, part.value, v.unit))).child(Slider::new(s))
-                }))
                 .children(i.input.as_ref().map(|input| {
                     v_flex().gap_1().child(label(format!("{} in {}", v.label, v.unit))).child(Input::new(input).small())
                 }))
@@ -749,6 +820,7 @@ impl Workspace {
         Some(card
             .child(h_flex().justify_between().font_weight(FontWeight::SEMIBOLD).child(title).child(buttons))
             .children(model)
+            .children(dials)
             .children(value)
             .children(live)
             .children(notes))
@@ -795,7 +867,7 @@ fn icon(kind: Kind, board: &'static Board) -> impl IntoElement {
     const SIDE: f32 = 30.;
     canvas(|_, _, _| {}, move |b, _, window, cx| {
         let value = kind.spec().value.map_or(0., |v| v.default);
-        let part = Part { id: 0, kind, x: 0, y: 0, turns: 0, model: 0, value };
+        let part = Part { id: 0, kind, x: 0, y: 0, turns: 0, model: 0, value, more: Vec::new(), extra: Default::default() };
         let (l, t, r, bottom) = part.bounds(board);
         let legs = kind.spec().terminals.iter().map(|t| t.2 as f32 + 0.2).fold(bottom, f32::max);
         // Only a corner of a breadboard fits.

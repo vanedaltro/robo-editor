@@ -214,6 +214,8 @@ pub struct Suggested {
     pub trig: u8,
     pub echo: u8,
     pub led: u8,
+    pub sda: u8,
+    pub scl: u8,
 }
 
 #[derive(Debug)]
@@ -236,6 +238,20 @@ pub struct Board {
 }
 
 impl Board {
+    /// The pins of `Wire.begin()` without arguments (SDA, SCL), as the Arduino core sets them.
+    pub fn default_i2c(&self) -> (u8, u8) {
+        match self.chip {
+            Chip::Esp32 => (21, 22),
+            Chip::Esp32S3 if self.id == "xiao-esp32s3" => (5, 6),
+            Chip::Esp32S3 | Chip::Esp32C3 => (8, 9),
+        }
+    }
+
+    /// Megabytes of flash that a build for this board expects, as PlatformIO has it.
+    pub fn flash_mb(&self) -> u32 {
+        if self.chip == Chip::Esp32S3 { 8 } else { 4 }
+    }
+
     pub fn has_pad(&self, gpio: u8) -> bool {
         self.left.iter().chain(self.right).any(|p| *p == Pad::Io(gpio))
     }
@@ -245,11 +261,11 @@ use Pad::*;
 
 const ESP32_SUGGESTED: Suggested = Suggested {
     pwm: 25, dir_a: 26, dir_b: 27, enc_a: 32, enc_b: 33,
-    servo: 13, analog: 34, trig: 18, echo: 19, led: 4,
+    servo: 13, analog: 34, trig: 18, echo: 19, led: 4, sda: 21, scl: 22,
 };
 const C3_SUGGESTED: Suggested = Suggested {
     pwm: 4, dir_a: 5, dir_b: 6, enc_a: 7, enc_b: 10,
-    servo: 3, analog: 0, trig: 1, echo: 7, led: 10,
+    servo: 3, analog: 0, trig: 1, echo: 7, led: 10, sda: 5, scl: 6,
 };
 
 pub static BOARDS: &[Board] = &[
@@ -313,7 +329,7 @@ pub static BOARDS: &[Board] = &[
         led: Led::Rgb(48),
         suggested: Suggested {
             pwm: 4, dir_a: 5, dir_b: 6, enc_a: 7, enc_b: 15,
-            servo: 16, analog: 1, trig: 17, echo: 18, led: 2,
+            servo: 16, analog: 1, trig: 17, echo: 18, led: 2, sda: 8, scl: 9,
         },
         blurb: "Faster dual core with vector instructions and native USB. Good for vision.",
     },
@@ -330,7 +346,7 @@ pub static BOARDS: &[Board] = &[
         led: Led::Plain { gpio: 21, active_low: true },
         suggested: Suggested {
             pwm: 1, dir_a: 2, dir_b: 5, enc_a: 6, enc_b: 7,
-            servo: 4, analog: 8, trig: 9, echo: 6, led: 2,
+            servo: 4, analog: 8, trig: 9, echo: 6, led: 2, sda: 5, scl: 6,
         },
         blurb: "Thumb-sized, with a battery charger. Good for small robots.",
     },
@@ -399,11 +415,12 @@ mod tests {
     fn suggested_pins_are_exposed_and_safe() {
         for b in BOARDS {
             let s = b.suggested;
-            for p in [s.pwm, s.dir_a, s.dir_b, s.enc_a, s.enc_b, s.servo, s.trig, s.echo, s.led] {
+            for p in [s.pwm, s.dir_a, s.dir_b, s.enc_a, s.enc_b, s.servo, s.trig, s.echo, s.led, s.sda, s.scl] {
                 assert!(b.has_pad(p), "{}: GPIO{p} has no pad", b.id);
                 assert!(b.chip.strapping(p).is_none(), "{}: GPIO{p} straps", b.id);
                 assert!(!b.chip.input_only(p) && !b.chip.flash(p), "{}: GPIO{p}", b.id);
             }
+            assert_ne!(s.sda, s.scl);
             assert!(b.has_pad(s.analog));
             assert_eq!(b.chip.adc(s.analog).unwrap().0, 1, "{}: ADC1 works with WiFi", b.id);
         }

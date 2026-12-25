@@ -19,7 +19,9 @@ class Servo {
     us = constrain(v, lo, hi);
     if (pin >= 0) ledcWrite(pin, (uint32_t)((double)us * hz * 65536.0 / 1e6));
   }
-  int read() { return map(us, lo, hi, 0, 180); }
+  // One microsecond more, as in the library, because write() rounds down. Otherwise
+  // write(read() + 1) would stay where it is.
+  int read() { return map(us + 1, lo, hi, 0, 180); }
   int readMicroseconds() { return us; }
 
  private:

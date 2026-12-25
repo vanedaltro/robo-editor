@@ -11,7 +11,7 @@ name = "solder"
 path = "src/main.rs"
 
 [dependencies]
-solder-core.workspace = true
+solder-core = { workspace = true, features = ["assistant"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

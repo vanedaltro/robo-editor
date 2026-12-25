@@ -10,6 +10,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <type_traits>
 
 typedef uint8_t byte;
 typedef bool boolean;
@@ -48,6 +49,13 @@ typedef uint16_t word;
 #ifndef LED_BUILTIN
 #define LED_BUILTIN 2
 #endif
+// The board's usual I2C pins, set by Solder when it compiles the sketch.
+#ifndef SOLDER_SDA
+#define SOLDER_SDA 21
+#define SOLDER_SCL 22
+#define SOLDER_I2C_PORTS 2
+#endif
+static const uint8_t SDA = SOLDER_SDA, SCL = SOLDER_SCL;
 
 enum gpio_num_t : int {
   GPIO_NUM_0 = 0, GPIO_NUM_1 = 1, GPIO_NUM_2 = 2, GPIO_NUM_3 = 3, GPIO_NUM_4 = 4,
@@ -74,23 +82,50 @@ template <class A, class B> auto min(A a, B b) -> decltype(a + b) { return a < b
 #define bitSet(v, b) ((v) |= (1UL << (b)))
 #define bitClear(v, b) ((v) &= ~(1UL << (b)))
 #define bitWrite(v, b, x) ((x) ? bitSet(v, b) : bitClear(v, b))
+#define bitToggle(v, b) ((v) ^= (1UL << (b)))
+#define bit(b) (1UL << (b))
 #define lowByte(w) ((uint8_t)((w) & 0xff))
 #define highByte(w) ((uint8_t)((w) >> 8))
-#define noInterrupts()
-#define interrupts()
+inline bool isDigit(int c) { return isdigit(c); }
+inline bool isAlpha(int c) { return isalpha(c); }
+inline bool isAlphaNumeric(int c) { return isalnum(c); }
+inline bool isSpace(int c) { return isspace(c); }
+inline bool isWhitespace(int c) { return c == ' ' || c == '\t'; }
+inline bool isUpperCase(int c) { return isupper(c); }
+inline bool isLowerCase(int c) { return islower(c); }
+inline bool isHexadecimalDigit(int c) { return isxdigit(c); }
+inline bool isPunct(int c) { return ispunct(c); }
+inline bool isPrintable(int c) { return isprint(c); }
+// Interrupts and the other tasks wait until the end of a critical section.
+void solderCritical(int depth);
+void noInterrupts();
+void interrupts();
+
+template <class T> using Whole = typename std::enable_if<std::is_integral<T>::value || (std::is_enum<T>::value && std::is_convertible<T, long long>::value)>::type;
+// As the ESP32 core writes it: a negative number has a sign in base 10 only. A `long` has
+// 32 bits there.
+template <class T> std::string solderNumber(T v, int base, bool capitals) {
+  long long wide = (long long)v;
+  bool minus = std::is_signed<decltype(+v)>::value && wide < 0;
+  unsigned long long u = !minus ? (unsigned long long)wide : base == 10 ? 0ull - wide : wide >= INT32_MIN && !std::is_same<T, long long>::value ? (uint32_t)wide : wide;
+  if (base < 2 || base > 36) base = 10;
+  std::string r;
+  do r.insert(r.begin(), (capitals ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "0123456789abcdefghijklmnopqrstuvwxyz")[u % base]); while (u /= base);
+  return minus && base == 10 ? "-" + r : r;
+}
 
 class String {
  public:
   String() {}
   String(const char *c) : s(c ? c : "") {}
   String(const std::string &c) : s(c) {}
+  String(const char *c, unsigned n) : s(c, n) {}
   explicit String(char c) : s(1, c) {}
-  explicit String(int v, int base = 10) : s(integer(v, base)) {}
-  explicit String(unsigned v, int base = 10) : s(integer(v, base)) {}
-  explicit String(long v, int base = 10) : s(integer(v, base)) {}
-  explicit String(unsigned long v, int base = 10) : s(integer((long long)v, base)) {}
+  // All kinds of whole numbers, and enums. A template, because with one constructor for each
+  // type the compiler cannot choose where `long` or `int64_t` is not the type on the chip.
+  template <class T, class = Whole<T>> explicit String(T v, int base = 10) : s(solderNumber(v, base, false)) {}
   explicit String(double v, int digits = 2) {
-    char b[64];
+    char b[400];
     snprintf(b, sizeof b, "%.*f", digits, v);
     s = b;
   }
@@ -98,14 +133,29 @@ class String {
   const char *c_str() const { return s.c_str(); }
   char charAt(unsigned i) const { return i < s.size() ? s[i] : 0; }
   char operator[](unsigned i) const { return charAt(i); }
+  char &operator[](unsigned i) {
+    static char none;
+    return i < s.size() ? s[i] : none = 0;
+  }
+  void setCharAt(unsigned i, char c) { if (i < s.size()) s[i] = c; }
+  void toCharArray(char *to, unsigned size, unsigned from = 0) const {
+    if (!size) return;
+    size_t n = from < s.size() ? s.copy(to, size - 1, from) : 0;
+    to[n] = 0;
+  }
+  void getBytes(unsigned char *to, unsigned size, unsigned from = 0) const { toCharArray((char *)to, size, from); }
+  const char *begin() const { return s.data(); }
+  const char *end() const { return s.data() + s.size(); }
   int indexOf(char c, unsigned from = 0) const { return at(s.find(c, from)); }
   int indexOf(const String &c, unsigned from = 0) const { return at(s.find(c.s, from)); }
-  int lastIndexOf(char c) const { return at(s.rfind(c)); }
+  int lastIndexOf(char c, unsigned from = ~0u) const { return at(s.rfind(c, from)); }
+  int lastIndexOf(const String &c, unsigned from = ~0u) const { return at(s.rfind(c.s, from)); }
   String substring(unsigned a) const { return a < s.size() ? String(s.substr(a)) : String(); }
   String substring(unsigned a, unsigned b) const { return a < b && a < s.size() ? String(s.substr(a, b - a)) : String(); }
-  bool startsWith(const String &p) const { return s.compare(0, p.s.size(), p.s) == 0; }
+  bool startsWith(const String &p, unsigned from = 0) const { return from <= s.size() && s.compare(from, p.s.size(), p.s) == 0; }
   bool endsWith(const String &p) const { return s.size() >= p.s.size() && s.compare(s.size() - p.s.size(), p.s.size(), p.s) == 0; }
   bool equals(const String &o) const { return s == o.s; }
+  int compareTo(const String &o) const { return s.compare(o.s); }
   bool equalsIgnoreCase(String o) const { String a = *this; a.toLowerCase(); o.toLowerCase(); return a.s == o.s; }
   long toInt() const { return atol(s.c_str()); }
   float toFloat() const { return atof(s.c_str()); }
@@ -113,39 +163,36 @@ class String {
   bool isEmpty() const { return s.empty(); }
   void toLowerCase() { for (auto &c : s) c = tolower(c); }
   void toUpperCase() { for (auto &c : s) c = toupper(c); }
-  void reserve(unsigned n) { s.reserve(n); }
+  bool reserve(unsigned n) { s.reserve(n); return true; }
   void remove(unsigned i, unsigned n = ~0u) { if (i < s.size()) s.erase(i, n); }
   void trim() {
     size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
     s = a == std::string::npos ? "" : s.substr(a, b - a + 1);
   }
+  void replace(char a, char b) { std::replace(s.begin(), s.end(), a, b); }
   void replace(const String &a, const String &b) {
     if (a.s.empty()) return;
     for (size_t i = 0; (i = s.find(a.s, i)) != std::string::npos; i += b.s.size()) s.replace(i, a.s.size(), b.s);
   }
   String &operator+=(const String &o) { s += o.s; return *this; }
-  String &operator+=(const char *o) { s += o; return *this; }
+  String &operator+=(const char *o) { if (o) s += o; return *this; }
   String &operator+=(char c) { s += c; return *this; }
-  String &operator+=(int v) { s += std::to_string(v); return *this; }
-  String &operator+=(unsigned long v) { s += std::to_string(v); return *this; }
+  template <class T, class = Whole<T>> String &operator+=(T v) { s += solderNumber(v, 10, false); return *this; }
   String &operator+=(double v) { return *this += String(v); }
+  template <class T> bool concat(const T &v) { *this += v; return true; }
+  bool concat(const char *c, unsigned n) { s.append(c, n); return true; }
   bool operator==(const String &o) const { return s == o.s; }
   bool operator==(const char *o) const { return s == o; }
   bool operator!=(const String &o) const { return s != o.s; }
   bool operator!=(const char *o) const { return s != o; }
   bool operator<(const String &o) const { return s < o.s; }
+  bool operator>(const String &o) const { return s > o.s; }
+  bool operator<=(const String &o) const { return s <= o.s; }
+  bool operator>=(const String &o) const { return s >= o.s; }
 
  private:
   std::string s;
   static int at(size_t i) { return i == std::string::npos ? -1 : (int)i; }
-  static std::string integer(long long v, int base) {
-    if (v == 0) return "0";
-    bool neg = v < 0;
-    unsigned long long u = neg ? -v : v;
-    std::string r;
-    for (; u; u /= base) r.insert(r.begin(), "0123456789abcdef"[u % base]);
-    return neg ? "-" + r : r;
-  }
 };
 template <class T> String operator+(const String &a, const T &b) { String r = a; r += b; return r; }
 inline String operator+(const char *a, const String &b) { String r(a); r += b; return r; }
@@ -154,16 +201,17 @@ class Print {
  public:
   virtual ~Print() {}
   virtual size_t write(const uint8_t *data, size_t n) = 0;
-  size_t write(uint8_t c) { return write(&c, 1); }
-  size_t print(const char *s) { return write((const uint8_t *)s, strlen(s)); }
-  size_t print(const String &s) { return print(s.c_str()); }
+  template <class T, class = Whole<T>> size_t write(T v) {
+    uint8_t c = (uint8_t)v;
+    return write(&c, 1);
+  }
+  size_t write(const char *s) { return s ? write((const uint8_t *)s, strlen(s)) : 0; }
+  size_t write(const char *s, size_t n) { return write((const uint8_t *)s, n); }
+  size_t print(const char *s) { return write(s); }
+  size_t print(const String &s) { return write(s.c_str(), s.length()); }
   size_t print(char c) { return write((uint8_t)c); }
-  size_t print(bool v) { return print((int)v); }
-  size_t print(int v, int base = 10) { return print(String(v, base)); }
-  size_t print(unsigned v, int base = 10) { return print(String(v, base)); }
-  size_t print(long v, int base = 10) { return print(String(v, base)); }
-  size_t print(unsigned long v, int base = 10) { return print(String(v, base)); }
-  size_t print(unsigned char v, int base = 10) { return print((int)v, base); }
+  // With capitals, unlike String(v, HEX).
+  template <class T, class = Whole<T>> size_t print(T v, int base = 10) { return write(solderNumber(v, base, true).c_str()); }
   size_t print(double v, int digits = 2) { return print(String(v, digits)); }
   template <class T> auto print(const T &v) -> decltype(v.toString(), size_t()) { return print(v.toString()); }
   size_t println() { return print("\r\n"); }
@@ -187,15 +235,20 @@ class Stream : public Print {
   virtual int read() = 0;
   virtual int peek() = 0;
   void setTimeout(unsigned long ms) { timeout = ms; }
+  size_t readBytes(char *to, size_t n);
+  size_t readBytes(uint8_t *to, size_t n) { return readBytes((char *)to, n); }
+  size_t readBytesUntil(char end, char *to, size_t n);
+  size_t readBytesUntil(char end, uint8_t *to, size_t n) { return readBytesUntil(end, (char *)to, n); }
   String readStringUntil(char end);
   String readString();
-  long parseInt() { return readNumber().toInt(); }
-  float parseFloat() { return readNumber().toFloat(); }
+  long parseInt() { return readNumber(false).toInt(); }
+  float parseFloat() { return readNumber(true).toFloat(); }
 
  protected:
   unsigned long timeout = 1000;
   int timedRead();
-  String readNumber();
+  int timedPeek();
+  String readNumber(bool point);
 };
 
 class HardwareSerial : public Stream {
@@ -205,6 +258,7 @@ class HardwareSerial : public Stream {
   void end() {}
   void flush() {}
   void setRxBufferSize(size_t) {}
+  int availableForWrite() { return 128; }
   operator bool() const { return true; }
   int available() override;
   int read() override;
@@ -241,6 +295,26 @@ double ledcSetup(int channel, double hz, int bits);
 void ledcAttachPin(int pin, int channel);
 void ledcDetachPin(int pin);
 bool ledcWrite(int pinOrChannel, uint32_t duty);
+uint32_t ledcRead(int pinOrChannel);
+uint32_t ledcWriteTone(int pinOrChannel, uint32_t hz);
+inline bool ledcAttachChannel(int pin, uint32_t hz, int bits, int) { return ledcAttach(pin, hz, bits); }
+
+inline void shiftOut(int data, int clock, int order, int value) {
+  for (int i = 0; i < 8; i++) {
+    digitalWrite(data, value >> (order == LSBFIRST ? i : 7 - i) & 1);
+    digitalWrite(clock, HIGH);
+    digitalWrite(clock, LOW);
+  }
+}
+inline uint8_t shiftIn(int data, int clock, int order) {
+  uint8_t value = 0;
+  for (int i = 0; i < 8; i++) {
+    digitalWrite(clock, HIGH);
+    value |= digitalRead(data) << (order == LSBFIRST ? i : 7 - i);
+    digitalWrite(clock, LOW);
+  }
+  return value;
+}
 
 void delay(unsigned long ms);
 void delayMicroseconds(unsigned us);
@@ -256,9 +330,16 @@ uint32_t esp_random();
 
 #define digitalPinToInterrupt(p) (p)
 void attachInterrupt(int pin, std::function<void()> handler, int mode);
+inline void attachInterruptArg(int pin, void (*handler)(void *), void *arg, int mode) { attachInterrupt(pin, [=] { handler(arg); }, mode); }
 void detachInterrupt(int pin);
 
-// FreeRTOS: tasks take turns, switching whenever one waits.
+typedef struct hw_timer_s hw_timer_t;
+template <class... A> hw_timer_t *timerBegin(A...) {
+  static_assert(sizeof...(A) > 9, "Solder does not simulate hardware timers. For the simulation, compare micros() in loop() or use a task.");
+  return nullptr;
+}
+
+// FreeRTOS: tasks take turns, switching whenever one waits, or after a millisecond.
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
 typedef uint32_t TickType_t;
@@ -266,14 +347,19 @@ typedef int BaseType_t;
 typedef unsigned UBaseType_t;
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(m) (void)(m)
-#define portEXIT_CRITICAL(m) (void)(m)
+#define portENTER_CRITICAL(m) ((void)(m), solderCritical(1))
+#define portEXIT_CRITICAL(m) ((void)(m), solderCritical(-1))
 #define portENTER_CRITICAL_ISR(m) (void)(m)
 #define portEXIT_CRITICAL_ISR(m) (void)(m)
+#define portYIELD_FROM_ISR(...) ((void)0)
+#define taskYIELD() yield()
+#define tskNO_AFFINITY 0x7fffffff
+#define tskIDLE_PRIORITY 0
 #define portTICK_PERIOD_MS 1
 #define pdMS_TO_TICKS(ms) (ms)
 #define portMAX_DELAY 0xffffffffu
 #define pdPASS 1
+#define pdFAIL 0
 #define pdTRUE 1
 #define pdFALSE 0
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t priority,
@@ -283,10 +369,47 @@ inline BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stac
   return xTaskCreatePinnedToCore(fn, name, stack, arg, priority, handle, 0);
 }
 void vTaskDelete(TaskHandle_t);
+TaskHandle_t xTaskGetCurrentTaskHandle();
 inline void vTaskDelay(TickType_t ticks) { delay(ticks); }
 void vTaskDelayUntil(TickType_t *last, TickType_t period);
 inline TickType_t xTaskGetTickCount() { return millis(); }
 inline int xPortGetCoreID() { return 1; }
+
+// From an interrupt handler, all of these return at once.
+typedef void *QueueHandle_t;
+typedef QueueHandle_t SemaphoreHandle_t;
+QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t itemSize);
+void vQueueDelete(QueueHandle_t);
+BaseType_t solderSend(QueueHandle_t, const void *item, TickType_t ticks, bool front);
+BaseType_t solderReceive(QueueHandle_t, void *item, TickType_t ticks, bool keep);
+UBaseType_t uxQueueMessagesWaiting(QueueHandle_t);
+UBaseType_t uxQueueSpacesAvailable(QueueHandle_t);
+BaseType_t xQueueReset(QueueHandle_t);
+inline BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, false); }
+inline BaseType_t xQueueSendToBack(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, false); }
+inline BaseType_t xQueueSendToFront(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, true); }
+inline BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t ticks) { return solderReceive(q, item, ticks, false); }
+inline BaseType_t xQueuePeek(QueueHandle_t q, void *item, TickType_t ticks) { return solderReceive(q, item, ticks, true); }
+// For queues of one item.
+inline BaseType_t xQueueOverwrite(QueueHandle_t q, const void *item) { return xQueueReset(q), solderSend(q, item, 0, false); }
+inline BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item, BaseType_t *) { return solderSend(q, item, 0, false); }
+inline BaseType_t xQueueReceiveFromISR(QueueHandle_t q, void *item, BaseType_t *) { return solderReceive(q, item, 0, false); }
+
+SemaphoreHandle_t xSemaphoreCreateCounting(UBaseType_t most, UBaseType_t first);
+inline SemaphoreHandle_t xSemaphoreCreateBinary() { return xSemaphoreCreateCounting(1, 0); }
+inline SemaphoreHandle_t xSemaphoreCreateMutex() { return xSemaphoreCreateCounting(1, 1); }
+inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutex() { return xSemaphoreCreateCounting(1, 1); }
+inline void vSemaphoreDelete(SemaphoreHandle_t s) { vQueueDelete(s); }
+inline BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks) { return solderReceive(s, nullptr, ticks, false); }
+inline BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { return solderSend(s, nullptr, 0, false); }
+inline BaseType_t xSemaphoreTakeFromISR(SemaphoreHandle_t s, BaseType_t *) { return solderReceive(s, nullptr, 0, false); }
+inline BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t s, BaseType_t *) { return solderSend(s, nullptr, 0, false); }
+BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t, TickType_t ticks);
+BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t);
+
+BaseType_t xTaskNotifyGive(TaskHandle_t);
+inline void vTaskNotifyGiveFromISR(TaskHandle_t t, BaseType_t *) { xTaskNotifyGive(t); }
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks);
 
 struct EspClass {
   [[noreturn]] void restart();

@@ -1,26 +1,39 @@
 //! Compiles a sketch for this computer and runs it against the circuit solver.
 
+mod record;
+#[cfg(test)]
+mod runtime_tests;
+
 use crate::board::Board;
+use crate::capture::Capture;
 use crate::circuit::Circuit;
 use crate::diagnostics::strip_ansi;
 use crate::project::{Kind, Project, is_source};
-use crate::engine::{self, Engine, Frame, Pin};
+use crate::engine::{self, Activity, Engine, Frame, Pin};
+use crate::i2c::Bus;
+use crate::scope::Point;
 use crate::toolchain::{Missing, Step, find};
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use record::{Recorder, Report, Shown};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const FILES: &[(&str, &str)] = &[
+pub(crate) const FILES: &[(&str, &str)] = &[
     ("Arduino.h", include_str!("../sim/Arduino.h")),
     ("ESP32Servo.h", include_str!("../sim/ESP32Servo.h")),
     ("WiFi.h", include_str!("../sim/WiFi.h")),
     ("WebServer.h", include_str!("../sim/WebServer.h")),
     ("Wire.h", include_str!("../sim/Wire.h")),
+    ("SPI.h", include_str!("../sim/SPI.h")),
+    ("Adafruit_GFX.h", include_str!("../sim/Adafruit_GFX.h")),
+    ("Adafruit_SSD1306.h", include_str!("../sim/Adafruit_SSD1306.h")),
+    ("Adafruit_Sensor.h", include_str!("../sim/Adafruit_Sensor.h")),
+    ("Adafruit_MPU6050.h", include_str!("../sim/Adafruit_MPU6050.h")),
     ("runtime.cpp", include_str!("../sim/runtime.cpp")),
 ];
 
@@ -28,6 +41,10 @@ const FILES: &[(&str, &str)] = &[
 pub struct Plan {
     pub steps: Vec<Step>,
     pub program: PathBuf,
+    /// Where the steps run.
+    pub dir: PathBuf,
+    /// What the user should know before the build, one line each.
+    pub notes: Vec<String>,
 }
 
 pub enum Unavailable {
@@ -38,10 +55,9 @@ pub enum Unavailable {
 /// Prepares the simulator's own files and the compile command.
 pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
     match project.kind {
-        Kind::Rust => return Err(Unavailable::Other(
-            "Simulation runs Arduino C++ sketches. Rust projects talk to the chip's registers, so they need a real board.".into())),
+        Kind::Rust => return crate::rustsim::plan(project),
         Kind::EspIdf => return Err(Unavailable::Other(
-            "Simulation runs Arduino C++ sketches. ESP-IDF projects need a real board.".into())),
+            "Simulation runs Arduino C++ sketches and Rust programs that use esp-hal. ESP-IDF projects need a real board.".into())),
         _ => {}
     }
     let compiler = find(&["c++", "g++", "clang++"], &[]).ok_or(Unavailable::Missing(Missing {
@@ -57,6 +73,13 @@ pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
     prepare(project, &compiler).map_err(|e| Unavailable::Other(format!("Cannot prepare the simulation: {e:#}")))
 }
 
+/// What the simulator's headers need to know about the board.
+pub(crate) fn board_flags(board: &Board) -> [String; 3] {
+    let (sda, scl) = board.default_i2c();
+    let ports = if board.chip == crate::board::Chip::Esp32C3 { 1 } else { 2 };
+    [format!("-DSOLDER_SDA={sda}"), format!("-DSOLDER_SCL={scl}"), format!("-DSOLDER_I2C_PORTS={ports}")]
+}
+
 fn prepare(project: &Project, compiler: &Path) -> Result<Plan> {
     let dir = project.root.join(".solder/sim");
     std::fs::create_dir_all(&dir)?;
@@ -67,6 +90,11 @@ fn prepare(project: &Project, compiler: &Path) -> Result<Plan> {
     let program = dir.join(if cfg!(windows) { "sketch.exe" } else { "sketch" });
     let mut args: Vec<String> = ["-std=gnu++17", "-O1", "-g", "-Wall", "-Wno-unused", "-pthread", "-fdiagnostics-color=never",
         "-DESP32", "-DARDUINO=10819", "-DARDUINO_ARCH_ESP32"].map(Into::into).to_vec();
+    // Older versions of clang remove `while (true) {}` and run into whatever follows.
+    if cfg!(target_os = "macos") || compiler.file_name().is_some_and(|n| n.to_string_lossy().contains("clang")) {
+        args.push("-fno-finite-loops".into());
+    }
+    args.extend(board_flags(project.board));
     args.push("-I.solder/sim".into());
     for d in ["include", "src"] {
         if project.root.join(d).is_dir() {
@@ -95,36 +123,47 @@ fn prepare(project: &Project, compiler: &Path) -> Result<Plan> {
     if sources == 0 {
         bail!("the project has no C++ files");
     }
-    args.extend([".solder/sim/runtime.cpp".into(), "-o".into(), program.to_string_lossy().into_owned()]);
+    // Global variables are created file by file in this order, on Windows in reverse. Those of
+    // the runtime come first, because the constructors of the sketch's may already use pins.
+    let first = if cfg!(windows) { args.len() } else { args.len() - sources };
+    args.insert(first, ".solder/sim/runtime.cpp".into());
+    args.extend(["-o".into(), program.to_string_lossy().into_owned()]);
     if cfg!(windows) {
         args.push("-static".into());
     }
-    Ok(Plan { steps: vec![Step { program: compiler.to_path_buf(), args }], program })
+    Ok(Plan { steps: vec![Step { program: compiler.to_path_buf(), args }], program, dir: project.root.clone(), notes: Vec::new() })
 }
 
-fn write_if_changed(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<()> {
     if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
         return Ok(());
     }
     std::fs::write(path, text).with_context(|| path.display().to_string())
 }
 
-/// What the Arduino builder does to an `.ino`: include Arduino.h and declare
-/// functions ahead of use. `#line` keeps errors pointing at the original.
-fn sketch(path: &Path, text: &str) -> String {
+/// Declarations of a sketch's functions, which the Arduino builder puts ahead of use.
+/// Types used in the signatures may be defined in the sketch, so only simple ones count.
+pub(crate) fn declarations(text: &str) -> String {
     use std::sync::LazyLock;
     static FUNCTION: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?m)^((?:void|bool|int|long|float|double|byte|char|String|unsigned(?: \w+)?|u?int\d+_t)\s+\*?\w+\s*\([^)=;{]*\))\s*\{").unwrap()
     });
     let masked = crate::source::mask(text);
-    let declarations: String = FUNCTION.captures_iter(&masked).map(|c| format!("{};", c[1].replace('\n', " "))).collect();
-    // Types used in the signatures may be defined in the sketch, so declare only simple ones.
+    FUNCTION.captures_iter(&masked).map(|c| format!("{};", c[1].replace('\n', " "))).collect()
+}
+
+/// What the Arduino builder does to an `.ino`: include Arduino.h and declare
+/// functions ahead of use. `#line` keeps errors pointing at the original.
+fn sketch(path: &Path, text: &str) -> String {
+    let declarations = declarations(text);
     format!("#include <Arduino.h>\n{declarations}\n#line 1 \"{}\"\n{text}", path.to_string_lossy().replace('\\', "/"))
 }
 
 #[derive(Clone, Debug)]
 pub enum Event {
     Line(String),
+    /// The program itself begins. Loading it can take seconds on a busy computer.
+    Started,
     /// Colour of the addressable LED on a pin.
     Pixel(u8, [u8; 3]),
     Frame(Frame),
@@ -144,26 +183,38 @@ struct Shared {
 /// A running simulation. Dropping it stops the sketch.
 pub struct Simulation {
     shared: Arc<Mutex<Shared>>,
+    shown: Arc<Shown>,
+    /// To name the terminals that are probed, where it is known.
+    circuit: Mutex<Option<(Circuit, &'static Board)>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 const TICK: Duration = Duration::from_millis(10);
+/// Samples or edges kept for each channel: at most 8 MB with the picture held.
+const MEMORY: usize = 1 << 18;
 
 impl Simulation {
     pub fn start(program: PathBuf, circuit: Circuit, board: &'static Board, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        Self::start_with(program, engine::builtin(circuit, board), on_event)
+        let bus = Bus::new(&circuit, board);
+        let mut sim = Self::start_with(program, engine::builtin(circuit.clone(), board), bus, on_event);
+        sim.circuit = Mutex::new(Some((circuit, board)));
+        sim
     }
 
-    pub fn start_with(program: PathBuf, mut world: Box<dyn Engine>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+    /// The bus follows whichever engine is used, through the voltages in its frames.
+    pub fn start_with(program: PathBuf, mut world: Box<dyn Engine>, bus: Bus, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let shared: Arc<Mutex<Shared>> = Arc::default();
         let stop: Arc<AtomicBool> = Arc::default();
+        let shown = Arc::new(Shown { capture: Arc::new(Mutex::new(Capture::new(MEMORY))), points: Mutex::default() });
         let thread = std::thread::spawn({
             let (shared, stop) = (shared.clone(), stop.clone());
             let on_event = Arc::new(on_event);
+            let bus = Arc::new(Mutex::new(bus));
+            let mut recorder = Recorder::new(shown.clone());
             move || {
                 while !stop.load(Ordering::SeqCst) {
-                    match run(&program, &mut *world, &shared, &stop, &on_event) {
+                    match run(&program, &mut *world, &bus, &mut recorder, &shared, &stop, &on_event) {
                         Ok(Exit::Restart) => on_event(Event::Line("Simulated board restarted.".into())),
                         Ok(Exit::Stopped) => return,
                         Ok(Exit::Ended(why)) => return on_event(Event::Ended(why)),
@@ -172,10 +223,13 @@ impl Simulation {
                 }
             }
         });
-        Self { shared, stop, thread: Some(thread) }
+        Self { shared, shown, circuit: Mutex::default(), stop, thread: Some(thread) }
     }
 
     pub fn set_circuit(&self, c: Circuit) {
+        if let Some((old, _)) = &mut *self.circuit.lock().unwrap() {
+            old.clone_from(&c);
+        }
         self.shared.lock().unwrap().circuit = Some(c);
     }
     pub fn set_pressed(&self, p: std::collections::HashSet<u32>) {
@@ -183,6 +237,37 @@ impl Simulation {
     }
     pub fn send(&self, line: &str) {
         self.shared.lock().unwrap().input.push(line.replace(['\x01', '\n'], " "));
+    }
+    /// Chooses what the scope and the logic analyser see, and starts a new
+    /// recording with one channel for each point, in this order.
+    /// The trigger and the length of the picture stay as they are.
+    pub fn set_probes(&self, points: Vec<Point>) {
+        let circuit = self.circuit.lock().unwrap();
+        let name = |e: &crate::circuit::End| {
+            let (c, board) = circuit.as_ref()?;
+            let p = c.part(e.part)?;
+            Some(format!("{} {}", p.kind.spec().name, p.terminal_name(e.terminal, board)))
+        };
+        let mut chosen = self.shown.points.lock().unwrap();
+        let mut capture = self.shown.capture.lock().unwrap();
+        let mut new = Capture::new(MEMORY);
+        new.set_trigger(capture.trigger().clone());
+        new.set_span(capture.span());
+        for p in &points {
+            match p {
+                Point::Level(gpio) => new.add_digital(format!("GPIO{gpio}")),
+                Point::Volts(end) => new.add_analog(name(end).unwrap_or_else(|| "Voltage".into())),
+            };
+        }
+        *capture = new;
+        *chosen = (chosen.0 + 1, points);
+    }
+    /// The signals at the probes, in nanoseconds since the sketch started. Edges
+    /// carry the time the sketch made them; those of the PWM hardware are computed
+    /// from its duty cycle and frequency. Voltages come from the circuit solver.
+    /// The simulated I2C bus passes whole messages, so its pins show no traffic.
+    pub fn recording(&self) -> Arc<Mutex<Capture>> {
+        self.shown.capture.clone()
     }
     pub fn reset(&self) {
         self.shared.lock().unwrap().restart = true;
@@ -213,26 +298,71 @@ impl Drop for Guard {
     }
 }
 
-fn run(program: &Path, world: &mut dyn Engine, shared: &Mutex<Shared>, stop: &AtomicBool, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
+/// What the sketch does with its pins.
+#[derive(Default)]
+struct Pins {
+    held: BTreeMap<u8, Pin>,
+    /// The level now of outputs that the sketch switches itself.
+    levels: BTreeMap<u8, bool>,
+    /// Pins that changed since the last frame.
+    moved: BTreeSet<u8>,
+    /// How often the sketch set up a pin, and which ones since the last step.
+    modes: u32,
+    asked: BTreeSet<u8>,
+    /// Time that the sketch has left out and the physics have yet to pause.
+    owed: Duration,
+}
+
+impl Pins {
+    fn activity(&self, gpio: u8, read: bool) -> Activity {
+        let (high, pwm, driven) = match self.held.get(&gpio) {
+            Some(&Pin::Drive { duty, hz }) => match self.levels.get(&gpio) {
+                Some(level) => (*level, None, true),
+                None => (duty >= 0.5, Some((duty, hz)), true),
+            },
+            Some(Pin::Volts(_)) => (read, None, true),
+            _ => (read, None, false),
+        };
+        let moved = self.moved.contains(&gpio) || pwm.is_some_and(|(duty, _)| duty > 0. && duty < 1.);
+        Activity { high, pwm, driven, moved }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
+    // The parts have power before the sketch starts, or its first words on the bus go unheard.
+    bus.lock().unwrap().follow(&mut world.step(&BTreeMap::new(), TICK.as_secs_f64()).0, TICK.as_secs_f64());
+    recorder.choose(world);
+    recorder.restart();
     let mut child = Guard(
-        Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
-    let mut input = child.0.stdin.take().expect("piped");
+        Command::new(program).env("SOLDER_WATCH", recorder.order()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
+    let input = Arc::new(Mutex::new(child.0.stdin.take().expect("piped")));
     let output = child.0.stdout.take().expect("piped");
-    let pins: Arc<Mutex<BTreeMap<u8, Pin>>> = Arc::default();
+    let pins: Arc<Mutex<Pins>> = Arc::default();
     let reader = std::thread::spawn({
-        let (pins, on_event) = (pins.clone(), on_event.clone());
-        move || read(output, &pins, &*on_event)
+        let (pins, on_event, bus, input) = (pins.clone(), on_event.clone(), bus.clone(), input.clone());
+        let reports = recorder.reports.clone();
+        // The sketch waits for each answer, so they do not queue behind a tick.
+        let answer = move |request: &str| {
+            let Some(text) = bus.lock().unwrap().answer(request) else { return };
+            let mut input = input.lock().unwrap();
+            let _ = input.write_all(format!("\x01R {text}\n").as_bytes()).and_then(|_| input.flush());
+        };
+        move || read(output, &pins, &reports, answer, &*on_event)
     });
+    let mut known = 0;
     let mut last: BTreeMap<u8, i64> = BTreeMap::new();
-    let mut echoes: BTreeMap<u8, u32> = BTreeMap::new();
-    let (mut next, mut ticks) = (Instant::now(), 0u32);
+    let mut echoes: BTreeMap<u8, (u8, u32)> = BTreeMap::new();
+    // What the sketch reads from each pin.
+    let mut levels: BTreeMap<u8, bool> = BTreeMap::new();
+    let (mut next, mut ticks, mut paused) = (Instant::now(), 0u32, Duration::ZERO);
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(Exit::Stopped);
         }
         if let Some(status) = child.0.try_wait()? {
-            let _ = reader.join();
-            return Ok(if status.code() == Some(42) { Exit::Restart } else { Exit::Ended(crash(status)) });
+            let reason = reader.join().ok().flatten();
+            return Ok(if status.code() == Some(42) { Exit::Restart } else { Exit::Ended(reason.unwrap_or_else(|| crash(status))) });
         }
         let mut out = String::new();
         {
@@ -241,6 +371,7 @@ fn run(program: &Path, world: &mut dyn Engine, shared: &Mutex<Shared>, stop: &At
                 return Ok(Exit::Restart);
             }
             if let Some(c) = s.circuit.take() {
+                bus.lock().unwrap().set_circuit(&c);
                 world.set_circuit(c);
             }
             if let Some(p) = s.pressed.take() {
@@ -250,9 +381,32 @@ fn run(program: &Path, world: &mut dyn Engine, shared: &Mutex<Shared>, stop: &At
                 out += &format!("{l}\n");
             }
         }
-        let held = pins.lock().unwrap().clone();
-        let (frame, sensed) = world.step(&held, TICK.as_secs_f64());
+        if recorder.choose(world) {
+            out += &format!("\x01S {}\n", recorder.order());
+        }
+        let held = {
+            let mut pins = pins.lock().unwrap();
+            // A program assumes a level when it sets up a pin, so tell it again, and that
+            // these readings are not from before.
+            last.retain(|g, _| !pins.asked.contains(g));
+            pins.asked.clear();
+            if std::mem::replace(&mut known, pins.modes) != pins.modes {
+                out += &format!("\x01K {known}\n");
+            }
+            pins.held.clone()
+        };
+        let (mut frame, sensed) = world.step(&held, TICK.as_secs_f64());
+        bus.lock().unwrap().follow(&mut frame, TICK.as_secs_f64());
+        recorder.feed(world);
+        let mut moved: Vec<u8> = Vec::new();
         for (g, v) in sensed.gpio {
+            // The same thresholds as in the sketch's runtime.
+            let old = levels.get(&g).copied();
+            let level = if v > 2. { true } else if v < 1. { false } else { old.unwrap_or(false) };
+            levels.insert(g, level);
+            if old.is_some_and(|old| old != level) {
+                moved.push(g);
+            }
             let mv = (v * 1000.).round().clamp(-9999., 99999.) as i64;
             if last.get(&g).is_none_or(|old| (old - mv).abs() >= 2) {
                 last.insert(g, mv);
@@ -260,22 +414,45 @@ fn run(program: &Path, world: &mut dyn Engine, shared: &Mutex<Shared>, stop: &At
             }
         }
         for (a, b, n) in sensed.encoders {
+            moved.extend([a, b]);
             out += &format!("\x01E {a} {b} {n}\n");
         }
-        for (g, us) in sensed.echoes {
-            if echoes.insert(g, us) != Some(us) {
-                out += &format!("\x01P {g} {us}\n");
-            }
+        let answers: BTreeMap<u8, (u8, u32)> = sensed.echoes.into_iter().map(|(g, trigger, us)| (g, (trigger, us))).collect();
+        for (g, (trigger, us)) in answers.iter().filter(|(g, answer)| echoes.get(g) != Some(answer)) {
+            out += &format!("\x01P {g} {us} {trigger}\n");
         }
-        if !out.is_empty() && input.write_all(out.as_bytes()).and_then(|_| input.flush()).is_err() {
+        for (g, (trigger, _)) in echoes.iter().filter(|(g, _)| !answers.contains_key(g)) {
+            out += &format!("\x01P {g} 0 {trigger}\n");
+        }
+        echoes = answers;
+        out += &format!("\x01T {} {}\n", TICK.as_micros(), paused.as_micros());
+        let send = || {
+            let mut input = input.lock().unwrap();
+            input.write_all(out.as_bytes()).and_then(|_| input.flush())
+        };
+        if send().is_err() {
             // The sketch is ending; the next round reports why.
             std::thread::sleep(TICK);
         }
+        let mut pins = pins.lock().unwrap();
+        // The level of an output is the sketch's doing, and noted there.
+        moved.retain(|g| !matches!(pins.held.get(g), Some(Pin::Drive { .. })));
+        pins.moved.extend(moved);
+        if ticks.is_multiple_of(3) {
+            frame.pins = frame.gpio.keys().map(|g| (*g, pins.activity(*g, levels.get(g) == Some(&true)))).collect();
+            pins.moved.clear();
+        }
+        // A busy computer interrupts the sketch, and pulses that it times itself leave this
+        // out. Without a pause here its motors would seem to run too fast.
+        let pause = pins.owed.min(TICK * 10);
+        pins.owed -= pause;
+        drop(pins);
         if ticks.is_multiple_of(3) {
             on_event(Event::Frame(frame));
         }
         ticks = ticks.wrapping_add(1);
-        next += TICK;
+        next += TICK + pause;
+        paused += pause;
         let now = Instant::now();
         match next.checked_duration_since(now) {
             Some(rest) => std::thread::sleep(rest),
@@ -298,10 +475,16 @@ fn crash(status: std::process::ExitStatus) -> String {
     format!("The sketch ended ({status}).")
 }
 
-fn read(output: impl std::io::Read, pins: &Mutex<BTreeMap<u8, Pin>>, on_event: &impl Fn(Event)) {
+/// A sketch that prints without ever ending a line must not fill the memory.
+/// Longer than any report, which has at most a few thousand edges.
+const LONGEST_LINE: u64 = 1 << 18;
+
+/// Returns the reason the program gave for ending, if any.
+fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Report>>, answer: impl Fn(&str), on_event: &impl Fn(Event)) -> Option<String> {
+    let mut reason = None;
     let mut reader = BufReader::new(output);
     let mut raw = Vec::new();
-    while matches!(reader.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
+    while matches!(reader.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut raw), Ok(n) if n > 0) {
         let line = String::from_utf8_lossy(&raw).trim_end_matches(['\n', '\r']).to_string();
         raw.clear();
         let Some(control) = line.strip_prefix('\x01') else {
@@ -310,6 +493,18 @@ fn read(output: impl std::io::Read, pins: &Mutex<BTreeMap<u8, Pin>>, on_event: &
             }
             continue;
         };
+        if let Some(request) = control.strip_prefix("I ") {
+            answer(request);
+            continue;
+        }
+        if let Some(report) = control.strip_prefix("G ") {
+            reports.lock().unwrap().extend(Report::parse(report));
+            continue;
+        }
+        if let Some(why) = control.strip_prefix("X ") {
+            reason = Some(why.to_string());
+            continue;
+        }
         let w: Vec<&str> = control.split(' ').collect();
         let number = |i: usize| w.get(i).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.);
         let gpio = number(1) as u8;
@@ -319,42 +514,71 @@ fn read(output: impl std::io::Read, pins: &Mutex<BTreeMap<u8, Pin>>, on_event: &
                 let pin = match number(2) as u8 {
                     0x05 => Pin::PullUp,
                     0x09 => Pin::PullDown,
-                    0x03 | 0x13 => Pin::Drive { duty: 0., hz: 1000. },
+                    0x03 => Pin::Drive { duty: number(3).clamp(0., 1.), hz: 1000. },
                     _ => Pin::Input,
                 };
-                pins.insert(gpio, pin);
+                pins.modes = pins.modes.wrapping_add(1);
+                pins.asked.insert(gpio);
+                pins.held.insert(gpio, pin);
+                if let Pin::Drive { .. } = pin {
+                    pins.levels.insert(gpio, number(3) == 1.);
+                }
             }
-            "W" => drop(pins.insert(gpio, Pin::Drive { duty: number(2).clamp(0., 1.), hz: number(3) })),
-            "V" => drop(pins.insert(gpio, Pin::Volts(number(2)))),
+            "W" => {
+                let old = pins.held.insert(gpio, Pin::Drive { duty: number(2).clamp(0., 1.), hz: number(3) });
+                // Without a level this is the PWM hardware.
+                let was = match w.get(4) {
+                    Some(l) => pins.levels.insert(gpio, *l == "1") == Some(*l == "1"),
+                    None => pins.levels.remove(&gpio).is_none(),
+                };
+                if !was || old != pins.held.get(&gpio).copied() {
+                    pins.moved.insert(gpio);
+                }
+            }
+            "B" => on_event(Event::Started),
+            "L" => pins.owed += Duration::from_micros(number(1).max(0.) as u64),
+            "V" => drop(pins.held.insert(gpio, Pin::Volts(number(2)))),
             "N" => on_event(Event::Pixel(gpio, [number(2) as u8, number(3) as u8, number(4) as u8])),
             _ => {}
         }
     }
+    reason
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::board::by_id;
     use crate::project::{Template, create};
     use std::sync::mpsc::{Receiver, channel};
 
     /// Sketches run in real time, so tests must not compete for the processor.
-    static TURN: Mutex<()> = Mutex::new(());
+    pub(crate) static TURN: Mutex<()> = Mutex::new(());
 
-    struct Rig {
+    pub(crate) struct Rig {
         _dir: tempfile::TempDir,
-        sim: Simulation,
+        pub(crate) sim: Simulation,
         rx: Receiver<Event>,
-        circuit: Circuit,
+        pub(crate) circuit: Circuit,
         _turn: std::sync::MutexGuard<'static, ()>,
     }
 
-    fn launch(template: Template, board: &str, source: Option<&str>) -> Rig {
+    pub(crate) fn launch(template: Template, board: &str, source: Option<&str>) -> Rig {
         launch_on(template, board, source, engine::builtin)
     }
 
-    fn launch_on(template: Template, board: &str, source: Option<&str>, make: fn(Circuit, &'static Board) -> Box<dyn Engine>) -> Rig {
+    /// The compiler's messages for a sketch that must not compile.
+    fn refusal(source: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let p = create(dir.path(), "sketch", Template::Blink, by_id("esp32-devkit-v1").unwrap()).unwrap();
+        std::fs::write(p.root.join("src/main.cpp"), source).unwrap();
+        let plan = plan(&p).unwrap_or_else(|_| panic!("no compiler"));
+        let out = Command::new(&plan.steps[0].program).args(&plan.steps[0].args).current_dir(&p.root).output().unwrap();
+        assert!(!out.status.success(), "it compiled");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    pub(super) fn launch_on(template: Template, board: &str, source: Option<&str>, make: impl FnOnce(Circuit, &'static Board) -> Box<dyn Engine>) -> Rig {
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let board = by_id(board).unwrap();
@@ -362,22 +586,33 @@ mod tests {
         if let Some(s) = source {
             std::fs::write(p.root.join("src/main.cpp"), s).unwrap();
         }
-        let plan = plan(&p).unwrap_or_else(|_| panic!("no compiler"));
+        start(turn, dir, &p, make)
+    }
+
+    pub(crate) fn start(turn: std::sync::MutexGuard<'static, ()>, dir: tempfile::TempDir, p: &Project, make: impl FnOnce(Circuit, &'static Board) -> Box<dyn Engine>) -> Rig {
+        start_changed(turn, dir, p, make, |_| {})
+    }
+
+    /// `change` may edit the simulator's own files before they are compiled.
+    pub(super) fn start_changed(turn: std::sync::MutexGuard<'static, ()>, dir: tempfile::TempDir, p: &Project, make: impl FnOnce(Circuit, &'static Board) -> Box<dyn Engine>, change: impl FnOnce(&Path)) -> Rig {
+        let board = p.board;
+        let plan = plan(p).unwrap_or_else(|_| panic!("no compiler"));
+        change(&p.root.join(".solder/sim"));
         let step = &plan.steps[0];
-        let out = Command::new(&step.program).args(&step.args).current_dir(&p.root).output().unwrap();
+        let out = Command::new(&step.program).args(&step.args).current_dir(&plan.dir).output().unwrap();
         let log = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{log}");
         assert!(!log.contains("warning"), "{log}");
         let circuit = Circuit::load(&p.root, board).unwrap();
         let (tx, rx) = channel();
-        let sim = Simulation::start_with(plan.program, make(circuit.clone(), board), move |e| drop(tx.send(e)));
+        let sim = Simulation::start_with(plan.program, make(circuit.clone(), board), Bus::new(&circuit, board), move |e| drop(tx.send(e)));
         Rig { _dir: dir, sim, rx, circuit, _turn: turn }
     }
 
     impl Rig {
-        /// Waits up to ten seconds for `pick` to accept an event.
-        fn until<T>(&self, what: &str, pick: impl Fn(&Event) -> Option<T>) -> T {
-            let end = Instant::now() + Duration::from_secs(10);
+        /// Waits up to thirty seconds for `pick` to accept an event.
+        pub(crate) fn until<T>(&self, what: &str, pick: impl Fn(&Event) -> Option<T>) -> T {
+            let end = Instant::now() + Duration::from_secs(30);
             let mut recent = Vec::new();
             while let Ok(e) = self.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
                 if let Some(t) = pick(&e) {
@@ -389,16 +624,25 @@ mod tests {
             }
             panic!("{what}: {:?}", &recent[recent.len().saturating_sub(5)..]);
         }
-        fn line(&self, what: &str, ok: impl Fn(&str) -> bool) -> String {
+        pub(crate) fn line(&self, what: &str, ok: impl Fn(&str) -> bool) -> String {
             self.until(what, |e| match e { Event::Line(l) if ok(l) => Some(l.clone()), _ => None })
         }
     }
 
-    fn field(l: &str, name: &str) -> f64 {
+    pub(crate) fn field(l: &str, name: &str) -> f64 {
         crate::telemetry::parse(l).into_iter().find(|f| f.0 == name).map_or(f64::NAN, |f| f.1)
     }
 
     /// The promise ROADMAP.md relies on: physics can be replaced from outside.
+    #[test]
+    fn a_line_without_an_end_is_passed_on_in_pieces() {
+        let said = Mutex::new(Vec::new());
+        let text = "x".repeat(3 * LONGEST_LINE as usize) + "end\nnext\n";
+        read(text.as_bytes(), &Mutex::default(), &Mutex::default(), |_| {}, &|e| if let Event::Line(l) = e { said.lock().unwrap().push(l.len()) });
+        let n = LONGEST_LINE as usize;
+        assert_eq!(*said.lock().unwrap(), [n, n, n, 3, 4]);
+    }
+
     #[test]
     fn another_engine_can_take_over() {
         /// Puts half of the voltage driven on pin 25 on pin 34.
@@ -458,28 +702,255 @@ mod tests {
         r.line("turned up", |l| field(l, "raw") > 2900.);
     }
 
+    impl Rig {
+        /// The first picture that `ok` accepts.
+        fn screen(&self, what: &str, ok: impl Fn(&crate::i2c::Screen) -> bool) -> crate::i2c::Screen {
+            self.until(what, |e| match e {
+                Event::Frame(f) => f.screens.values().find(|s| ok(s)).cloned(),
+                _ => None,
+            })
+        }
+        fn change(&mut self, edit: impl FnOnce(&mut Circuit)) {
+            edit(&mut self.circuit);
+            self.sim.set_circuit(self.circuit.clone());
+        }
+        /// Turns a dial of the motion sensor.
+        fn tilt(&mut self, ix: usize, to: f64) {
+            let sensor = |p: &&mut crate::circuit::Part| p.kind == crate::circuit::Kind::MotionSensor;
+            self.change(|c| c.parts.iter_mut().find(sensor).unwrap().set_dial(ix, to));
+        }
+    }
+
+    /// Rows of `#` for lit pixels.
+    fn picture(s: &crate::i2c::Screen, x: usize, y: usize, w: usize, h: usize) -> Vec<String> {
+        (y..y + h).map(|y| (x..x + w).map(|x| if s.lit(x, y) { '#' } else { '.' }).collect()).collect()
+    }
+
+    /// The whole way: tilted part, registers, sketch, display commands, pixels.
+    #[test]
+    fn level_template_measures_and_draws_the_tilt() {
+        for board in ["esp32-devkit-v1", "esp32-c3-supermini"] {
+            let mut r = launch(Template::Level, board, None);
+            r.line("lies flat", |l| field(l, "pitch").abs() < 0.5 && field(l, "roll").abs() < 0.5);
+            let s = r.screen("text and a centred bubble", |s| s.lit(95, 31) && s.lit(0, 0));
+            let pitch = ["####..", "#...#.", "#...#.", "####..", "#.....", "#.....", "#....."];
+            assert_eq!(picture(&s, 0, 0, 6, 7), pitch, "the P of Pitch");
+            r.tilt(0, 30.);
+            r.tilt(1, -20.);
+            r.line("tilts", |l| (field(l, "pitch") - 30.).abs() < 1. && (field(l, "roll") + 20.).abs() < 1.);
+            r.screen("the bubble leaves the middle", |s| !s.lit(95, 31) && s.lit(0, 0));
+        }
+    }
+
+    const SCAN: &str = r#"
+#include <Arduino.h>
+#include <Wire.h>
+void setup() {
+  Serial.begin(115200);
+  Wire.beginTransmission(0x3C);
+  Serial.printf("early %d\n", Wire.endTransmission());
+  Wire.begin();
+  Wire.setClock(400000);
+}
+int reg(int address, int r) {
+  Wire.beginTransmission(address);
+  Wire.write(r);
+  Wire.endTransmission(false);
+  return Wire.requestFrom(address, 1) == 1 ? Wire.read() : -1;
+}
+void loop() {
+  String found = "found";
+  int results[6] = {};
+  for (int a = 1; a < 127; a++) {
+    Wire.beginTransmission(a);
+    int e = Wire.endTransmission();
+    results[e]++;
+    if (!e) found += " " + String(a, HEX);
+  }
+  Serial.println(found + " silent " + String(results[2]) + " stuck " + String(results[5]));
+  uint8_t big[200] = {};
+  Wire.beginTransmission(0x3C);
+  int kept = Wire.write(big, sizeof big);
+  Wire.beginTransmission(0x3C);
+  Serial.printf("who %d nobody %d kept %d many %d left %d\n", reg(0x68, 0x75), reg(0x50, 0), kept,
+                (int)Wire.requestFrom(0x68, 14), Wire.available());
+  delay(20);
+}
+"#;
+
+    #[test]
+    fn a_bus_scan_finds_only_what_is_wired() {
+        use crate::circuit::{End, Kind};
+        let mut r = launch(Template::Level, "esp32-devkit-v1", Some(SCAN));
+        assert_eq!(r.line("no begin yet", |l| l.starts_with("early")), "early 4");
+        r.line("both parts", |l| l == "found 3c 68 silent 124 stuck 0");
+        r.line("the rest of Wire", |l| l == "who 104 nobody -1 kept 128 many 14 left 14");
+
+        let before = r.circuit.clone();
+        let board = by_id("esp32-devkit-v1").unwrap();
+        let leg = |c: &Circuit, kind: Kind, name: &str| {
+            let p = c.parts.iter().find(|p| p.kind == kind).unwrap();
+            End { part: p.id, terminal: p.terminal(name, board).unwrap() }
+        };
+        let unplug = |c: &mut Circuit, end: End| c.wires.retain(|w| w.a != end && w.b != end);
+        r.change(|c| unplug(c, leg(c, Kind::Oled, "VCC")));
+        r.line("display without power", |l| l.starts_with("found 68 silent 125"));
+        r.change(|c| {
+            *c = before.clone();
+            let (sda, scl) = (leg(c, Kind::MotionSensor, "SDA"), leg(c, Kind::MotionSensor, "SCL"));
+            for w in &mut c.wires {
+                for e in [&mut w.a, &mut w.b] {
+                    *e = if *e == sda { scl } else if *e == scl { sda } else { *e };
+                }
+            }
+        });
+        r.line("sensor with swapped lines", |l| l.starts_with("found 3c silent 125"));
+        r.change(|c| {
+            *c = before.clone();
+            c.connect(leg(c, Kind::Oled, "SCL"), leg(c, Kind::Oled, "GND"), 0);
+        });
+        r.line("clock on ground", |l| l == "found silent 0 stuck 126");
+        r.change(|c| *c = before.clone());
+        r.line("repaired", |l| l.starts_with("found 3c 68"));
+    }
+
+    #[test]
+    fn text_and_shapes_arrive_as_pixels() {
+        let r = launch(Template::Level, "esp32-devkit-v1", Some(r#"
+#include <SPI.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+static const uint8_t PROGMEM arrow[] = {0b00100000, 0b01110000, 0b11111000};
+void setup() {
+  Serial.begin(115200);
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) for (;;);
+  display.clearDisplay();
+  display.setTextColor(WHITE);
+  display.print(F("Hi"));
+  display.setTextSize(2);
+  display.setCursor(20, 0);
+  display.print(-1.5, 1);
+  int16_t x, y; uint16_t w, h;
+  display.getTextBounds("ab", 10, 20, &x, &y, &w, &h);
+  Serial.printf("bounds %d %d %d %d\n", x, y, w, h);
+  display.drawBitmap(0, 10, arrow, 5, 3, SSD1306_WHITE);
+  display.drawRect(0, 20, 5, 4, SSD1306_WHITE);
+  display.fillCircle(12, 22, 2, SSD1306_WHITE);
+  display.drawLine(0, 30, 4, 34, SSD1306_WHITE);
+  display.fillTriangle(10, 30, 14, 30, 12, 32, SSD1306_WHITE);
+  display.fillRect(20, 20, 6, 3, SSD1306_WHITE);
+  display.drawPixel(21, 21, SSD1306_INVERSE);
+  display.setRotation(2);
+  display.drawPixel(0, 0, SSD1306_WHITE);
+  display.display();
+  delay(300);
+  display.invertDisplay(true);
+}
+void loop() { delay(10); }
+"#));
+        assert_eq!(r.line("text bounds", |l| l.starts_with("bounds")), "bounds 10 20 24 16");
+        let s = r.screen("the picture", |s| s.lit(127, 63));
+        assert_eq!(picture(&s, 0, 0, 10, 7), [
+            "#...#...#.", "#...#.....", "#...#..##.", "#####...#.", "#...#...#.", "#...#...#.", "#...#..###"]);
+        assert!(picture(&s, 20, 6, 10, 2).iter().all(|l| l == "..######.."), "a minus sign twice as large");
+        assert_eq!(picture(&s, 0, 10, 5, 3), ["..#..", ".###.", "#####"]);
+        assert_eq!(picture(&s, 0, 20, 5, 4), ["#####", "#...#", "#...#", "#####"]);
+        assert_eq!(picture(&s, 10, 20, 5, 5), [".###.", "#####", "#####", "#####", ".###."]);
+        assert_eq!(picture(&s, 0, 30, 5, 5), ["#....", ".#...", "..#..", "...#.", "....#"]);
+        assert_eq!(picture(&s, 10, 30, 5, 3), ["#####", ".###.", "..#.."]);
+        assert_eq!(picture(&s, 20, 20, 6, 3), ["######", "#.####", "######"]);
+        let inverted = r.screen("inverted", |s| s.lit(1, 0));
+        assert!((s.share_lit() + inverted.share_lit() - 1.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn missing_library_functions_say_so_when_compiling() {
+        let sketch = |call: &str| refusal(&format!(
+            "#include <Adafruit_SSD1306.h>\nAdafruit_SSD1306 d(128, 64);\nvoid setup() {{ {call} }}\nvoid loop() {{}}\n"));
+        assert!(sketch("d.startscrollright(0, 7);").contains("does not simulate the display's scrolling"));
+        assert!(sketch("d.setFont(0);").contains("only the built-in font"));
+        assert!(sketch("timerBegin(1000000);").contains("does not simulate hardware timers"));
+        assert!(sketch("Wire.begin(8);").contains("I2C master only"));
+        assert!(refusal("#include <Adafruit_MPU6050.h>\nAdafruit_MPU6050 m;\nvoid setup() { m.setMotionInterrupt(true); }\nvoid loop() {}\n")
+            .contains("setMotionInterrupt"));
+    }
+
+    /// Runs a web sketch on a port that is free, because another simulation may use 8080.
+    #[cfg(unix)]
+    fn launch_web(source: Option<&str>) -> (Rig, u16) {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let p = create(dir.path(), "sketch", Template::Web, by_id("esp32-devkit-v1").unwrap()).unwrap();
+        if let Some(s) = source {
+            std::fs::write(p.root.join("src/main.cpp"), s).unwrap();
+        }
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let r = start_changed(turn, dir, &p, engine::builtin, |files| {
+            for name in ["WebServer.h", "WiFi.h"] {
+                let text = std::fs::read_to_string(files.join(name)).unwrap();
+                assert!(text.contains("8080"));
+                std::fs::write(files.join(name), text.replace("8080", &port.to_string())).unwrap();
+            }
+        });
+        (r, port)
+    }
+
+    #[cfg(unix)]
+    fn ask(port: u16, request: &str) -> String {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        s.write_all(request.as_bytes()).unwrap();
+        let mut text = String::new();
+        s.read_to_string(&mut text).unwrap();
+        text
+    }
+
     #[test]
     #[cfg(unix)]
     fn web_template_serves_a_page() {
-        use std::io::Read;
-        let r = launch(Template::Web, "esp32-devkit-v1", None);
-        r.line("address", |l| l.contains("http://127.0.0.1:8080"));
+        let (r, port) = launch_web(None);
+        r.line("address", |l| l.contains(&format!("http://127.0.0.1:{port}")));
         std::thread::sleep(Duration::from_millis(200));
-        let ask = |request: &str| {
-            let mut s = std::net::TcpStream::connect("127.0.0.1:8080").unwrap();
-            s.write_all(request.as_bytes()).unwrap();
-            let mut text = String::new();
-            s.read_to_string(&mut text).unwrap();
-            text
-        };
-        assert!(ask("GET / HTTP/1.1\r\n\r\n").contains("The LED is off"));
-        assert!(ask("POST /toggle HTTP/1.1\r\nContent-Length: 0\r\n\r\n").contains("303"));
-        assert!(ask("GET / HTTP/1.1\r\n\r\n").contains("The LED is on"));
+        assert!(ask(port, "GET / HTTP/1.1\r\n\r\n").contains("The LED is off"));
+        assert!(ask(port, "POST /toggle HTTP/1.1\r\nContent-Length: 0\r\n\r\n").contains("303"));
+        assert!(ask(port, "GET / HTTP/1.1\r\n\r\n").contains("The LED is on"));
         let led = r.circuit.parts.iter().find(|p| p.kind == crate::circuit::Kind::Led).unwrap().id;
         r.until("LED lights", |e| match e {
             Event::Frame(f) if f.parts.get(&led).is_some_and(|s| s.level > 0.3) => Some(()),
             _ => None,
         });
+    }
+
+    /// Browsers open spare connections, leave early, and take large pages in parts. Interrupts
+    /// and other tasks come with signals, which end or restart waiting calls.
+    #[test]
+    #[cfg(unix)]
+    fn a_web_page_is_served_beside_silent_connections_and_tasks() {
+        let (r, port) = launch_web(Some(r#"
+#include <Arduino.h>
+#include <WebServer.h>
+WebServer server(80);
+void setup() {
+  server.on("/", [] { String page; for (int i = 0; i < 300000; i++) page += "0123456789"; server.send(200, "text/plain", page + "end"); });
+  server.begin();
+  xTaskCreate([](void *) { for (;;) delay(10); }, "t", 4096, nullptr, 1, nullptr);
+  Serial.println("ready");
+}
+void loop() { server.handleClient(); static unsigned long last = millis(); if (millis() - last > 100) { last = millis(); Serial.println("loop"); } }
+"#));
+        r.line("listens", |l| l == "ready");
+        let silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        for _ in 0..3 {
+            // Gone before the answer.
+            std::net::TcpStream::connect(("127.0.0.1", port)).unwrap().write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        }
+        let page = ask(port, "GET / HTTP/1.1\r\n\r\n");
+        assert!(page.len() > 3_000_000 && page.ends_with("end"), "{} bytes", page.len());
+        while r.rx.try_recv().is_ok() {}
+        r.line("goes on", |l| l == "loop");
+        drop(silent);
     }
 
     #[test]

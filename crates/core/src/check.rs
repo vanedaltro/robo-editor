@@ -3,6 +3,7 @@
 
 use crate::board::{Board, Led, Pad};
 use crate::circuit::{Circuit, Device, Kind, Nets, Part, board_pad};
+use crate::i2c;
 use crate::pins::{self, Severity};
 use std::collections::BTreeMap;
 
@@ -179,6 +180,55 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     say(p.id, Error, "A brushless motor needs all three wires on an ESC. It cannot run from a pin or battery.".into());
                 }
             }
+            Kind::Oled | Kind::MotionSensor => {
+                let (v, g, sda, scl) = (net(p, "VCC"), net(p, "GND"), net(p, "SDA"), net(p, "SCL"));
+                let supply = |n: usize| Some(n) == pads.v3 || Some(n) == pads.v5 || has(n, Kind::Battery);
+                if Some(v) == pads.gnd && (pads.v3 == Some(g) || pads.v5 == Some(g)) {
+                    say(p.id, Error, "VCC and GND are swapped, which destroys this part.".into());
+                } else if [v, g, sda, scl].iter().any(|n| wired(*n)) {
+                    if !wired(v) || !wired(g) {
+                        say(p.id, Error, "This part has no power, so it will not answer. Wire VCC to 3V3 and GND to GND.".into());
+                    } else if pads.gnd != Some(g) {
+                        say(p.id, Error, "This part's GND is not joined to the board's GND, so the two cannot talk.".into());
+                    } else if !supply(v) && gpio_on(v).is_none() {
+                        say(p.id, Warning, "VCC is not on a supply. Wire it to 3V3.".into());
+                    }
+                    if let Some(pin) = gpio_on(v) {
+                        say(p.id, Warning, format!("GPIO{pin} powers this part, so it only works while that pin is high. Use 3V3."));
+                    }
+                    let loose: Vec<&str> = [("SDA", sda), ("SCL", scl)].into_iter().filter(|l| !wired(l.1)).map(|l| l.0).collect();
+                    if !loose.is_empty() {
+                        say(p.id, Error, format!("{} is not connected, so this part cannot talk to the board.", loose.join(" and ")));
+                    }
+                }
+                for (line, n) in [("SDA", sda), ("SCL", scl)] {
+                    if Some(n) == pads.gnd || supply(n) {
+                        say(p.id, Error, format!("{line} is wired to a supply or ground, which blocks the whole I2C bus."));
+                    }
+                }
+                if sda == scl {
+                    say(p.id, Error, "SDA and SCL are joined, which blocks the whole I2C bus. Give each its own pin.".into());
+                } else if let (Some(d), Some(c)) = (gpio_on(sda), gpio_on(scl)) {
+                    if code.i2c.contains(&(c, d)) {
+                        say(p.id, Error, format!("SDA and SCL are swapped: your code has SDA on GPIO{c} and SCL on GPIO{d}. Swap the two wires."));
+                    } else if let Some((a, b)) = code.i2c.first().filter(|_| !code.i2c.contains(&(d, c))) {
+                        say(p.id, Error, format!("SDA is on GPIO{d} and SCL on GPIO{c}, but your code starts I2C on GPIO{a} and GPIO{b}."));
+                    }
+                }
+                let at = i2c::address(p, &nets, &pads, board);
+                let clash = c.parts.iter().take_while(|q| q.id != p.id).find(|q| {
+                    at.is_some() && i2c::address(q, &nets, &pads, board) == at && wired(sda)
+                        && (net(q, "SDA"), net(q, "SCL")) == (sda, scl)
+                });
+                if let (Some(q), Some(at)) = (clash, at) {
+                    let fix = if p.kind == Kind::Oled { "Move the address jumper of one display" } else { "Wire AD0 of one sensor to 3V3" };
+                    say(p.id, Error, format!("This part and another {} both have the address {at:#04X}, so they answer at once. {fix}.",
+                        q.kind.spec().name).replace("0X", "0x"));
+                }
+                if p.kind == Kind::MotionSensor && wired(net(p, "INT")) {
+                    say(p.id, Warning, "The simulator does not drive INT. Code that waits for it only works on a real board.".into());
+                }
+            }
             _ => {}
         }
     }
@@ -271,6 +321,57 @@ mod tests {
         assert!(!text(&c, b).contains("flyback"));
         c.part_mut(q).unwrap().model = 2;
         assert!(text(&c, b).contains("IRF540N needs"));
+    }
+
+    /// The tilt level's faults after moving some of its wires.
+    fn level(change: impl FnOnce(&mut Circuit, &Board, u32, u32)) -> String {
+        let b = by_id("esp32-devkit-v1").unwrap();
+        let mut c = Circuit::starter(Template::Level, b);
+        let id = |kind| c.parts.iter().find(|p| p.kind == kind).unwrap().id;
+        let (oled, motion) = (id(Kind::Oled), id(Kind::MotionSensor));
+        change(&mut c, b, oled, motion);
+        let code = pins::analyze(&[("main.cpp".into(), Template::Level.main_source(b))], b);
+        check(&c, b, &code).iter().map(|f| f.message.clone()).collect::<Vec<_>>().join("\n")
+    }
+    fn unplug(c: &mut Circuit, b: &Board, part: u32, name: &str) {
+        let e = End { part, terminal: c.part(part).unwrap().terminal(name, b).unwrap() };
+        c.wires.retain(|w| w.a != e && w.b != e);
+    }
+
+    #[test]
+    fn i2c_miswiring_is_named() {
+        assert_eq!(level(|_, _, _, _| {}), "");
+        let swapped = level(|c, b, _, m| {
+            let esp = c.board_part().unwrap().id;
+            for (name, gpio) in [("SDA", "GPIO22"), ("SCL", "GPIO21")] {
+                unplug(c, b, m, name);
+                wire(c, b, (m, name), (esp, gpio));
+            }
+        });
+        assert!(swapped.contains("swapped: your code has SDA on GPIO21"), "{swapped}");
+        assert!(level(|c, b, o, _| unplug(c, b, o, "VCC")).contains("no power"));
+        assert!(level(|c, b, o, _| unplug(c, b, o, "SCL")).contains("SCL is not connected"));
+        assert!(level(|c, b, _, m| {
+            let esp = c.board_part().unwrap().id;
+            unplug(c, b, m, "SDA");
+            wire(c, b, (m, "SDA"), (esp, "GPIO25"));
+        }).contains("but your code starts I2C on GPIO21 and GPIO22"));
+        assert!(level(|c, b, o, _| wire(c, b, (o, "SDA"), (o, "GND"))).contains("blocks the whole"));
+    }
+
+    #[test]
+    fn equal_addresses_clash_until_one_changes() {
+        let twins = |fix: bool| level(move |c, b, _, m| {
+            let two = c.add(Kind::MotionSensor, 60, 40);
+            for name in ["VCC", "GND", "SDA", "SCL"] {
+                wire(c, b, (two, name), (m, name));
+            }
+            if fix {
+                wire(c, b, (two, "AD0"), (two, "VCC"));
+            }
+        });
+        assert!(twins(false).contains("both have the address 0x68"), "{}", twins(false));
+        assert_eq!(twins(true), "");
     }
 
     #[test]

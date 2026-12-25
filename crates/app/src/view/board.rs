@@ -1,20 +1,72 @@
 //! The pinout panel: a drawing of the board that shows what the code does with each pin.
 
 use super::*;
-use crate::theme::pcb;
+use crate::live::{Age, ORIGINS, Origin};
+use crate::scope::hertz;
+use crate::theme::{self, pcb};
 use gpui::Hsla;
 use gpui_component::scroll::ScrollableElement as _;
 use solder_core::board::{Board, Pad};
+use solder_core::live::{Pin, Pins};
+use solder_core::scope::Point;
+use std::time::Instant;
 
 const ROW: f32 = 23.;
 
+/// The live pins as one drawing shows them.
+struct Live {
+    pins: Pins,
+    /// How much of the colour is left; stale values keep a trace.
+    strength: f32,
+    stale: bool,
+    blinks: Vec<u8>,
+}
+
+impl Live {
+    fn color(&self, gpio: u8) -> Option<Hsla> {
+        let p = self.pins.get(&gpio).filter(|_| !self.stale)?;
+        // Between the levels, as with PWM, the colour is between them too.
+        let share = match (p.pwm, p.volts) {
+            (Some((duty, _)), _) => duty as f32,
+            (None, Some(v)) => v as f32 / 3.3,
+            (None, None) => p.high as u8 as f32,
+        };
+        Some(theme::level(share).opacity(0.25 + 0.75 * self.strength))
+    }
+}
+
+/// The shortest text that tells the state of a pin.
+fn brief(p: &Pin) -> String {
+    match (p.pwm, p.volts) {
+        (Some((duty, _)), _) => format!("{:.0}%", duty * 100.),
+        (None, Some(v)) => format!("{v:.1}V"),
+        (None, None) => if p.high { "high" } else { "low" }.into(),
+    }
+}
+
+fn in_full(p: &Pin) -> String {
+    // An input can read either way between a quarter and three quarters of 3.3 V.
+    let between = p.pwm.is_none() && p.volts.is_some_and(|v| v > 0.825 && v < 2.475);
+    let mut parts = vec![if between { "Between low and high" } else if p.high { "High" } else { "Low" }.to_string()];
+    parts.extend(p.volts.map(|v| format!("{v:.2} V")));
+    parts.extend(p.pwm.map(|(duty, hz)| format!("PWM {:.0}% at {}", duty * 100., hertz(hz))));
+    parts.extend(p.driven.map(|d| if d { "driven by the board" } else { "not driven by the board" }.to_string()));
+    parts.join(", ")
+}
+
 impl Workspace {
-    pub(super) fn render_board(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let board = self.board();
+        let live = self.live_pins();
+        if self.plugged.open {
+            return self.render_plugged(cx).into_any_element();
+        }
         v_flex()
             .size_full()
             .bg(cx.theme().sidebar)
             .child(panel_header("Pins", cx).child(self.render_legend(cx)))
+            .child(self.render_plugged_row(cx))
+            .child(self.render_live(live.is_some(), cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -26,12 +78,86 @@ impl Workspace {
                             .justify_center()
                             .px_2()
                             .py_4()
-                            .child(self.render_labels(board.left, true, cx))
-                            .child(draw_board(board, self, cx))
-                            .child(self.render_labels(board.right, false, cx)),
+                            .child(self.render_labels(board.left, true, live.as_ref(), cx))
+                            .child(draw_board(board, self, live.as_ref(), cx))
+                            .child(self.render_labels(board.right, false, live.as_ref(), cx)),
                     )
-                    .child(self.render_pin_details(cx)),
+                    .child(self.render_pin_details(live.as_ref(), cx)),
             )
+            .into_any_element()
+    }
+
+    fn live_pins(&self) -> Option<Live> {
+        let now = Instant::now();
+        let (origin, pins, age) = self.live.shown(now)?;
+        let strength = match age { Age::Fresh => 1., Age::Fading(left) => left, Age::Stale => 0. };
+        let blinks = pins.keys().copied().filter(|g| self.live.blinks(origin, *g, now)).collect();
+        Some(Live { pins: pins.clone(), strength, stale: age == Age::Stale, blinks })
+    }
+
+    /// Which source the live levels come from, how old they are, and what to do without one.
+    fn render_live(&self, any: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = self.live.shown(Instant::now());
+        let choice = self.live.choice;
+        let source = choice.or(shown.map(|s| s.0));
+        let theme = cx.theme();
+        let (text, color): (SharedString, Hsla) = match (shown.map(|s| s.2), source) {
+            (Some(Age::Fresh), _) => ("now".into(), theme.success),
+            (Some(Age::Fading(_)), _) => ("no new reports".into(), theme.warning),
+            (Some(Age::Stale), Some(Origin::Instrument)) => ("stale: from the last capture".into(), theme.muted_foreground),
+            (Some(Age::Stale), _) => ("stale: reports stopped".into(), theme.muted_foreground),
+            (None, Some(Origin::Simulation)) => ("start the simulation".into(), theme.muted_foreground),
+            (None, Some(Origin::Robot)) => ("add to sketch, upload, connect".into(), theme.muted_foreground),
+            (None, Some(Origin::Instrument)) => ("capture in Scope first".into(), theme.muted_foreground),
+            (None, None) => ("simulate, or use this menu".into(), theme.muted_foreground),
+        };
+        let weak = cx.weak_entity();
+        let menu = Button::new("live-source").ghost().xsmall().icon(IconName::Activity).dropdown_caret(true)
+            .label(source.map_or("Live pins: off".to_string(), |o| format!("Live: {}", o.label())))
+            .tooltip("Where the levels on the board come from")
+            .dropdown_menu(move |menu, _, cx| {
+                let (has_helper, missing) = weak.read_with(cx, |this, cx| this.has_helper(cx)).unwrap_or_default();
+                let pick = |label: String, to: Option<Origin>| {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(label).checked(choice == to).on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.live.choice = to;
+                            cx.notify();
+                        });
+                    })
+                };
+                let helper = |label: &'static str, add: bool| {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.offer_helper(add, window, cx));
+                    })
+                };
+                ORIGINS.iter().fold(menu.item(pick("Automatic".into(), None)), |m, o| {
+                    m.item(pick(format!("From the {}", o.label()), Some(*o)))
+                })
+                .separator()
+                .map(|m| if has_helper { m.item(helper("Remove live pins from the sketch…", false)) } else { m.item(helper("Add live pins to the sketch…", true)) })
+                .when(missing, |m| {
+                    let weak = weak.clone();
+                    m.item(PopupMenuItem::new("Put SolderPins.h back").on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.restore_helper_file(window, cx));
+                    }))
+                })
+            });
+        let key = |c: Hsla, text: &'static str| h_flex().gap_1().child(div().size(px(7.)).rounded_full().bg(c)).child(text);
+        h_flex()
+            .flex_none()
+            .h(px(28.))
+            .pl_1()
+            .pr_3()
+            .gap_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(menu)
+            .child(div().flex_1().min_w_0().truncate().text_color(color).child(text))
+            .when(any, |d| d.child(key(theme::level(1.), "high")).child(key(theme::level(0.), "low")))
     }
 
     fn render_legend(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -59,7 +185,7 @@ impl Workspace {
     }
 
     /// The column beside the board: what the code calls each pin, else what the pin can do.
-    fn render_labels(&self, pads: &'static [Pad], left: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_labels(&self, pads: &'static [Pad], left: bool, live: Option<&Live>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let chip = self.board().chip;
         let rows = pads.iter().enumerate().map(|(ix, pad)| {
@@ -88,22 +214,44 @@ impl Workspace {
                     (special.to_string(), theme.muted_foreground.opacity(0.75))
                 }
             };
+            // Pins that nothing uses would only add zeros and noise. Their colour stays.
+            let value = live.and_then(|l| Some((l.pins.get(&gpio)?, l)))
+                .filter(|(p, _)| used.is_some() || p.driven == Some(true) || p.volts.is_some_and(|v| v > 0.05))
+                .map(|(p, l)| {
+                    let strength = if l.stale { 0.4 } else { 0.4 + 0.6 * l.strength };
+                    mono().flex_none().text_size(px(9.)).line_height(px(10.)).text_color(theme.foreground.opacity(strength)).child(brief(p))
+                });
+            let probe = self.scope.probe_at(|p| *p == Point::Level(gpio))
+                .map(|c| div().flex_none().size(px(8.)).rounded(px(2.)).bg(theme::probe(c, cx)).into_any_element());
+            // Under the name, because beside it neither would fit.
+            let name = v_flex().min_w_0().when(left, |d| d.items_end())
+                .child(div().max_w_full().truncate().when(value.is_some(), |d| d.text_size(px(11.)).line_height(px(12.))).text_color(color).child(text))
+                .children(value)
+                .into_any_element();
+            let mut cells: Vec<AnyElement> = [name].into_iter().chain(probe).collect();
+            if !left {
+                cells.reverse();
+            }
             row.cursor_pointer()
+                .gap_1p5()
                 .hover(|d| d.bg(theme.list_hover))
                 .when(self.selected_pin == Some(gpio), |d| d.bg(theme.list_active))
-                .child(div().truncate().text_color(color).child(text))
-                .on_click(cx.listener(move |this, _, _, cx| this.select_pin(gpio, cx)))
+                .children(cells)
+                .on_click(cx.listener(move |this, _, window, cx| this.select_pin(gpio, window, cx)))
                 .into_any_element()
         });
         v_flex().w(px(96.)).flex_none().pt(px(14.)).children(rows)
     }
 
-    fn select_pin(&mut self, gpio: u8, cx: &mut Context<Self>) {
+    fn select_pin(&mut self, gpio: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scope.probing {
+            return self.toggle_probe(Point::Level(gpio), window, cx);
+        }
         self.selected_pin = if self.selected_pin == Some(gpio) { None } else { Some(gpio) };
         cx.notify();
     }
 
-    fn render_pin_details(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pin_details(&self, live: Option<&Live>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let board = self.board();
@@ -159,6 +307,9 @@ impl Workspace {
                 Some(name) => format!("GPIO{gpio}, {name}"),
                 None => format!("GPIO{gpio}"),
             }))
+            .children(live.and_then(|l| Some((l.pins.get(&gpio)?, l.stale))).map(|(p, stale)| {
+                mono().text_xs().when(stale, |d| d.text_color(muted)).child(if stale { format!("{} (stale)", in_full(p)) } else { in_full(p) })
+            }))
             .child(h_flex().flex_wrap().gap_1().children(caps))
             .children(issues)
             .children(strapping.map(|s| div().text_xs().text_color(muted).child(format!("Strapping pin: {s}."))))
@@ -168,7 +319,7 @@ impl Workspace {
     }
 }
 
-fn draw_board(board: &'static Board, workspace: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
+fn draw_board(board: &'static Board, workspace: &Workspace, live: Option<&Live>, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     let pads = |pads: &'static [Pad], left: bool, cx: &mut Context<Workspace>| {
         let rows = pads.iter().enumerate().map(|(ix, pad)| {
             let (text, gpio) = match pad {
@@ -178,7 +329,12 @@ fn draw_board(board: &'static Board, workspace: &Workspace, cx: &mut Context<Wor
                 Pad::Gnd => ("GND".into(), None),
                 Pad::Reset => ("EN".into(), None),
             };
-            let status = gpio.and_then(|g| workspace.pin_color(g, cx));
+            // The label keeps the checker's colour, so the hole is free to show the level.
+            let status = match live {
+                Some(l) => gpio.and_then(|g| l.color(g)),
+                None => gpio.and_then(|g| workspace.pin_color(g, cx)),
+            };
+            let blinks = gpio.zip(live).is_some_and(|(g, l)| l.blinks.contains(&g));
             let selected = gpio.is_some() && gpio == workspace.selected_pin;
             // A gold ring around a drilled hole; the hole fills when the pin is in use.
             let ring = div()
@@ -186,7 +342,7 @@ fn draw_board(board: &'static Board, workspace: &Workspace, cx: &mut Context<Wor
                 .flex_none()
                 .rounded_full()
                 .border(px(3.))
-                .border_color(if selected { pcb::silk() } else { pcb::gold() })
+                .border_color(if selected || blinks { pcb::silk() } else { pcb::gold() })
                 .bg(status.unwrap_or(pcb::hole()));
             let label = mono()
                 .text_size(px(10.5))
@@ -198,7 +354,7 @@ fn draw_board(board: &'static Board, workspace: &Workspace, cx: &mut Context<Wor
                 .gap_1()
                 .map(|d| if left { d.child(ring).child(label) } else { d.justify_end().child(label).child(ring) });
             match gpio {
-                Some(g) => row.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.select_pin(g, cx))),
+                Some(g) => row.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.select_pin(g, window, cx))),
                 None => row,
             }
         });
@@ -244,4 +400,26 @@ fn draw_board(board: &'static Board, workspace: &Workspace, cx: &mut Context<Wor
         .child(pads(board.left, true, cx))
         .child(middle)
         .child(pads(board.right, false, cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_shows_only_what_its_source_knows() {
+        let p = Pin { high: true, ..Pin::default() };
+        assert_eq!((brief(&p), in_full(&p)), ("high".into(), "High".into()));
+        let p = Pin { volts: Some(1.65), ..Pin::default() };
+        assert_eq!((brief(&p), in_full(&p)), ("1.6V".into(), "Between low and high, 1.65 V".into()));
+        let p = Pin { high: true, pwm: Some((0.25, 5000.)), driven: Some(true), ..Pin::default() };
+        assert_eq!((brief(&p), in_full(&p)), ("25%".into(), "High, PWM 25% at 5 kHz, driven by the board".into()));
+    }
+
+    #[test]
+    fn stale_levels_lose_their_colour() {
+        let live = |stale| Live { pins: Pins::from([(4, Pin::default())]), strength: 0., stale, blinks: Vec::new() };
+        assert!(live(false).color(4).is_some() && live(true).color(4).is_none());
+        assert!(live(false).color(5).is_none(), "a pin nobody measures has no level");
+    }
 }

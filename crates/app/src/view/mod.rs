@@ -1,11 +1,16 @@
 //! Rendering. State lives in `workspace` and `session`.
 
+mod assistant;
 mod bench;
 mod board;
 mod bottom;
+mod debugger;
 mod plot;
+mod plugged;
+mod scope;
 mod welcome;
 
+use crate::debugger::{Debug, Pause, State, StepInto, StepOut, StepOver, StopDebugging};
 use crate::session::LinkState;
 use crate::theme::MONO;
 use crate::workspace::*;
@@ -17,11 +22,12 @@ use gpui_component::list::ListItem;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::tree::tree;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, h_flex, h_resizable,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, TitleBar, h_flex, h_resizable,
     resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit_assets::IconName;
 use solder_core::board::BOARDS;
+use solder_core::debug::Command;
 use solder_core::pins::Severity;
 use solder_core::serial::SIMULATOR;
 use solder_core::toolchain::Action;
@@ -46,6 +52,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_connection))
             .on_action(cx.listener(Self::simulate))
             .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::debug))
+            .on_action(cx.listener(Self::stop_debugging))
+            .on_action(cx.listener(Self::toggle_breakpoint))
+            .on_action(cx.listener(|this, _: &Pause, _, cx| this.step(Command::Pause, cx)))
+            .on_action(cx.listener(|this, _: &StepOver, _, cx| this.step(Command::StepOver, cx)))
+            .on_action(cx.listener(|this, _: &StepInto, _, cx| this.step(Command::StepInto, cx)))
+            .on_action(cx.listener(|this, _: &StepOut, _, cx| this.step(Command::StepOut, cx)))
             .when(self.show_circuit && self.project.is_some(), |d| {
                 d.on_action(cx.listener(Self::remove_selected))
                     .on_action(cx.listener(Self::undo))
@@ -74,8 +88,10 @@ impl Workspace {
         };
         let board = project.board;
         let s = &self.session;
-        let uploading = s.uploading();
+        // Either way the port is taken.
+        let uploading = s.uploading() || self.plugged.question().is_some();
         let simulating = s.simulation().is_some();
+        let debugging = self.debug.state;
         let connected = s.link_state != LinkState::Closed && s.simulation().is_none();
 
         let project_menu = Button::new("project")
@@ -105,7 +121,7 @@ impl Workspace {
             .icon(IconName::CircuitBoard)
             .label(board.name)
             .dropdown_caret(true)
-            .disabled(s.job.is_some())
+            .disabled(s.job.is_some() || debugging != State::Off)
             .dropdown_menu({
                 let weak = weak.clone();
                 move |menu, _, _| {
@@ -118,7 +134,11 @@ impl Workspace {
                 }
             });
 
-        let (ports, port) = (s.ports.clone(), s.port.clone());
+        let ports: Vec<_> = s.ports.iter().map(|p| {
+            let measures = self.plugged.measures(&p.name) || self.scope.second.owns(&p.name);
+            (p.name.clone(), format!("{}  {}{}", p.name, p.description, if measures { "  (measuring board)" } else { "" }))
+        }).collect();
+        let port = s.port.clone();
         let port_menu = Button::new("port")
             .outline()
             .small()
@@ -138,7 +158,7 @@ impl Workspace {
                     let menu = if ports.is_empty() { menu.label("No USB serial devices found") } else { menu };
                     ports
                         .iter()
-                        .fold(menu, |m, p| m.item(item(format!("{}  {}", p.name, p.description), p.name.clone())))
+                        .fold(menu, |m, p| m.item(item(p.1.clone(), p.0.clone())))
                         .separator()
                         .item(item("Simulated motor (no hardware)".into(), SIMULATOR.into()))
                 }
@@ -185,8 +205,27 @@ impl Workspace {
                         .icon(IconName::Upload)
                         .label("Upload")
                         .tooltip_with_action("Compile and run on the board", &Upload, None)
+                        .disabled(debugging != State::Off || uploading)
                         .on_click(cx.listener(|this, _, window, cx| this.start(Action::Upload, window, cx))),
-                ),
+                )
+                .child(if debugging == State::Off {
+                    Button::new("debug")
+                        .small()
+                        .icon(IconName::Bug)
+                        .label("Debug")
+                        .disabled(uploading)
+                        .tooltip_with_action("Run on the board and stop at breakpoints", &Debug, None)
+                        .on_click(cx.listener(|this, _, window, cx| this.debug(&Debug, window, cx)))
+                } else {
+                    Button::new("stop-debugging")
+                        .small()
+                        .danger()
+                        .icon(IconName::Square)
+                        .label("Stop debugging")
+                        .disabled(debugging == State::Ending)
+                        .tooltip_with_action("End the debugger and restart the board", &StopDebugging, None)
+                        .on_click(cx.listener(|this, _, window, cx| this.stop_debugging(&StopDebugging, window, cx)))
+                }),
         };
 
         let connect = Button::new("connect")
@@ -197,6 +236,16 @@ impl Workspace {
             .tooltip_with_action("Open or close the serial port", &ToggleConnection, None)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_connection(&ToggleConnection, window, cx)));
 
+        let waits = !self.assistant.questions.is_empty();
+        let assistant = Button::new("assistant")
+            .small()
+            .icon(IconName::Bot)
+            .label(if waits { "Assistant asks" } else { "Assistant" })
+            .when(waits, |b| b.warning())
+            .selected(self.assistant.open)
+            .tooltip("Ask about the project, or let another assistant work on it")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)));
+
         // The bar drags the window, so controls must keep their own mouse presses.
         bar.child(
             h_flex()
@@ -204,7 +253,7 @@ impl Workspace {
                 .justify_between()
                 .pr_2()
                 .child(h_flex().gap_2().child(project_menu).child(board_menu))
-                .child(h_flex().gap_2().child(port_menu).child(connect).child(run)),
+                .child(h_flex().gap_2().child(port_menu).child(connect).child(run).child(assistant)),
         )
     }
 
@@ -217,22 +266,27 @@ impl Workspace {
         let tabs = self.render_tabs(cx);
         let editor = v_flex().size_full().child(tabs).child(div().flex_1().min_h_0().child(editor));
         let bottom = self.render_bottom(cx);
-        let board = self.render_board(cx);
+        let middle = if self.scope.large && self.bottom == BottomTab::Scope {
+            bottom.into_any_element()
+        } else {
+            v_resizable("rows")
+                .child(resizable_panel().child(editor))
+                .child(resizable_panel().size(px(290.)).size_range(px(120.)..px(700.)).child(bottom))
+                .into_any_element()
+        };
+        let assistant = self.assistant.open;
+        let side = if assistant { self.render_assistant(cx).into_any_element() } else { self.render_board(cx).into_any_element() };
+        let width = if assistant { resizable_panel().size(px(480.)).size_range(px(340.)..px(900.)) } else { resizable_panel().size(px(350.)).size_range(px(300.)..px(520.)) };
         v_flex()
             .flex_1()
             .min_h_0()
             .child(
                 div().flex_1().min_h_0().child(
-                    h_resizable("columns")
+                    // A conversation needs more room than the board, so each keeps its own width.
+                    h_resizable(if assistant { "columns-assistant" } else { "columns" })
                         .child(resizable_panel().size(px(210.)).size_range(px(150.)..px(420.)).child(files))
-                        .child(
-                            resizable_panel().child(
-                                v_resizable("rows")
-                                    .child(resizable_panel().child(editor))
-                                    .child(resizable_panel().size(px(290.)).size_range(px(120.)..px(700.)).child(bottom)),
-                            ),
-                        )
-                        .child(resizable_panel().size(px(350.)).size_range(px(300.)..px(520.)).child(board)),
+                        .child(resizable_panel().child(middle))
+                        .child(width.child(side)),
                 ),
             )
             .child(self.render_status_bar(cx))
@@ -286,7 +340,11 @@ impl Workspace {
                 .child("Choose a file to edit.")
                 .into_any_element();
         };
-        Editor::new(&active.editor).bordered(false).appearance(false).size_full().into_any_element()
+        div()
+            .size_full()
+            .capture_any_mouse_down(cx.listener(Self::press_editor))
+            .child(Editor::new(&active.editor).readonly(active.read_only).bordered(false).appearance(false).size_full())
+            .into_any_element()
     }
 
     fn render_tabs(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -325,6 +383,7 @@ impl Workspace {
                     d.text_color(theme.muted_foreground).hover(|d| d.text_color(theme.foreground))
                 })
                 .child(tab.name())
+                .when(tab.read_only, |d| d.child(div().text_xs().child("read only")))
                 .child(
                     Button::new(("close", ix))
                         .ghost()
@@ -361,6 +420,7 @@ impl Workspace {
         let theme = cx.theme();
         let s = &self.session;
         let (dot, link) = match s.link_state {
+            _ if self.debug.active() => (theme.warning, self.debug_status().to_string()),
             LinkState::Open if s.simulation().is_some() => (theme.success, "Simulating".into()),
             LinkState::Open => (theme.success, format!("{} at {}", s.port_label(), s.baud)),
             LinkState::Opening => (theme.warning, format!("Opening {}", s.port_label())),
@@ -405,6 +465,16 @@ impl Workspace {
             .child(div().flex_1())
             .when(self.reports_usage(), |d| {
                 d.children(s.usage.flash.map(|u| gauge("Flash", u))).children(s.usage.ram.map(|u| gauge("RAM", u)))
+            })
+            .when(self.project.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("language")
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(theme.foreground))
+                        .child(self.language_label())
+                        .on_click(cx.listener(|this, _, window, cx| this.explain_language(window, cx))),
+                )
             })
             .children(cursor)
             .children(self.project.as_ref().map(|p| p.kind.label()))

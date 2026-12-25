@@ -4,11 +4,11 @@
 #error "WebServer sketches cannot be simulated on Windows yet."
 #endif
 #include <arpa/inet.h>
+#include <cerrno>
 #include <fcntl.h>
 #include <map>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 #include <vector>
 
@@ -46,15 +46,24 @@ class WebServer {
     if (listener < 0) return;
     client = accept(listener, nullptr, nullptr);
     if (client < 0) return;
-    fcntl(client, F_SETFL, fcntl(client, F_GETFL) & ~O_NONBLOCK);
-    timeval wait = {0, 300000};
-    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+    // A blocking call would hold up the other tasks, and each signal would start its time
+    // limit anew.
+    fcntl(client, F_SETFL, O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    // A browser that goes away early must not end the sketch.
+    int yes = 1;
+    setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#endif
+    quiet = millis();
     std::string in;
     char buf[2048];
     size_t head = std::string::npos, want = 0;
     while (in.size() < 65536 && (head == std::string::npos || in.size() < head + 4 + want)) {
       ssize_t n = recv(client, buf, sizeof buf, 0);
+      // Browsers open spare connections and send nothing on them.
+      if (n < 0 && later(300)) continue;
       if (n <= 0) break;
+      quiet = millis();
       in.append(buf, n);
       if (head == std::string::npos && (head = in.find("\r\n\r\n")) != std::string::npos) {
         String lower(in.substr(0, head));
@@ -87,10 +96,17 @@ class WebServer {
     out += body;
     headers = "";
 #ifdef MSG_NOSIGNAL
-    ::send(client, out.c_str(), out.length(), MSG_NOSIGNAL);
+    const int how = MSG_NOSIGNAL;
 #else
-    ::send(client, out.c_str(), out.length(), 0);
+    const int how = 0;
 #endif
+    quiet = millis();
+    for (size_t done = 0; client >= 0 && done < out.length();) {
+      ssize_t n = ::send(client, out.c_str() + done, out.length() - done, how);
+      if (n < 0 && later(2000)) continue;
+      if (n <= 0) break;
+      quiet = millis(), done += n;
+    }
   }
   String uri() { return path; }
   HTTPMethod method() { return verb; }
@@ -105,6 +121,16 @@ class WebServer {
   String headers, path;
   HTTPMethod verb = HTTP_GET;
   int listener = -1, client = -1;
+  // When the browser last sent or took something.
+  unsigned long quiet = 0;
+
+  // Whether to try again, after a rest in which other tasks run.
+  bool later(unsigned long patience) {
+    if (errno == EINTR) return true;
+    if ((errno != EAGAIN && errno != EWOULDBLOCK) || millis() - quiet > patience) return false;
+    delay(1);
+    return true;
+  }
 
   static String decode(const std::string &s) {
     std::string out;

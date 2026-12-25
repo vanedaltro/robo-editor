@@ -14,14 +14,19 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-solder-core = { path = "../core" }
+crossterm = "0.29"
+solder-core = { path = "../core", features = ["assistant"] }
 termite-tui = { version = "=1.0.0", features = ["syntax"] }
 tree-sitter-c = "0.24"
 tree-sitter-cpp = "0.23"
 clap = { version = "4", features = ["derive"] }
+serialport = "4.10"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
 
 [profile.dev.package."*"]
 opt-level = 1

@@ -1,8 +1,20 @@
 //! Solder in the terminal: an editor for ESP32 projects, and the same checks,
 //! builds and simulation as plain commands for scripts.
 
+mod ai;
 mod app;
 mod batch;
+mod canvas;
+mod circuit;
+mod debug;
+mod identify;
+mod knobs;
+mod instrument;
+mod language;
+mod live;
+mod panel;
+mod scope;
+mod traces;
 mod view;
 #[cfg(test)]
 mod tests;
@@ -12,7 +24,8 @@ use clap::{Parser, Subcommand};
 use solder_core::board::{self, BOARDS, Board};
 use solder_core::project::{self, Project, Template};
 use solder_core::serial;
-use solder_core::toolchain::Action;
+use solder_core::toolchain::{self, Action};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -44,6 +57,8 @@ enum Command {
     },
     /// List templates, boards and connected serial ports
     List,
+    /// Show what can be found out about a connected board
+    Identify(identify::Options),
     /// Report wiring and pin mistakes; fails if there is an error
     Check {
         #[arg(default_value = ".")]
@@ -76,15 +91,69 @@ enum Command {
         #[arg(long)]
         seconds: Option<f64>,
     },
+    /// Run on the board, stop at breakpoints, step and read values
+    Debug {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Where to stop, such as src/main.cpp:12. Repeat it for more
+        #[arg(short, long = "break", value_name = "FILE:LINE")]
+        breaks: Vec<String>,
+        /// The debug probe, for chips without a built-in one, such as esp-prog
+        #[arg(long)]
+        probe: Option<String>,
+    },
+    /// Show signals and read messages on them, from the simulation or a second ESP32
+    Scope(scope::Options),
+    /// Turn a second ESP32 into the measuring instrument for `scope`
+    Instrument(instrument::Options),
+    /// Show the state of the pins, live
+    Pins(live::Options),
+    /// Install PlatformIO into its own folder, ~/.platformio/penv
+    InstallPlatformio,
+    #[command(flatten)]
+    Ai(ai::Command),
 }
 
+/// Nobody reads the output any more, as after `solder-cli list | head -1`.
+fn unread(text: &str) -> bool {
+    // Windows has its own number for it, because its words are translated.
+    text.starts_with("failed printing to std") && (text.contains("Broken pipe") || text.contains("(os error 232)"))
+}
+
+/// What a shell reports for a program that a closed pipe ended.
+const UNREAD: u8 = 141;
+
 fn main() -> ExitCode {
-    match run(Args::parse()) {
+    let args = Args::parse();
+    let ai = matches!(args.command, Some(Command::Ai(_)));
+    // Unlike the system's own way to end a program for this, a panic lets
+    // everything clean up first, such as a compiler that still runs.
+    let words = |p: &dyn std::any::Any| p.downcast_ref::<String>().is_some_and(|t| unread(t));
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| if !words(p.payload()) { usual(p) }));
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(args))) {
+        Ok(result) => result,
+        Err(p) if words(&*p) => return ExitCode::from(UNREAD),
+        Err(p) => std::panic::resume_unwind(p),
+    };
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
+        // Only Solder's own output: a tool or a server that hung up is worth a message.
+        Err(e) if !ai && e.chain().len() == 1 && e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == ErrorKind::BrokenPipe) => {
+            ExitCode::from(UNREAD)
+        }
         Err(e) => {
-            eprintln!("error: {e:#}");
-            ExitCode::FAILURE
+            use std::io::Write as _;
+            let stopped = e.is::<batch::Interrupted>();
+            // Without a reader there is still the exit code.
+            let _ = writeln!(std::io::stderr(), "{}{e:#}", if stopped { "" } else { "error: " });
+            if stopped {
+                // As shells count: 130 for Ctrl+C.
+                return ExitCode::from(128 + toolchain::interrupted().unwrap_or(2) as u8);
+            }
+            // Scripts can tell a signal that never came from a mistake.
+            if e.is::<scope::NoTrigger>() { ExitCode::from(3) } else { ExitCode::FAILURE }
         }
     }
 }
@@ -101,18 +170,23 @@ fn run(args: Args) -> Result<bool> {
             list();
             Ok(true)
         }
+        Command::Identify(options) => identify::run(options),
         Command::Check { folder } => batch::check(&open(folder)?),
         Command::Build { folder } => batch::build(&open(folder)?, Action::Build, None),
         Command::Upload { folder, port } => batch::build(&open(folder)?, Action::Upload, Some(find_port(port)?)),
         Command::Monitor { port, baud } => batch::monitor(&find_port(port)?, baud),
         Command::Simulate { folder, seconds } => batch::simulate(&open(folder)?, seconds),
+        Command::Debug { folder, breaks, probe } => debug::run(&open(folder)?, &breaks, probe.as_deref()),
+        Command::Scope(o) => scope::run(&o),
+        Command::Instrument(o) => instrument::run(&o),
+        Command::Pins(o) => live::run(&o),
+        Command::InstallPlatformio => batch::install_platformio(),
+        Command::Ai(command) => ai::run(command),
     }
 }
 
-/// Opens with a full path, so names and compiler messages resolve.
 fn open(folder: PathBuf) -> Result<Project> {
-    let root = folder.canonicalize().with_context(|| format!("cannot open {}", folder.display()))?;
-    Project::open(&root)
+    batch::open(&folder)
 }
 
 fn find_port(chosen: Option<String>) -> Result<String> {

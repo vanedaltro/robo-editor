@@ -1,8 +1,15 @@
 //! The main window's state: project, open files and analysis.
 
 use crate::assist::{Assist, Facts};
+use crate::assistant::{Assistant, Start};
 use crate::bench::Bench;
+use crate::debugger::Debugger;
+use crate::instrument::Instrument;
+use crate::language::Language;
+use crate::live::LivePins;
+use crate::plugged::Plugged;
 use crate::recent;
+use crate::scope::Scope;
 use crate::session::Session;
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, PathPromptOptions, PromptLevel,
@@ -16,8 +23,10 @@ use gpui_component::input::{
 use gpui_component::notification::Notification;
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_component::tree::{TreeItem, TreeState};
+use solder_core::agent::Rest;
 use solder_core::board::{BOARDS, Board};
 use solder_core::diagnostics::Diagnostic;
+use solder_core::lsp::is_foreign;
 use solder_core::pins::{self, Severity};
 use solder_core::project::{self, Node, Project, Template};
 use solder_core::tune::{self, Param};
@@ -34,6 +43,8 @@ pub enum BottomTab {
     Output,
     Monitor,
     Plotter,
+    Scope,
+    Debug,
 }
 
 pub struct Tab {
@@ -42,6 +53,8 @@ pub struct Tab {
     /// The text last read from or written to disk.
     saved: String,
     pub dirty: bool,
+    /// Part of a library or of a tool, so not the user's to change.
+    pub read_only: bool,
     /// The user was told the file changed on disk and may now overwrite it.
     conflict: bool,
     _change: Subscription,
@@ -50,6 +63,11 @@ pub struct Tab {
 impl Tab {
     pub fn name(&self) -> String {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    /// Whether another program wrote the file since it was read or saved.
+    pub fn changed_on_disk(&self) -> bool {
+        std::fs::read_to_string(&self.path).is_ok_and(|d| d != self.saved)
     }
 }
 
@@ -96,17 +114,25 @@ pub struct Workspace {
     pub bottom: BottomTab,
     pub session: Session,
     pub bench: Bench,
+    pub debug: Debugger,
+    pub scope: Scope,
+    pub live: LivePins,
+    pub plugged: Plugged,
+    pub assistant: Assistant,
+    /// The user's variables that are not in Solder's environment.
+    pub rest: Rest,
     /// The centre shows the circuit instead of the active file.
     pub show_circuit: bool,
     /// Compiler messages from the last build.
     pub compiler: Vec<Diagnostic>,
+    pub language: Language,
     analysis: Task<()>,
     closing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: Option<PathBuf>, mut start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).default_value("my-robot"));
         let monitor_input = cx.new(|cx| InputState::new(window, cx).placeholder("Send a line, such as kp=1.5"));
         let subscriptions = vec![
@@ -122,6 +148,7 @@ impl Workspace {
                 if window.is_window_active() {
                     this.sync_from_disk(window, cx);
                 }
+                this.window_came_or_went(window, cx);
             }),
         ];
         let weak = cx.weak_entity();
@@ -148,13 +175,22 @@ impl Workspace {
             bottom: BottomTab::Problems,
             session: Session::new(monitor_input),
             bench: Bench::new(board, cx),
+            debug: Debugger::new(window, cx),
+            scope: Scope::new(Instrument::new(window, cx)),
+            live: LivePins::default(),
+            plugged: Plugged::new(recent::instruments()),
+            assistant: Assistant::new(&mut start, window, cx),
+            rest: start.rest,
             show_circuit: false,
             compiler: Vec::new(),
+            language: Language::new(),
             analysis: Task::ready(()),
             closing: false,
             _subscriptions: subscriptions,
         };
-        this.watch_ports(cx);
+        this.watch_ports(window, cx);
+        this.watch_live_pins(cx);
+        this.listen_to_assistants(window, cx);
         if let Some(path) = path {
             // Notifications need the window's root view, which wraps this one later.
             cx.defer_in(window, move |this, window, cx| this.open_project(&path, window, cx));
@@ -175,7 +211,7 @@ impl Workspace {
 
     pub fn open_project(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         match Project::open(path) {
-            Ok(p) => self.show_project(p, window, cx),
+            Ok(p) => self.guard_writing(window, cx, |this, window, cx| this.show_project(p, window, cx)),
             Err(e) => self.notify_error(e, window, cx),
         }
     }
@@ -188,12 +224,16 @@ impl Workspace {
         self.knobs.clear();
         self.compiler.clear();
         self.selected_pin = None;
+        self.forget_probes();
+        self.scope.second.joined.clear();
+        self.new_probe_settings(cx);
         self.bottom = BottomTab::Problems;
         let main = project.main_file();
         self.project = Some(project);
         self.show_circuit = false;
         self.load_circuit(window, cx);
         self.refresh_tree(cx);
+        self.start_language(window, cx);
         if let Some(main) = main {
             self.open_file(&main, None, window, cx);
         }
@@ -244,9 +284,14 @@ impl Workspace {
     }
 
     pub fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guard_writing(window, cx, Self::close_saved);
+    }
+
+    fn close_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.guard_unsaved(window, cx, |this, window, cx| {
             this.end_sessions();
             this.project = None;
+            this.language.stop();
             this.tabs.clear();
             this.knobs.clear();
             this.compiler.clear();
@@ -268,13 +313,22 @@ impl Workspace {
         }
         self.selected_pin = None;
         self.disconnect_simulation(cx);
+        self.forget_probes();
+        self.live.clear();
+        self.scope.second.joined.clear();
+        self.new_probe_settings(cx);
+        // Another program may have changed the circuit, and that must not get lost.
+        if self.circuit_changed_on_disk() {
+            self.adopt_circuit(window, cx);
+        }
         self.bench.circuit.prune(board);
         self.save_circuit(window, cx);
         self.sync_from_disk(window, cx);
+        self.start_language(window, cx);
         self.analyze_now(window, cx);
     }
 
-    fn refresh_tree(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh_tree(&mut self, cx: &mut Context<Self>) {
         fn items(nodes: Vec<Node>, depth: usize) -> Vec<TreeItem> {
             nodes
                 .into_iter()
@@ -297,21 +351,26 @@ impl Workspace {
             return;
         }
         if self.circuit_changed_on_disk() {
-            self.load_circuit(window, cx);
+            self.adopt_circuit(window, cx);
         }
-        let mut changed = false;
         for tab in self.tabs.iter_mut().filter(|t| !t.dirty) {
             if let Ok(text) = std::fs::read_to_string(&tab.path)
                 && text != tab.saved
             {
+                // The editor reports this as an edit, which brings the rest up to date.
                 tab.saved = text.clone();
-                tab.editor.update(cx, |e, cx| e.set_value(text, window, cx));
-                changed = true;
+                put_text(&tab.editor, &text, window, cx);
             }
         }
-        if changed {
-            self.schedule_analysis(window, cx);
+    }
+
+    /// After an assistant changed a file.
+    pub fn take_in_changes(&mut self, new_files: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_from_disk(window, cx);
+        if new_files {
+            self.refresh_tree(cx);
         }
+        self.schedule_analysis(window, cx);
     }
 
     // ---- Files ----
@@ -332,6 +391,7 @@ impl Workspace {
                     }
                 };
                 self.tabs.push(self.new_tab(path.to_path_buf(), text, window, cx));
+                self.sync_language(self.tabs.len() - 1, cx);
                 self.tabs.len() - 1
             }
         };
@@ -359,7 +419,9 @@ impl Workspace {
             _ if path.ends_with("CMakeLists.txt") => "cmake",
             _ => "text",
         };
-        let assist = matches!(language, "cpp" | "rust").then(|| Rc::new(Assist(self.facts.clone())));
+        let assist = matches!(language, "cpp" | "rust").then(|| Assist(self.facts.clone()));
+        let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
+        let weak = cx.weak_entity();
         let tab_size = if language == "rust" { 4 } else { 2 };
         let editor = cx.new(|cx| {
             let mut e = EditorState::new(window, cx)
@@ -369,15 +431,16 @@ impl Workspace {
                 .soft_wrap(false)
                 .default_value(text.clone());
             if let Some(a) = assist {
-                e.lsp_mut().completion_provider = Some(a.clone());
-                e.lsp_mut().hover_provider = Some(a);
+                Self::connect_language(weak, a, &self.language, &path, &mut e);
             }
             e
         });
         let change = cx.subscribe_in(&editor, window, |this, editor, event, window, cx| {
             if let InputEvent::Change = event
-                && let Some(tab) = this.tabs.iter_mut().find(|t| t.editor == *editor)
+                && let Some(ix) = this.tabs.iter().position(|t| t.editor == *editor)
             {
+                this.sync_language(ix, cx);
+                let tab = &mut this.tabs[ix];
                 tab.dirty = editor.read(cx).value().as_ref() != tab.saved;
                 // Line numbers from the last build no longer match this file.
                 let path = tab.path.clone();
@@ -386,14 +449,14 @@ impl Workspace {
                 cx.notify();
             }
         });
-        Tab { path, editor, saved: text, dirty: false, conflict: false, _change: change }
+        self.watch_breakpoints(&path, &editor, cx);
+        Tab { path, editor, saved: text, dirty: false, read_only, conflict: false, _change: change }
     }
 
-    fn save_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn save_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let tab = &mut self.tabs[ix];
         let name = tab.name();
-        let on_disk = std::fs::read_to_string(&tab.path).ok();
-        if !tab.conflict && on_disk.is_some_and(|d| d != tab.saved) {
+        if !tab.conflict && tab.changed_on_disk() {
             tab.conflict = true;
             self.notify_error(format!("{name} changed on disk. Save again to overwrite it."), window, cx);
             return false;
@@ -406,6 +469,11 @@ impl Workspace {
         tab.saved = text;
         tab.dirty = false;
         tab.conflict = false;
+        let path = tab.path.clone();
+        self.check_plugged();
+        self.language.with(|c| c.saved(&path));
+        self.debug.marks.borrow_mut().saved(&path);
+        self.drop_helper_file(cx);
         if name == solder_core::circuit::Circuit::FILE && self.circuit_changed_on_disk() {
             self.load_circuit(window, cx);
         }
@@ -433,6 +501,12 @@ impl Workspace {
         let message = format!("Save changes to {}?", tab.name());
         self.ask_to_save(&message, window, cx, move |this, save, window, cx| {
             let Some(ix) = this.tabs.iter().position(|t| t.path == path) else { return };
+            if !save {
+                // The breakpoints moved with edits that are gone now.
+                let tab = &this.tabs[ix];
+                let text = tab.editor.read(cx).value();
+                this.debug.marks.borrow_mut().discard(&path, &text, &tab.saved);
+            }
             if !save || this.save_tab(ix, window, cx) {
                 this.remove_tab(ix, window, cx);
             }
@@ -440,7 +514,8 @@ impl Workspace {
     }
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.remove(ix);
+        let tab = self.tabs.remove(ix);
+        self.language.with(|c| c.close(&tab.path));
         if self.active > ix || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -489,14 +564,21 @@ impl Workspace {
 
     /// Whether the window may close now. Otherwise it closes once the user has answered.
     fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.closing || !self.tabs.iter().any(|t| t.dirty) {
+        if self.board_before_leaving(window, cx) {
+            return false;
+        }
+        if self.closing || self.writing().is_none() && !self.tabs.iter().any(|t| t.dirty) {
             self.end_sessions();
+            self.assistant.wait();
             return true;
         }
-        self.guard_unsaved(window, cx, |this, window, _| {
-            this.closing = true;
-            this.end_sessions();
-            window.remove_window();
+        self.guard_writing(window, cx, |this, window, cx| {
+            this.guard_unsaved(window, cx, |this, window, _| {
+                this.closing = true;
+                this.end_sessions();
+                this.assistant.wait();
+                window.remove_window();
+            });
         });
         false
     }
@@ -578,6 +660,7 @@ impl Workspace {
                 }
                 *this.facts.borrow_mut() = Facts { board, report };
                 this.check_circuit();
+                this.check_plugged();
                 this.set_params(params, window, cx);
                 this.show_diagnostics(cx);
                 cx.notify();
@@ -593,7 +676,7 @@ impl Workspace {
                 (&p.name, &p.path, p.min, p.max, p.step) == (&param.name, &param.path, param.min, param.max, param.step)
             };
             if let Some(ix) = old.iter().position(same) {
-                let mut knob = old.swap_remove(ix);
+                let mut knob = old.remove(ix);
                 // The code changed, so it wins over the slider.
                 if knob.param.value != param.value && knob.live != param.value {
                     knob.live = param.value;
@@ -636,7 +719,7 @@ impl Workspace {
         let Some(tab) = self.tabs.iter().find(|t| t.path == path) else { return };
         tab.editor.update(cx, |e, cx| {
             let text = e.value();
-            match tune::write_back(&text, &name, value) {
+            match tune::write_back(&text, &name, line, value) {
                 Some((range, new)) => {
                     e.set_selected_range(range, cx);
                     e.replace(new, window, cx);
@@ -657,6 +740,15 @@ impl Workspace {
             source: "Build",
             part: None,
         });
+        let live = self.live_problems().map(|d| Problem {
+            path: d.path.clone(),
+            line: d.line,
+            column: d.column,
+            severity: d.severity,
+            message: d.message.clone().into(),
+            source: "Code",
+            part: None,
+        });
         let pins = facts.report.issues.iter().map(|i| Problem {
             path: i.span.path.clone(),
             line: i.span.line,
@@ -666,7 +758,7 @@ impl Workspace {
             source: "Pins",
             part: None,
         });
-        let mut all: Vec<Problem> = compiler.chain(pins).chain(self.circuit_problems()).collect();
+        let mut all: Vec<Problem> = compiler.chain(live).chain(pins).chain(self.circuit_problems()).collect();
         all.sort_by_key(|p| p.severity);
         all
     }
@@ -687,7 +779,7 @@ impl Workspace {
         tab.editor.update(cx, |e, cx| {
             let text = e.text().clone();
             let source = text.to_string();
-            for d in self.compiler.iter().filter(|d| d.path == tab.path) {
+            for d in self.compiler.iter().chain(self.live_problems()).filter(|d| d.path == tab.path) {
                 let line = source.lines().nth(d.line as usize).unwrap_or("");
                 let word = line.chars().skip(d.column as usize).take_while(|c| c.is_alphanumeric() || *c == '_').count();
                 let end = d.column + word.max(1) as u32;
@@ -701,6 +793,38 @@ impl Workspace {
             cx.notify();
         });
     }
+}
+
+/// What to replace in `old` to get `new`: one stretch, in bytes.
+pub fn difference<'a>(old: &str, new: &'a str) -> (std::ops::Range<usize>, &'a str) {
+    let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = old[start..].bytes().rev().zip(new[start..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - end) || !new.is_char_boundary(new.len() - end) {
+        end -= 1;
+    }
+    (start..old.len() - end, &new[start..new.len() - end])
+}
+
+/// Brings an editor up to date as one edit that can be undone. Cursor and view stay.
+fn put_text(editor: &Entity<EditorState>, text: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    editor.update(cx, |e, cx| {
+        let old = e.value();
+        let (range, new) = difference(&old, text);
+        let moved = |at: usize| match at {
+            _ if at <= range.start => at,
+            _ if at >= range.end => at - range.end + range.start + new.len(),
+            _ => at.min(range.start + new.len()),
+        };
+        let selections = e.selections().into_iter().map(|(r, back)| (moved(r.start)..moved(r.end), back)).collect();
+        let view = e.scroll_offset();
+        e.set_selected_range(range.clone(), cx);
+        e.replace(new.to_string(), window, cx);
+        e.set_selections(selections, cx);
+        e.set_scroll_offset(view, cx);
+    });
 }
 
 /// Creates an empty file inside `root`, along with missing folders.
@@ -717,7 +841,16 @@ fn create_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::create_file;
+    use super::{create_file, difference};
+
+    #[test]
+    fn only_what_differs_is_replaced_also_between_letters_of_several_bytes() {
+        for (old, new) in [("a\nb\nc", "a\nx\nc"), ("aa", "aaa"), ("", "x"), ("x", ""), ("é", "è"), ("xéy", "xèy"), ("ü¼", "¼"), ("same", "same")] {
+            let (range, with) = difference(old, new);
+            assert_eq!(format!("{}{with}{}", &old[..range.start], &old[range.end..]), new);
+        }
+        assert_eq!(difference("int a;\nint b;\n", "int a;\nint cc;\n"), (11..12, "cc"));
+    }
 
     #[test]
     fn new_files_stay_inside_and_never_overwrite() {

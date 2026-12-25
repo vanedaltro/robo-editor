@@ -44,6 +44,8 @@ pub struct Project {
 
 const SETTINGS: &str = "solder.json";
 const SKIP: &[&str] = &["target", "build", "node_modules", "managed_components", "__pycache__"];
+/// Inside `src` these are ordinary names for a part of the program.
+const SKIP_OUTSIDE_SRC: &[&str] = &["target", "build", "managed_components"];
 const MAX_FILES: usize = 5000;
 const MAX_SOURCE: u64 = 1 << 20;
 
@@ -129,7 +131,7 @@ impl Project {
     /// Project files and folders, folders first, without build output.
     pub fn tree(&self) -> Vec<Node> {
         let mut budget = MAX_FILES;
-        read_dir(&self.root, &mut budget)
+        read_dir(&self.root, false, &mut budget)
     }
 
     /// Source files worth scanning for pins and tunable values.
@@ -174,7 +176,7 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
-fn read_dir(dir: &Path, budget: &mut usize) -> Vec<Node> {
+fn read_dir(dir: &Path, in_src: bool, budget: &mut usize) -> Vec<Node> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut nodes = Vec::new();
     for e in entries.flatten() {
@@ -185,7 +187,8 @@ fn read_dir(dir: &Path, budget: &mut usize) -> Vec<Node> {
         // `file_type` does not follow links, so a link loop cannot recurse.
         let Ok(kind) = e.file_type() else { continue };
         let hidden = name.starts_with('.') && name != ".cargo";
-        if hidden || (kind.is_dir() && SKIP.contains(&name.as_str())) {
+        let generated = SKIP.contains(&name.as_str()) && !(in_src && SKIP_OUTSIDE_SRC.contains(&name.as_str()));
+        if hidden || (kind.is_dir() && generated) {
             continue;
         }
         *budget -= 1;
@@ -194,7 +197,7 @@ fn read_dir(dir: &Path, budget: &mut usize) -> Vec<Node> {
     }
     nodes.sort_by_key(|n| (!n.is_dir, n.name.to_lowercase()));
     for n in nodes.iter_mut().filter(|n| n.is_dir) {
-        n.children = read_dir(&n.path, budget);
+        n.children = read_dir(&n.path, in_src || n.name == "src", budget);
     }
     nodes
 }
@@ -262,16 +265,18 @@ pub enum Template {
     Rover,
     Sensor,
     Web,
+    Level,
     RustBlink,
 }
 
 impl Template {
-    pub const ALL: [Template; 6] = [
+    pub const ALL: [Template; 7] = [
         Template::Blink,
         Template::MotorPid,
         Template::Rover,
         Template::Sensor,
         Template::Web,
+        Template::Level,
         Template::RustBlink,
     ];
 
@@ -282,6 +287,7 @@ impl Template {
             Template::Rover => "Rover head",
             Template::Sensor => "Analog sensor",
             Template::Web => "WiFi switch",
+            Template::Level => "Tilt level",
             Template::RustBlink => "Blink in Rust",
         }
     }
@@ -293,6 +299,7 @@ impl Template {
             Template::Rover => "Ultrasonic sensor on a servo that finds a clear path.",
             Template::Sensor => "Reads, smooths and plots a voltage.",
             Template::Web => "Switches an LED from your phone.",
+            Template::Level => "Motion sensor and OLED display on one I2C bus.",
             Template::RustBlink => "Bare-metal Rust with esp-hal.",
         }
     }
@@ -308,6 +315,7 @@ impl Template {
             Template::Rover => "rover-head",
             Template::Sensor => "analog-sensor",
             Template::Web => "wifi-switch",
+            Template::Level => "tilt-level",
             Template::RustBlink => "rust-blink",
         }
     }
@@ -319,11 +327,13 @@ impl Template {
             Template::Rover => include_str!("../templates/rover.cpp"),
             Template::Sensor => include_str!("../templates/sensor.cpp"),
             Template::Web => include_str!("../templates/web.cpp"),
+            Template::Level => include_str!("../templates/level.cpp"),
             Template::RustBlink => include_str!("../templates/blink.rs"),
         };
         let s = b.suggested;
         [("pwm", s.pwm), ("dir_a", s.dir_a), ("dir_b", s.dir_b), ("enc_a", s.enc_a), ("enc_b", s.enc_b),
-         ("servo", s.servo), ("analog", s.analog), ("trig", s.trig), ("echo", s.echo), ("led", s.led)]
+         ("servo", s.servo), ("analog", s.analog), ("trig", s.trig), ("echo", s.echo), ("led", s.led),
+         ("sda", s.sda), ("scl", s.scl)]
             .iter()
             .fold(text.to_string(), |t, (k, v)| t.replace(&format!("{{{{{k}}}}}"), &v.to_string()))
     }
@@ -403,7 +413,11 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
             files.push((".gitignore", "target/\n".into()));
         }
         _ => {
-            let libs = if template == Template::Rover { "lib_deps = madhephaestus/ESP32Servo\n" } else { "" };
+            let libs = match template {
+                Template::Rover => "lib_deps = madhephaestus/ESP32Servo\n",
+                Template::Level => "lib_deps =\n    adafruit/Adafruit SSD1306\n    adafruit/Adafruit GFX Library\n    adafruit/Adafruit MPU6050\n    adafruit/Adafruit Unified Sensor\n",
+                _ => "",
+            };
             let ini = format!(
                 "[env:{}]\nplatform = espressif32\nboard = {}\nframework = arduino\nmonitor_speed = 115200\n{libs}",
                 board.id, board.pio);
@@ -483,6 +497,20 @@ mod tests {
     fn several_environments_are_left_alone() {
         let ini = "[env:a]\nboard = esp32dev\n[env:b]\nboard = esp32dev\n";
         assert!(retarget_ini(ini, &BOARDS[0]).is_err());
+    }
+
+    #[test]
+    fn a_folder_in_src_may_be_called_target_or_build() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["target/a.rs", "build/b.rs", "parts/target/c.rs", "src/target/d.rs", "src/build/deep/e.rs", "src/node_modules/f.rs", "Cargo.toml"] {
+            let path = dir.path().join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let p = Project::open(dir.path()).unwrap();
+        let mut names: Vec<_> = p.sources().iter().map(|(p, _)| p.file_name().unwrap().to_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["d.rs", "e.rs"]);
     }
 
     #[test]

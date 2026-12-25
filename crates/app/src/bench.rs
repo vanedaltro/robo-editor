@@ -10,8 +10,11 @@ use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use solder_core::board::Board;
 use solder_core::check::{self, Fault};
 use solder_core::circuit::{Circuit, End, Kind};
+pub use solder_core::edit::{format_value, parse_value};
+use solder_core::edit::{self, History};
 use solder_core::pins::Severity;
 use solder_core::engine::{Frame, PartState};
+use solder_core::scope::Point as Probe;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -30,7 +33,8 @@ pub enum Drag {
 pub struct Inspector {
     pub part: u32,
     pub input: Option<Entity<InputState>>,
-    pub slider: Option<Entity<SliderState>>,
+    /// One for each of the part's dials.
+    pub sliders: Vec<Entity<SliderState>>,
     /// The typed text is not a usable value.
     pub invalid: bool,
     _changes: Vec<Subscription>,
@@ -43,8 +47,7 @@ pub struct Bench {
     pub unreadable: Option<String>,
     /// The file as last read or written.
     on_disk: Option<String>,
-    undo: Vec<Circuit>,
-    redo: Vec<Circuit>,
+    history: History,
 
     /// Pixels per grid step, and where the grid's origin is inside the canvas.
     pub zoom: f32,
@@ -78,8 +81,7 @@ impl Bench {
             circuit: Circuit::new(board),
             unreadable: None,
             on_disk: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: History::default(),
             zoom: 14.,
             pan: point(40., 40.),
             bounds: Rc::default(),
@@ -144,18 +146,10 @@ impl Bench {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.history.can_undo()
     }
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
-    fn remember(&mut self, before: Circuit) {
-        self.undo.push(before);
-        if self.undo.len() > 200 {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.history.can_redo()
     }
 
     /// The leg or hole under the mouse.
@@ -164,7 +158,7 @@ impl Bench {
         ((x - gx).hypot(y - gy) < 0.38).then(|| self.circuit.end_at(gx as i32, gy as i32, board)).flatten()
     }
 
-    fn wire_near(&self, p: (f32, f32), board: &Board) -> Option<u32> {
+    pub fn wire_near(&self, p: (f32, f32), board: &Board) -> Option<u32> {
         self.circuit.wires.iter().rev().find_map(|w| {
             let (a, b) = (self.circuit.end_position(w.a, board)?, self.circuit.end_position(w.b, board)?);
             let c = wire_curve((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32));
@@ -174,6 +168,12 @@ impl Bench {
             });
             near.then_some(w.id)
         })
+    }
+
+    /// Where a probe put here touches: a terminal, or a wire through one of its ends.
+    pub fn probe_near(&self, at: (f32, f32), board: &Board) -> Option<End> {
+        let wire = || self.wire_near(at, board).and_then(|id| self.circuit.wires.iter().find(|w| w.id == id)).map(|w| w.a);
+        self.end_near(at, board).or_else(wire)
     }
 
     fn part_near(&self, (x, y): (f32, f32), board: &Board) -> Option<u32> {
@@ -203,22 +203,6 @@ pub fn bezier(c: &[(f32, f32); 4], t: f32) -> (f32, f32) {
     (sum(|p| p.0), sum(|p| p.1))
 }
 
-/// Reads values such as `4.7k`, `1M` or `220`.
-pub fn parse_value(text: &str) -> Option<f64> {
-    let t = text.trim().replace(',', ".");
-    let (number, scale) = match t.chars().last()? {
-        'k' | 'K' => (&t[..t.len() - 1], 1e3),
-        'M' => (&t[..t.len() - 1], 1e6),
-        _ => (&t[..], 1.),
-    };
-    Some(number.trim().parse::<f64>().ok().filter(|v| v.is_finite())? * scale)
-}
-
-pub fn format_value(v: f64) -> String {
-    let (n, suffix) = if v >= 1e6 { (v / 1e6, "M") } else if v >= 1e3 { (v / 1e3, "k") } else { (v, "") };
-    format!("{}{suffix}", (n * 100.).round() / 100.)
-}
-
 impl Workspace {
     // ---- File ----
 
@@ -241,14 +225,41 @@ impl Workspace {
                 b.unreadable = Some(format!("{e:#}"));
             }
         }
-        b.undo.clear();
-        b.redo.clear();
+        b.history.clear();
         b.drag = None;
         b.wiring = None;
         b.placing = None;
         b.fit.set(true);
         self.select(None, window, cx);
-        self.circuit_edited();
+        self.circuit_edited(cx);
+    }
+
+    /// Takes over what another program wrote, as a step that can be undone.
+    /// View and selection stay.
+    pub fn adopt_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.project else { return };
+        let fresh = Circuit::load(&p.root, p.board);
+        let (Ok(fresh), None) = (fresh, &self.bench.unreadable) else { return self.load_circuit(window, cx) };
+        let b = &mut self.bench;
+        b.on_disk = std::fs::read_to_string(p.root.join(Circuit::FILE)).ok();
+        let before = match b.drag.take() {
+            Some(Drag::Move { before, .. }) => before,
+            other => {
+                b.drag = other;
+                b.circuit.clone()
+            }
+        };
+        b.circuit = fresh;
+        b.wiring = None;
+        if before != b.circuit {
+            b.history.remember(before.clone());
+        }
+        if let Some(id) = b.selected && before.part(id) != b.circuit.part(id) {
+            let still = b.circuit.part(id).map(|p| p.id);
+            self.select(still, window, cx);
+        }
+        self.circuit_edited(cx);
+        cx.notify();
     }
 
     pub fn save_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -265,8 +276,9 @@ impl Workspace {
     }
 
     /// Rechecks the circuit and hands it to a running simulation.
-    fn circuit_edited(&mut self) {
+    fn circuit_edited(&mut self, cx: &mut Context<Self>) {
         self.check_circuit();
+        self.check_probes(cx);
         if let Some(s) = self.session.simulation() {
             s.set_circuit(self.bench.circuit.clone());
         }
@@ -320,18 +332,37 @@ impl Workspace {
 
     fn commit(&mut self, before: Circuit, window: &mut Window, cx: &mut Context<Self>) {
         if before != self.bench.circuit {
-            self.bench.remember(before);
-            self.circuit_edited();
+            if self.overtaken("your last step was not saved. Undo brings your version back.", window, cx) {
+                return;
+            }
+            self.bench.history.remember(before);
+            self.circuit_edited(cx);
             self.save_circuit(window, cx);
         }
         cx.notify();
     }
 
+    /// Takes over what another program just wrote, instead of writing over it.
+    fn overtaken(&mut self, so: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.circuit_changed_on_disk() {
+            return false;
+        }
+        self.adopt_circuit(window, cx);
+        let why = if self.bench.unreadable.is_some() { "Another program just wrote a circuit.json that cannot be read.".into() } else { format!("Another program changed the circuit just now, so {so}") };
+        self.notify_error(why, window, cx);
+        true
+    }
+
     fn step_history(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Its change is a step of its own now, and the next Undo takes that back.
+        let so = if back { "nothing was undone yet. Undo again takes that change back." } else { "nothing was redone. Undo takes that change back." };
+        if self.overtaken(so, window, cx) {
+            return;
+        }
         let b = &mut self.bench;
-        let (from, to) = if back { (&mut b.undo, &mut b.redo) } else { (&mut b.redo, &mut b.undo) };
-        let Some(c) = from.pop() else { return };
-        to.push(std::mem::replace(&mut b.circuit, c));
+        if !b.history.step(back, &mut b.circuit) {
+            return;
+        }
         b.wiring = None;
         b.drag = None;
         // The board may have been switched since.
@@ -339,7 +370,7 @@ impl Workspace {
         self.bench.circuit.prune(board);
         let selected = self.bench.selected.filter(|id| self.bench.circuit.part(*id).is_some());
         self.select(selected, window, cx);
-        self.circuit_edited();
+        self.circuit_edited(cx);
         self.save_circuit(window, cx);
     }
 
@@ -373,6 +404,9 @@ impl Workspace {
     }
 
     pub fn cancel_tool(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.scope.probing) {
+            return cx.notify();
+        }
         let b = &mut self.bench;
         if b.placing.take().is_none() && b.wiring.take().is_none() {
             self.select(None, window, cx);
@@ -392,28 +426,30 @@ impl Workspace {
         self.bench.inspector = None;
         cx.notify();
         let Some(part) = id.and_then(|id| self.bench.circuit.part(id)).cloned() else { return };
-        let mut inspector = Inspector { part: part.id, input: None, slider: None, invalid: false, _changes: Vec::new() };
+        let mut inspector = Inspector { part: part.id, input: None, sliders: Vec::new(), invalid: false, _changes: Vec::new() };
+        for (ix, (v, now)) in part.dials().into_iter().enumerate() {
+            let id = part.id;
+            let slider = cx.new(|_| {
+                SliderState::new().min(v.min as f32).max(v.max as f32).step(1.).default_value(now as f32)
+            });
+            inspector._changes.push(cx.subscribe_in(&slider, window, move |this, _, event: &SliderEvent, window, cx| {
+                let (SliderEvent::Change(x) | SliderEvent::Release(x)) = event;
+                let SliderValue::Single(x) = *x else { return };
+                // Turning a knob is not an edit worth undoing, so it only saves.
+                if let Some(p) = this.bench.circuit.part_mut(id) {
+                    p.set_dial(ix, x as f64);
+                }
+                this.circuit_edited(cx);
+                if matches!(event, SliderEvent::Release(_)) && !this.overtaken("the new value was not saved. Undo brings your version back.", window, cx) {
+                    this.save_circuit(window, cx);
+                }
+                cx.notify();
+            }));
+            inspector.sliders.push(slider);
+        }
         if let Some(v) = part.kind.spec().value {
             let id = part.id;
-            if v.live {
-                let slider = cx.new(|_| {
-                    SliderState::new().min(v.min as f32).max(v.max as f32).step(1.).default_value(part.value as f32)
-                });
-                inspector._changes.push(cx.subscribe_in(&slider, window, move |this, _, event: &SliderEvent, window, cx| {
-                    let (SliderEvent::Change(x) | SliderEvent::Release(x)) = event;
-                    let SliderValue::Single(x) = *x else { return };
-                    // Turning a knob is not an edit worth undoing, so it only saves.
-                    if let Some(p) = this.bench.circuit.part_mut(id) {
-                        p.value = x as f64;
-                    }
-                    this.circuit_edited();
-                    if matches!(event, SliderEvent::Release(_)) {
-                        this.save_circuit(window, cx);
-                    }
-                    cx.notify();
-                }));
-                inspector.slider = Some(slider);
-            } else {
+            if !v.live {
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(format_value(part.value)));
                 inspector._changes.push(cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
                     let InputEvent::Change = event else { return };
@@ -450,6 +486,13 @@ impl Workspace {
         }
         if e.button == MouseButton::Right {
             return self.cancel_tool(&Cancel, window, cx);
+        }
+        if self.scope.probing {
+            match self.bench.probe_near(at, board) {
+                Some(end) => return self.toggle_probe(Probe::Volts(end), window, cx),
+                None => self.bench.drag = Some(pan),
+            }
+            return;
         }
         if let Some((kind, turns)) = self.bench.placing.take() {
             let mut id = 0;
@@ -530,18 +573,7 @@ impl Workspace {
     }
 
     fn finish_wire(&mut self, from: End, to: End, window: &mut Window, cx: &mut Context<Self>) {
-        let board = self.board();
-        let name = |e: End| self.bench.circuit.part(e.part).map(|p| p.terminal_name(e.terminal, board)).unwrap_or_default();
-        // Follow the usual habit: black for ground, red for supply.
-        let names = [name(from), name(to)];
-        let is = |set: &[&str]| names.iter().any(|n| set.contains(&n.as_str()) || (n.len() > 1 && n.starts_with(set[0])));
-        let color = if is(&["-", "GND", "BAT-"]) {
-            1
-        } else if is(&["+", "3V3", "5V", "VCC", "VM", "V+", "BAT+"]) {
-            0
-        } else {
-            2 + self.bench.circuit.wires.len() % 5
-        };
+        let color = edit::wire_color(&self.bench.circuit, from, to, self.board());
         self.edit_circuit(window, cx, |c| {
             c.connect(from, to, color);
         });
@@ -595,17 +627,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn values_read_the_way_people_write_them() {
-        for (text, v) in [("220", 220.), ("4.7k", 4700.), ("4,7 k", 4700.), ("1M", 1e6)] {
-            assert_eq!(parse_value(text), Some(v), "{text}");
-        }
-        for bad in ["", "k", "abc", "1e999"] {
-            assert_eq!(parse_value(bad), None, "{bad}");
-        }
-        assert_eq!((format_value(4700.), format_value(220.), format_value(7.4)), ("4.7k".into(), "220".into(), "7.4".into()));
-    }
 
     #[test]
     fn wires_start_and_end_at_their_holes() {

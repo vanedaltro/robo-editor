@@ -1,24 +1,33 @@
 //! State and behaviour of the interactive editor.
 
 use crate::batch::{self, Problem};
+use crate::circuit::Sheet;
+use crate::knobs::{Knob, Sliders};
+use crate::language::Language;
+use crate::panel::Scope;
 use crate::view;
 use anyhow::{Context as _, Result, bail};
 use solder_core::circuit::{Circuit, Kind};
 use solder_core::diagnostics::{self, Diagnostic, Severity};
 use solder_core::engine::Frame;
+use solder_core::live::{self, Pins};
+use solder_core::lsp::{Position, Span, is_foreign};
 use solder_core::pins::{self, Report};
 use solder_core::project::{Node as FileNode, Project};
 use solder_core::serial::{self, Link, SIMULATOR};
 use solder_core::sim::{self, Simulation};
 use solder_core::telemetry::Telemetry;
-use solder_core::toolchain::{self, Action, Running, Step};
+use solder_core::toolchain::{self, Action, Flashing, Interrupts, Running, Step};
+use solder_core::tune;
 use std::collections::{HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
+use termite::widget_api::WidgetHandle;
 use termite::{
     EditEvent, EditMode, Editor, Event as Outcome, InputModes, InteractionInput, KeyPhase, KeySymbol, Modifiers, PointerKind, Session,
-    SessionOptions, Theme, WidgetOutcome,
+    SessionOptions, Size, Theme, WidgetOutcome,
 };
 
 /// The editor refuses larger documents.
@@ -34,11 +43,14 @@ pub enum Panel {
     Output,
     Monitor,
     Plot,
+    Scope,
     Bench,
+    Tune,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 5] = [Panel::Problems, Panel::Output, Panel::Monitor, Panel::Plot, Panel::Bench];
+    pub const ALL: [Panel; 7] =
+        [Panel::Problems, Panel::Output, Panel::Monitor, Panel::Plot, Panel::Scope, Panel::Bench, Panel::Tune];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,7 +78,7 @@ impl Log {
         self.cleared += 1;
     }
 
-    fn push(&mut self, text: impl Into<String>, tone: Tone) {
+    pub fn push(&mut self, text: impl Into<String>, tone: Tone) {
         if self.lines.len() == LOG_LINES {
             self.lines.pop_front();
         }
@@ -82,8 +94,9 @@ pub struct Buffer {
     /// The editor to mount, kept up to date only while the file is in the background.
     pub editor: Editor,
     /// The text last read from or written to disk, with `\n` line ends.
-    saved: String,
-    crlf: bool,
+    pub saved: String,
+    /// The same text as it is on disk, with the line ends it has there.
+    raw: String,
     pub dirty: bool,
 }
 
@@ -99,6 +112,18 @@ pub struct Job {
     pub progress: Option<u8>,
     started: Instant,
     running: Running,
+    written: Flashing,
+}
+
+impl Job {
+    pub fn uploads(&self) -> bool {
+        self.task == Task::Tool(Action::Upload)
+    }
+
+    /// Whether this only prepares a simulation.
+    pub fn simulates(&self) -> bool {
+        matches!(self.task, Task::Simulate(_))
+    }
 }
 
 pub enum Connection {
@@ -116,6 +141,12 @@ pub enum Incoming {
 pub enum Prompt {
     Find,
     NewFile,
+    /// The value of a part.
+    Value(u32),
+    /// A place in the circuit.
+    GoTo,
+    /// A place to put a scope probe on.
+    Probe,
 }
 
 /// A question answered by pressing the same key again.
@@ -143,9 +174,18 @@ pub struct App {
     pub link: Option<Connection>,
     pub port: Option<String>,
     pub circuit: Option<Circuit>,
+    pub sheet: Sheet,
+    pub knobs: Vec<Knob>,
+    /// The slider the keys move.
+    pub knob: usize,
+    pub sliders: WidgetHandle<Sliders>,
     pub pressed: HashSet<u32>,
     pub frame: Option<Frame>,
+    /// The state of the board's pins now, simulated or reported. Empty if unknown.
+    pub pins: Pins,
+    pub scope: Scope,
     warned: Vec<(u32, String)>,
+    pub language: Language,
     pub status: Option<(String, Tone)>,
     pub prompt: Option<Prompt>,
     find: String,
@@ -160,9 +200,12 @@ pub struct App {
     epoch: [usize; 2],
     tx: Sender<(Instant, usize, Incoming)>,
     rx: Receiver<(Instant, usize, Incoming)>,
-    changed_at: Option<Instant>,
-    /// Rows of the terminal.
+    pub changed_at: Option<Instant>,
+    /// Columns and rows of the terminal.
+    pub width: u16,
     pub height: u16,
+    /// What had focus when the key hints were drawn.
+    focused: Option<u64>,
     resized: bool,
     pub quit: bool,
 }
@@ -177,30 +220,32 @@ pub fn press_with(key: KeySymbol, modifiers: Modifiers) -> InteractionInput {
 
 pub fn run(project: Project, port: Option<String>) -> Result<()> {
     let mut app = App::new(project, port)?;
+    app.start_language();
     let options = SessionOptions::new().with_input(InputModes::NONE.with_mouse(true).with_paste(true));
+    // A closed terminal must not leave an upload running that nobody sees.
+    let _held = Interrupts::catch();
     let mut session = Session::open(options, Theme::default()).context("this needs an interactive terminal")?;
     view::prepare(&mut session)?;
     app.show(&mut session)?;
     let main = app.buffers.get(app.active).map(|b| b.key);
     session.focus(main.unwrap_or(view::FILES))?;
-    while !app.quit {
-        app.fit(session.draw()?.size().rows);
+    while !app.quit && toolchain::interrupted().is_none() {
+        app.fit(session.draw()?.size());
         app.turn(&mut session, Duration::from_millis(30))?;
     }
     // Stop the sketch and free the port before the terminal is restored.
     app.link = None;
-    app.job = None;
+    let left = app.end_job();
     session.close()?;
+    if let Some(left) = left {
+        eprintln!("{left}");
+    }
     Ok(())
 }
 
 impl App {
     pub fn new(project: Project, port: Option<String>) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
-        let mut status = None;
-        let circuit = Circuit::load(&project.root, project.board)
-            .map_err(|e| status = Some((format!("{e:#}"), Tone::Error)))
-            .ok();
         let mut app = Self {
             files: Vec::new(),
             paths: Vec::new(),
@@ -216,11 +261,18 @@ impl App {
             job: None,
             link: None,
             port,
-            circuit,
+            circuit: None,
+            sheet: Sheet::new(project.board),
+            knobs: Vec::new(),
+            knob: 0,
+            sliders: WidgetHandle::new(Sliders::default()),
             pressed: HashSet::new(),
             frame: None,
+            pins: Pins::new(),
+            scope: Scope::default(),
             warned: Vec::new(),
-            status,
+            language: Language::default(),
+            status: None,
             prompt: None,
             find: String::new(),
             confirm: None,
@@ -232,12 +284,15 @@ impl App {
             tx,
             rx,
             changed_at: None,
+            width: 80,
             height: 24,
+            focused: None,
             resized: false,
             quit: false,
             project,
         };
         app.read_tree();
+        app.load_circuit();
         if let Some(main) = app.project.main_file() {
             app.load(&main)?;
         }
@@ -246,13 +301,14 @@ impl App {
     }
 
     pub fn show(&mut self, session: &mut Session) -> Result<()> {
+        self.follow_probes();
         view::submit(self, session)?;
         Ok(())
     }
 
-    pub fn fit(&mut self, height: u16) {
-        self.resized |= self.height != height;
-        self.height = height;
+    pub fn fit(&mut self, size: Size) {
+        self.resized |= (self.width, self.height) != (size.columns, size.rows);
+        (self.width, self.height) = (size.columns, size.rows);
     }
 
     /// Handles at most one input and everything that arrived in the background.
@@ -269,6 +325,7 @@ impl App {
                 // Escape. The interrupt key only shows how to quit.
                 Outcome::Quit => {
                     self.prompt = None;
+                    self.language.offers.clear();
                     self.confirm = None;
                     self.status = None;
                     self.show(session)?;
@@ -293,18 +350,21 @@ impl App {
             changed = true;
             self.on_incoming(at, epoch, event);
         }
+        changed |= self.poll_language(session)?;
+        changed |= self.watch_circuit() | self.follow_circuit_file(session)?;
         if self.changed_at.is_some_and(|t| t.elapsed() >= SETTLE) {
             self.changed_at = None;
             self.analyze(Some(session));
             changed = true;
         }
+        changed |= std::mem::replace(&mut self.focused, session.focused_key()) != session.focused_key();
         if changed {
             self.show(session)?;
         }
         Ok(())
     }
 
-    fn say(&mut self, text: impl Into<String>, tone: Tone) {
+    pub fn say(&mut self, text: impl Into<String>, tone: Tone) {
         self.status = Some((text.into(), tone));
     }
 
@@ -339,7 +399,6 @@ impl App {
             bail!("{name} is larger than 1 MB");
         }
         let Ok(raw) = String::from_utf8(bytes) else { bail!("{name} is not a text file") };
-        let crlf = raw.contains("\r\n");
         let text = raw.replace("\r\n", "\n");
         let mut editor = Editor::new(EditMode::Document, text.clone());
         // Never save a file back differently than it was read.
@@ -348,8 +407,9 @@ impl App {
         }
         view::dress(&mut editor, path);
         go_to(&mut editor, 0, 0);
+        editor.read_only = is_foreign(path, &self.project.root);
         self.next_key += 1;
-        self.buffers.push(Buffer { path: path.into(), key: self.next_key, editor, saved: text, crlf, dirty: false });
+        self.buffers.push(Buffer { path: path.into(), key: self.next_key, editor, saved: text, raw, dirty: false });
         Ok(self.buffers.len() - 1)
     }
 
@@ -366,14 +426,25 @@ impl App {
         }
     }
 
-    fn open(&mut self, path: &Path, at: Option<(u32, u32)>, session: &mut Session) -> Result<()> {
+    /// Makes a file the one being edited, in place of the circuit. Returns whether it could be read.
+    pub fn bring_up(&mut self, path: &Path, session: &Session) -> bool {
         self.stash(session);
         match self.load(path) {
             Ok(ix) => self.active = ix,
             Err(e) => {
                 self.say(format!("{e:#}"), Tone::Error);
-                return Ok(());
+                return false;
             }
+        }
+        self.finish_move();
+        self.sheet.open = false;
+        self.prompt = None;
+        true
+    }
+
+    pub fn open(&mut self, path: &Path, at: Option<(u32, u32)>, session: &mut Session) -> Result<()> {
+        if !self.bring_up(path, session) {
+            return Ok(());
         }
         if let Some((line, column)) = at {
             // A mounted editor keeps its own caret, so show it as a new one.
@@ -388,10 +459,11 @@ impl App {
 
     pub fn focus_editor(&mut self, session: &mut Session) -> Result<()> {
         let key = self.buffers.get(self.active).map_or(view::FILES, |b| b.key);
+        let key = if self.sheet.open { view::CIRCUIT } else { key };
         Ok(session.focus(key)?)
     }
 
-    fn text(&self, ix: usize, session: Option<&Session>) -> String {
+    pub fn text(&self, ix: usize, session: Option<&Session>) -> String {
         let b = &self.buffers[ix];
         let live = session.filter(|_| ix == self.active).and_then(|s| s.widget_value(b.key).ok());
         live.unwrap_or(&b.editor).value().to_string()
@@ -401,30 +473,85 @@ impl App {
     fn save(&mut self, ix: usize, session: &Session) -> bool {
         let text = self.text(ix, Some(session));
         let b = &self.buffers[ix];
-        let (path, crlf) = (b.path.clone(), b.crlf);
+        let path = b.path.clone();
         let name = self.relative(&path);
-        let on_disk = std::fs::read_to_string(&path).map(|t| t.replace("\r\n", "\n"));
+        let on_disk = std::fs::read_to_string(&path).ok();
+        let plain = on_disk.as_ref().map(|t| t.replace("\r\n", "\n"));
         let overwrite = Confirm::Overwrite(path.clone());
-        if on_disk.is_ok_and(|t| t != b.saved && t != text) && self.confirm.as_ref() != Some(&overwrite) {
+        if plain.as_ref().is_some_and(|t| *t != b.saved && *t != text) && self.confirm.as_ref() != Some(&overwrite) {
             self.confirm = Some(overwrite);
             self.say(format!("{name} was changed by another program. Ctrl+S again replaces it with yours."), Tone::Warning);
             return false;
         }
         self.confirm = None;
-        let bytes = if crlf { text.replace('\n', "\r\n") } else { text.clone() };
-        if let Err(e) = std::fs::write(&path, bytes) {
+        // Another program may have changed nothing but the line ends.
+        let known = on_disk.filter(|_| plain.is_some_and(|t| t == b.saved));
+        let raw = with_line_ends(known.as_ref().unwrap_or(&b.raw), &text);
+        if let Err(e) = std::fs::write(&path, &raw) {
             self.say(format!("Cannot save {name}: {e}"), Tone::Error);
             return false;
         }
         let b = &mut self.buffers[ix];
-        b.saved = text;
+        (b.saved, b.raw) = (text, raw);
         b.dirty = false;
+        self.language.saved(&path);
         self.say(format!("Saved {name}"), Tone::Success);
         true
     }
 
-    fn save_all(&mut self, session: &Session) -> bool {
-        (0..self.buffers.len()).all(|ix| !self.buffers[ix].dirty || self.save(ix, session))
+    pub fn confirmed_overwrite(&self, path: &Path) -> bool {
+        matches!(&self.confirm, Some(Confirm::Overwrite(p)) if p == path)
+    }
+
+    pub fn ask_overwrite(&mut self, path: PathBuf) {
+        self.confirm = Some(Confirm::Overwrite(path));
+    }
+
+    pub fn clear_confirm(&mut self) {
+        self.confirm = None;
+    }
+
+    /// An open circuit.json without changes follows what the circuit view or another program wrote.
+    fn follow_circuit_file(&mut self, session: &mut Session) -> Result<bool> {
+        if self.sheet.theirs.is_some() {
+            return Ok(false);
+        }
+        let path = self.circuit_path();
+        let Some(ix) = self.buffers.iter().position(|b| b.path == path && !b.dirty) else { return Ok(false) };
+        let Some(text) = self.sheet.on_disk.as_ref().map(|t| t.replace("\r\n", "\n")) else { return Ok(false) };
+        if text == self.buffers[ix].saved || std::fs::read_to_string(&path).is_ok_and(|t| t.replace("\r\n", "\n") != text) {
+            return Ok(false);
+        }
+        let old = self.buffers.remove(ix);
+        match self.load(&path) {
+            Ok(_) => {
+                // Back to its place among the open files.
+                let new = self.buffers.pop().expect("load adds a buffer");
+                self.buffers.insert(ix, new);
+                self.show(session)?;
+                if ix == self.active && !self.sheet.open && session.focused_key().is_none_or(|k| k == old.key) {
+                    self.focus_editor(session)?;
+                }
+                Ok(true)
+            }
+            // The editor cannot show it, so the old text stays and saving it will ask.
+            Err(_) => {
+                self.buffers.insert(ix, old);
+                Ok(false)
+            }
+        }
+    }
+
+    fn save_all(&mut self, session: &mut Session) -> Result<bool> {
+        for ix in 0..self.buffers.len() {
+            if self.buffers[ix].dirty && !self.save(ix, session) {
+                // The answer to the question is Ctrl+S, which is about the file on screen.
+                let path = self.buffers[ix].path.clone();
+                self.open(&path, None, session)?;
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn create_file(&mut self, name: &str, session: &mut Session) -> Result<()> {
@@ -461,11 +588,42 @@ impl App {
             }
         }
         self.report = pins::analyze(&files, self.project.board);
+        (0..self.buffers.len()).for_each(|ix| self.language.sync(&self.buffers[ix].path, &self.text(ix, session)));
+        self.set_params(files.iter().flat_map(|(path, text)| tune::find(path, text)).collect());
         self.list_problems();
     }
 
-    fn list_problems(&mut self) {
+    /// Replaces a few characters of the active file, as one undoable edit.
+    pub fn replace(&mut self, span: &Span, text: &str, session: &mut Session) -> Result<()> {
+        self.stash(session);
+        // A mounted editor keeps its own text, so show it as a new one.
+        self.next_key += 1;
+        let b = &mut self.buffers[self.active];
+        b.key = self.next_key;
+        let at = |p: Position| offset(b.editor.value(), p.line, p.column);
+        let range = at(span.start)..at(span.end);
+        select(&mut b.editor, range);
+        b.editor.insert(text);
+        let dirty = b.editor.value() != b.saved;
+        self.edited(self.active, dirty);
+        self.show(session)?;
+        self.focus_editor(session)
+    }
+
+    /// The text of a file has changed.
+    pub fn edited(&mut self, ix: usize, dirty: bool) {
+        // Whatever was asked was about the text before.
+        self.confirm = None;
+        let b = &mut self.buffers[ix];
+        b.dirty = dirty;
+        // Line numbers from the last build no longer match this file.
+        self.compiler.retain(|d| d.path != b.path);
+        self.changed_at = Some(Instant::now());
+    }
+
+    pub fn list_problems(&mut self) {
         self.problems = batch::problems(&self.report, &self.compiler, self.circuit.as_ref(), &self.project);
+        self.language.add_problems(&self.compiler, &mut self.problems);
     }
 
     // ---- Input ----
@@ -474,16 +632,23 @@ impl App {
         if action != view::QUIT && action != view::SAVE {
             self.confirm = None;
         }
+        if !self.language.offers.is_empty() {
+            // The list had the focus, which would otherwise fall to the file tree.
+            self.language.offers.clear();
+            self.show(session)?;
+            self.focus_editor(session)?;
+        }
         match action {
+            view::SAVE if self.sheet.open => self.save_circuit(),
             view::SAVE => {
                 if self.active < self.buffers.len() {
                     self.save(self.active, session);
                     self.changed_at = Some(Instant::now());
                 }
             }
-            view::BUILD => self.start(Action::Build, session),
-            view::UPLOAD => self.start(Action::Upload, session),
-            view::SIMULATE => self.simulate(session),
+            view::BUILD => self.start(Action::Build, session)?,
+            view::UPLOAD => self.start(Action::Upload, session)?,
+            view::SIMULATE => self.simulate(session)?,
             view::CONNECT => self.toggle_monitor(),
             view::PORT => self.next_port(),
             view::RESET => match &self.link {
@@ -501,37 +666,68 @@ impl App {
                     self.focus_editor(session)?;
                 }
             }
-            view::FOCUS_FILES => session.focus(view::FILES)?,
+            view::SHOW_CIRCUIT => self.toggle_circuit(session)?,
+            view::FOCUS_FILES => {
+                self.finish_move();
+                self.sheet.open = false;
+                self.prompt = None;
+                self.show(session)?;
+                session.focus(view::FILES)?;
+            }
             view::NEXT_FILE => {
                 if self.buffers.len() > 1 {
                     let path = self.buffers[(self.active + 1) % self.buffers.len()].path.clone();
                     self.open(&path, None, session)?;
                 }
             }
-            view::FIND | view::NEW_FILE => {
-                self.prompt = Some(if action == view::FIND { Prompt::Find } else { Prompt::NewFile });
-                self.status = None;
-                self.show(session)?;
-                session.focus(view::PROMPT)?;
-            }
+            view::FIND if self.sheet.open => self.ask(Prompt::GoTo, session)?,
+            view::FIND_NEXT if self.sheet.open => self.go_to_name(None),
+            view::FIND => self.ask(Prompt::Find, session)?,
+            view::NEW_FILE => self.ask(Prompt::NewFile, session)?,
             view::FIND_NEXT => self.find_next(session)?,
+            view::DEFINITION | view::COMPLETE if self.sheet.open => {
+                self.say("Completion and definitions work in the code. F2 goes back to it.", Tone::Hint);
+            }
+            view::DEFINITION | view::COMPLETE => self.ask_language(action, session),
             view::RAISE => self.adjust(0.05, session),
             view::LOWER => self.adjust(-0.05, session),
+            view::NEXT_VALUE => {
+                if let Some(id) = view::selected_part(session) {
+                    self.next_setting(id);
+                }
+            }
             view::QUIT => {
-                let unsaved: Vec<String> =
+                let mut unsaved: Vec<String> =
                     self.buffers.iter().filter(|b| b.dirty).map(|b| self.relative(&b.path)).collect();
-                if unsaved.is_empty() || self.confirm == Some(Confirm::Quit) {
+                if self.circuit_dirty() {
+                    unsaved.push("the circuit".into());
+                }
+                let uploads = self.job.as_ref().is_some_and(Job::uploads);
+                if unsaved.is_empty() && !uploads || self.confirm == Some(Confirm::Quit) {
                     self.quit = true;
                 } else {
                     self.confirm = Some(Confirm::Quit);
                     let names = unsaved.join(", ");
-                    self.say(format!("Not saved: {names}. Ctrl+Q again discards the changes."), Tone::Warning);
+                    let warning = match (unsaved.is_empty(), uploads) {
+                        (_, false) => format!("Not saved: {names}. Ctrl+Q again discards the changes."),
+                        (true, true) => "The upload is still running. Ctrl+Q again stops it, which can leave half a program on the board.".into(),
+                        (false, true) => format!("Not saved: {names}. Ctrl+Q again discards the changes and stops the upload, which can leave half a program on the board."),
+                    };
+                    self.say(warning, Tone::Warning);
                 }
             }
-            a if (view::TABS..view::TABS + 5).contains(&a) => self.panel = Panel::ALL[(a - view::TABS) as usize],
+            a if (view::TABS..view::TABS + Panel::ALL.len() as u64).contains(&a) => self.panel = Panel::ALL[(a - view::TABS) as usize],
             _ => {}
         }
         Ok(())
+    }
+
+    /// Asks for a line of text at the bottom of the screen.
+    pub fn ask(&mut self, prompt: Prompt, session: &mut Session) -> Result<()> {
+        self.prompt = Some(prompt);
+        self.status = None;
+        self.show(session)?;
+        Ok(session.focus(view::PROMPT)?)
     }
 
     fn on_widget(&mut self, key: u64, outcome: WidgetOutcome, session: &mut Session) -> Result<()> {
@@ -546,6 +742,28 @@ impl App {
                             self.find_next(session)?;
                         }
                         Some(Prompt::NewFile) => self.create_file(&text, session)?,
+                        Some(Prompt::Value(id)) => {
+                            if !text.trim().is_empty() && !self.set_value(id, &text) {
+                                let why = self.status.take();
+                                self.ask(Prompt::Value(id), session)?;
+                                self.status = why;
+                                return Ok(());
+                            }
+                            self.focus_editor(session)?;
+                        }
+                        Some(Prompt::Probe) => {
+                            if !text.trim().is_empty() && !self.add_probe(&text) {
+                                let why = self.status.take();
+                                self.ask(Prompt::Probe, session)?;
+                                self.status = why;
+                                return Ok(());
+                            }
+                            session.focus(view::SCOPE)?;
+                        }
+                        Some(Prompt::GoTo) => {
+                            self.go_to_name(Some(&text));
+                            self.focus_editor(session)?;
+                        }
                         None => {}
                     }
                 }
@@ -568,8 +786,7 @@ impl App {
                 self.confirm = None;
                 if let Some(ix) = self.buffers.iter().position(|b| b.key == key) {
                     let dirty = session.widget_value(key).is_ok_and(|e| e.value() != self.buffers[ix].saved);
-                    self.buffers[ix].dirty = dirty;
-                    self.changed_at = Some(Instant::now());
+                    self.edited(ix, dirty);
                     self.status = None;
                 }
             }
@@ -581,15 +798,25 @@ impl App {
                     }
                 }
                 view::PROBLEMS => {
-                    let at = self.problems.get((item - view::ITEMS) as usize).and_then(|p| p.at.clone());
-                    match at {
-                        Some((path, line, column)) => self.open(&path, Some((line, column)), session)?,
-                        None => self.say("Circuit problems are fixed in circuit.json, or on the canvas of the desktop app.", Tone::Hint),
+                    let found = self.problems.get((item - view::ITEMS) as usize).map(|p| (p.at.clone(), p.part));
+                    match found {
+                        Some((Some((path, line, column)), _)) => self.open(&path, Some((line, column)), session)?,
+                        Some((_, Some(part))) => {
+                            self.sheet.open = true;
+                            self.select(part);
+                            self.show(session)?;
+                            self.focus_editor(session)?;
+                        }
+                        _ => {}
                     }
                 }
                 view::BENCH => self.toggle_button((item - view::ITEMS) as u32),
+                view::OFFERS => self.accept_offer((item - view::ITEMS) as usize, session)?,
                 _ => {}
             },
+            WidgetOutcome::CustomMessage { .. } if key == view::CIRCUIT => self.circuit_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::SLIDERS => self.slider_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::SCOPE => self.scope_input(session)?,
             _ => {}
         }
         Ok(())
@@ -608,36 +835,45 @@ impl App {
             self.say(format!("\"{}\" is not in this file.", self.find), Tone::Hint);
             return self.focus_editor(session);
         };
-        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-        let line = text[..start].matches('\n').count() as u32;
-        let column = text[line_start..start].chars().count() as u32;
-        let path = self.buffers[self.active].path.clone();
-        self.open(&path, Some((line, column)), session)?;
+        self.stash(session);
+        // A mounted editor keeps its own caret, so show it as a new one.
+        self.next_key += 1;
+        let b = &mut self.buffers[self.active];
+        b.key = self.next_key;
         // Select the match, so the next search starts after it.
-        for _ in needle.chars() {
-            session.inject_interaction(press_with(KeySymbol::Right, Modifiers::SHIFT))?;
-        }
-        Ok(())
+        select(&mut b.editor, start..start + needle.len());
+        self.show(session)?;
+        self.focus_editor(session)
     }
 
     // ---- Build, upload and simulation ----
 
-    fn start(&mut self, action: Action, session: &Session) {
+    fn start(&mut self, action: Action, session: &mut Session) -> Result<()> {
         if let Some(job) = &self.job {
-            return job.running.cancel();
+            // One key cancels. A second press of F8 must not leave half a program on the board.
+            if action == Action::Build {
+                job.running.cancel();
+            } else {
+                self.say_busy();
+            }
+            return Ok(());
         }
         if action == Action::Upload {
             if self.port.is_none() {
                 self.port = serial::ports().into_iter().find(|p| p.likely_esp).map(|p| p.name);
             }
-            match self.port.as_deref() {
-                None => return self.say("No ESP32 found. Plug one in with a data-capable USB cable.", Tone::Error),
-                Some(SIMULATOR) => return self.say("The simulated motor only plays data. Ctrl+P chooses a real board.", Tone::Error),
-                _ => {}
+            let why = match self.port.as_deref() {
+                None => "No ESP32 found. Plug one in with a data-capable USB cable.",
+                Some(SIMULATOR) => "The simulated motor only plays data. Ctrl+P chooses a real board.",
+                _ => "",
+            };
+            if !why.is_empty() {
+                self.say(why, Tone::Error);
+                return Ok(());
             }
         }
-        if !self.save_all(session) {
-            return;
+        if !self.save_all(session)? {
+            return Ok(());
         }
         self.begin();
         match toolchain::steps(&self.project, self.project.board, action, self.port.as_deref()) {
@@ -645,13 +881,34 @@ impl App {
                 if action == Action::Upload && matches!(self.link, Some(Connection::Serial(_))) {
                     self.disconnect();
                 }
-                self.run_job(Task::Tool(action), action.label(), steps);
+                self.run_job(Task::Tool(action), action.label(), steps, self.project.root.clone());
             }
             Err(m) => {
                 self.output.push(format!("{} is not installed.", m.tool), Tone::Error);
                 self.output.push(m.install, Tone::Hint);
             }
         }
+        Ok(())
+    }
+
+    fn say_busy(&mut self) {
+        let Some(job) = &self.job else { return };
+        self.say(format!("{} is still running. F7 cancels it.", job.label), Tone::Hint);
+    }
+
+    /// Ends the job and waits for its tools. Returns what that means for the board.
+    fn end_job(&mut self) -> Option<String> {
+        let job = self.job.take()?;
+        let (uploads, mut written) = (job.uploads(), job.written);
+        drop(job);
+        // What the tool printed last still counts.
+        for (_, epoch, event) in self.rx.try_iter() {
+            if let Incoming::Tool(toolchain::Event::Line(l)) = event && epoch == self.epoch[0] {
+                written.watch(&l);
+            }
+        }
+        let left = written.left_behind(true).filter(|_| uploads)?;
+        Some(format!("Upload cancelled. {left}"))
     }
 
     fn begin(&mut self) {
@@ -668,37 +925,68 @@ impl App {
         move |e| drop(tx.send((Instant::now(), epoch, wrap(e))))
     }
 
-    fn run_job(&mut self, task: Task, label: &'static str, steps: Vec<Step>) {
+    fn run_job(&mut self, task: Task, label: &'static str, steps: Vec<Step>, dir: PathBuf) {
+        // Simulating does not use PlatformIO, so its flags can still be read meanwhile.
+        if matches!(task, Task::Tool(_)) {
+            self.language.build_starts();
+        }
         let send = self.sender(0, Incoming::Tool);
-        let running = toolchain::run(steps, self.project.root.clone(), send);
-        self.job = Some(Job { task, label, progress: None, started: Instant::now(), running });
+        let running = toolchain::run(steps, dir, send);
+        self.job = Some(Job { task, label, progress: None, started: Instant::now(), running, written: Flashing::default() });
     }
 
-    fn simulate(&mut self, session: &Session) {
+    /// Runs a script as if it was the upload tool. It must not succeed, because
+    /// Solder then opens the port of a board that is plugged in.
+    #[cfg(test)]
+    pub fn pretend_upload(&mut self, script: &str) {
+        let step = Step { program: "/bin/sh".into(), args: vec!["-c".into(), format!("{script}; exit 1")] };
+        self.run_job(Task::Tool(Action::Upload), Action::Upload.label(), vec![step], self.project.root.clone());
+    }
+
+    #[cfg(test)]
+    pub fn leave(&mut self) -> Option<String> {
+        self.end_job()
+    }
+
+    fn simulate(&mut self, session: &mut Session) -> Result<()> {
         if matches!(self.link, Some(Connection::Simulation(_))) {
-            return self.disconnect();
+            self.disconnect();
+            return Ok(());
         }
         if let Some(job) = &self.job {
-            return job.running.cancel();
+            if job.simulates() {
+                job.running.cancel();
+            } else {
+                self.say_busy();
+            }
+            return Ok(());
         }
-        // The desktop app may have changed the wiring since.
-        match Circuit::load(&self.project.root, self.project.board) {
-            Ok(c) => self.circuit = Some(c),
-            Err(e) => return self.say(format!("{e:#}"), Tone::Error),
+        self.finish_move();
+        // First, because circuit.json may be one of the open files.
+        if !self.save_all(session)? {
+            return Ok(());
         }
-        if !self.save_all(session) {
-            return;
+        // The desktop app may have changed the wiring since. Changes made here run as they are.
+        self.sync_circuit();
+        if self.circuit.is_none() {
+            self.say(self.sheet.unreadable.clone(), Tone::Error);
+            return Ok(());
         }
         self.begin();
         match sim::plan(&self.project) {
-            Ok(plan) => self.run_job(Task::Simulate(plan.program), "Simulation build", plan.steps),
+            Ok(plan) => {
+                plan.notes.into_iter().for_each(|n| self.output.push(n, Tone::Hint));
+                self.run_job(Task::Simulate(plan.program), "Simulation build", plan.steps, plan.dir);
+            }
             Err(why) => self.output.push(batch::unavailable(why), Tone::Error),
         }
+        Ok(())
     }
 
     fn attach(&mut self) {
         self.telemetry.clear();
         self.frame = None;
+        self.pins.clear();
         self.warned.clear();
         self.pressed.clear();
         self.opened_at = Instant::now();
@@ -711,13 +999,14 @@ impl App {
             self.monitor.push("Disconnected.", Tone::Hint);
         }
         self.frame = None;
+        self.pins.clear();
     }
 
     fn toggle_monitor(&mut self) {
         if self.link.is_some() {
             return self.disconnect();
         }
-        if self.job.as_ref().is_some_and(|j| j.task == Task::Tool(Action::Upload)) {
+        if self.job.as_ref().is_some_and(Job::uploads) {
             return self.say("The upload is using the port. Try again when it finishes.", Tone::Hint);
         }
         if self.port.is_none() {
@@ -756,12 +1045,14 @@ impl App {
                 self.monitor.push(format!("Connected to {name} at 115200 baud."), Tone::Success);
             }
             Incoming::Serial(serial::Event::Line(l)) | Incoming::Simulation(sim::Event::Line(l)) => self.on_line(at, l),
+            Incoming::Serial(serial::Event::Pins(p)) => self.pins = p,
             Incoming::Serial(serial::Event::Lost(why)) | Incoming::Simulation(sim::Event::Ended(why)) => {
                 self.monitor.push(why, Tone::Error);
                 self.link = None;
                 self.frame = None;
+                self.pins.clear();
             }
-            Incoming::Simulation(sim::Event::Pixel(..)) => {}
+            Incoming::Simulation(sim::Event::Pixel(..) | sim::Event::Started) => {}
             Incoming::Simulation(sim::Event::Frame(f)) => {
                 for a in &f.alerts {
                     if !self.warned.contains(a) {
@@ -770,8 +1061,12 @@ impl App {
                         self.warned.push(a.clone());
                     }
                 }
+                self.pins = live::from_simulation(&f);
                 self.frame = Some(f);
             }
+            // Events of a newer serial module.
+            #[allow(unreachable_patterns)]
+            Incoming::Serial(_) => {}
         }
     }
 
@@ -785,8 +1080,9 @@ impl App {
     }
 
     fn on_output(&mut self, line: String) {
-        if let (Some(p), Some(job)) = (diagnostics::progress(&line), &mut self.job) {
-            job.progress = Some(p);
+        if let Some(job) = &mut self.job {
+            job.progress = diagnostics::progress(&line).or(job.progress);
+            job.written.watch(&line);
         }
         let tone = match diagnostics::parse(&line) {
             _ if line.starts_with("$ ") => Tone::Command,
@@ -822,26 +1118,39 @@ impl App {
             }
             None => self.output.push(format!("{} cancelled.", job.label), Tone::Warning),
         }
+        if let Some(left) = job.written.left_behind(result.is_none()).filter(|_| job.uploads() && result != Some(true)) {
+            self.output.push(left, Tone::Warning);
+        }
+        if let Task::Tool(action) = job.task {
+            self.language.build_finished(result == Some(true) && action != Action::Clean);
+        }
         if result != Some(true) {
             return;
         }
         match job.task {
             Task::Simulate(program) => {
-                let Some(circuit) = self.circuit.clone() else { return };
+                let Some(circuit) = self.circuit.clone() else {
+                    self.output.push(format!("The simulation did not start. {}", self.sheet.unreadable), Tone::Error);
+                    return self.output.push("Fix circuit.json in the editor, then press F5 again.", Tone::Hint);
+                };
                 self.disconnect();
                 self.attach();
                 self.monitor.push(format!("Running on a simulated {}.", self.project.board.name), Tone::Success);
                 let send = self.sender(1, Incoming::Simulation);
                 self.link = Some(Connection::Simulation(Simulation::start(program, circuit, self.project.board, send)));
+                self.place_probes();
             }
-            Task::Tool(Action::Upload) if self.link.is_none() => self.toggle_monitor(),
-            Task::Tool(_) => {}
+            Task::Tool(action) => {
+                if action == Action::Upload && self.link.is_none() {
+                    self.toggle_monitor();
+                }
+            }
         }
     }
 
     // ---- Bench ----
 
-    fn toggle_button(&mut self, id: u32) {
+    pub fn toggle_button(&mut self, id: u32) {
         let Some(part) = self.circuit.as_ref().and_then(|c| c.part(id)) else { return };
         let Some(Connection::Simulation(s)) = &self.link else {
             return self.say("Start the simulation with F5 first.", Tone::Hint);
@@ -857,26 +1166,120 @@ impl App {
 
     /// Turns the knob selected on the bench by a share of its range.
     fn adjust(&mut self, share: f64, session: &Session) {
-        let id = view::selected_part(session);
-        let Some(circuit) = &mut self.circuit else { return };
-        let Some(part) = id.and_then(|id| circuit.part_mut(id)) else { return };
-        let Some(v) = part.kind.spec().value.as_ref().filter(|v| v.live) else { return };
-        part.value = (part.value + share * (v.max - v.min)).clamp(v.min, v.max);
-        if let Some(Connection::Simulation(s)) = &self.link {
-            s.set_circuit(circuit.clone());
+        if let Some(id) = view::selected_part(session) {
+            self.turn_knob(id, share);
         }
     }
 }
 
+/// Gives `text` the line ends of `raw`, the version on disk. In a file that has
+/// both kinds, each line that is still there keeps its own, and a new one gets
+/// that of the line before.
+fn with_line_ends(raw: &str, text: &str) -> String {
+    if !raw.contains("\r\n") {
+        return text.into();
+    }
+    if raw.matches("\r\n").count() == raw.matches('\n').count() {
+        return text.replace('\n', "\r\n");
+    }
+    // A last line without an end counts like the one before it.
+    let mut crlf = false;
+    let old: Vec<(&str, bool)> = raw.split_inclusive('\n').map(|l| {
+        crlf = if l.ends_with('\n') { l.ends_with("\r\n") } else { crlf };
+        (l.strip_suffix('\n').map_or(l, |l| l.strip_suffix('\r').unwrap_or(l)), crlf)
+    }).collect();
+    let new: Vec<&str> = text.split_inclusive('\n').map(|l| l.strip_suffix('\n').unwrap_or(l)).collect();
+    let (mut i, mut j, mut ends) = (0, 0, Vec::with_capacity(new.len()));
+    crlf = old[0].1;
+    while j < new.len() {
+        let (mut gone, mut added) = (1, 1);
+        if old.get(i).is_none_or(|o| o.0 != new[j]) {
+            // The nearest place where both go on alike for a few lines.
+            let alike = |a: usize, b: usize| (0..3).all(|n| match (old.get(a + n), new.get(b + n)) {
+                (Some(x), Some(y)) => x.0 == *y,
+                (x, y) => x.is_none() && y.is_none() && n > 0,
+            });
+            let left = (old.len() - i, new.len() - j);
+            let near = (1..=(left.0 + left.1).min(4000)).find_map(|d| (0..=d).find(|b| alike(i + d - b, j + b)).map(|b| (d - b, b)));
+            (gone, added) = near.unwrap_or(left);
+        }
+        for n in 0..added {
+            // Lines that were changed in place keep their ends too.
+            crlf = old.get(i + n).filter(|_| n < gone).map_or(crlf, |o| o.1);
+            ends.push(crlf);
+        }
+        (i, j) = (i + gone, j + added);
+    }
+    text.split_inclusive('\n').zip(ends).map(|(l, crlf)| match l.strip_suffix('\n') {
+        Some(line) if crlf => format!("{line}\r\n"),
+        _ => l.into(),
+    }).collect()
+}
+
+/// The byte where a line and character column are, at most the line's end.
+fn offset(text: &str, line: u32, column: u32) -> usize {
+    let start = match line {
+        0 => 0,
+        n => text.match_indices('\n').nth(n as usize - 1).map_or(text.len(), |(i, _)| i + 1),
+    };
+    let rest = text[start..].split('\n').next().unwrap_or("");
+    start + rest.char_indices().nth(column as usize).map_or(rest.len(), |(i, _)| i)
+}
+
 /// Moves the caret with the editor's own keys, so undo history is kept.
-fn go_to(editor: &mut Editor, line: u32, column: u32) {
-    let above = editor.value()[..editor.cursor()].matches('\n').count() as u32;
-    let (step, count) = if above > line { (KeySymbol::Up, above - line) } else { (KeySymbol::Down, line - above) };
-    for _ in 0..count {
+pub fn go_to(editor: &mut Editor, line: u32, column: u32) {
+    let at = offset(editor.value(), line, column);
+    select(editor, at..at);
+}
+
+/// Selects a byte range in the same way. One key press moves over a whole visible
+/// character, which can be several `char`s, so this counts bytes instead.
+pub fn select(editor: &mut Editor, range: Range<usize>) {
+    let line = |editor: &Editor, at: usize| editor.value()[..at].matches('\n').count();
+    let (from, to) = (line(editor, editor.cursor()), line(editor, range.start));
+    let step = if from > to { KeySymbol::Up } else { KeySymbol::Down };
+    for _ in 0..from.abs_diff(to) {
         editor.handle_input(&press(step.clone()));
     }
     editor.handle_input(&press(KeySymbol::Home));
-    for _ in 0..column {
-        editor.handle_input(&press(KeySymbol::Right));
+    let mut walk = |modifiers: Modifiers, end: usize| {
+        while editor.cursor() < end {
+            let before = editor.cursor();
+            editor.handle_input(&press_with(KeySymbol::Right, modifiers));
+            if editor.cursor() == before {
+                break;
+            }
+        }
+    };
+    walk(Modifiers::NONE, range.start);
+    walk(Modifiers::SHIFT, range.end);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_line_ends;
+
+    #[test]
+    fn lines_that_were_not_touched_keep_their_ends() {
+        for (raw, text, wants) in [
+            ("a\nb\n", "x\na\nb\n", "x\na\nb\n"),
+            ("a\r\nb\r\n", "a\nx\nb\n", "a\r\nx\r\nb\r\n"),
+            ("a\r\nb\nc\n", "xa\nb\nc\n", "xa\r\nb\nc\n"),
+            ("a\r\nb\nc\n", "b\nc\n", "b\nc\n"),
+            ("a\nb\r\nc\nd\r\n", "a\nb\nx\ny\nc\nd\n", "a\nb\r\nx\r\ny\r\nc\nd\r\n"),
+            ("a\r\n\n\r\nb\nc\r\nd\n", "A\n\n\nb\nC\nd\n", "A\r\n\n\r\nb\nC\r\nd\n"),
+            ("a\nb\r\nc", "a\nb\nc\nd", "a\nb\r\nc\r\nd"),
+            ("a\r\nb\n", "", ""),
+            ("a\r\nb\n", "x\ny\nz\n", "x\r\ny\nz\n"),
+        ] {
+            assert_eq!(with_line_ends(raw, text), wants, "{raw:?} to {text:?}");
+        }
+        // Two changes far apart in a long file, and one that shares nothing with it.
+        let line = |i: usize| format!("line {}{}", i % 7, if i % 3 == 0 { "\r\n" } else { "\n" });
+        let raw: String = (0..20_000).map(line).collect();
+        let edited = |s: &str| s.replacen("line 0", "first", 1) + "last\n";
+        assert_eq!(with_line_ends(&raw, &edited(&raw.replace("\r\n", "\n"))), edited(&raw), "the last line ends in \\n");
+        let other: String = (0..20_000).map(|i| format!("{i}\n")).collect();
+        assert_eq!(with_line_ends(&raw, &other).replace("\r\n", "\n"), other);
     }
 }

@@ -1,18 +1,99 @@
-// An I2C bus with nothing on it: every address stays silent.
+// I2C as the ESP32 Arduino core does it. Solder plays the chips on the bus and
+// decides from the circuit which of them hear these pins.
 #pragma once
+#include <vector>
+
 #include "Arduino.h"
+
+#define I2C_BUFFER_LENGTH 128
+
+// One transaction, in runtime.cpp. Returns what endTransmission returns.
+int solderBus(int sda, int scl, int address, const std::vector<uint8_t> &data, std::vector<uint8_t> &back, size_t want, uint32_t hz);
 
 class TwoWire : public Stream {
  public:
-  bool begin(int = -1, int = -1, uint32_t = 0) { return true; }
-  void setClock(uint32_t) {}
-  void beginTransmission(int) {}
-  int endTransmission(bool = true) { return 2; }
-  int requestFrom(int, int, int = 1) { return 0; }
-  int available() override { return 0; }
-  int read() override { return -1; }
-  int peek() override { return -1; }
+  explicit TwoWire(int port) : sda(port ? -1 : SDA), scl(port ? -1 : SCL) {}
+  bool begin() { return begin(-1, -1); }
+  bool begin(int sdaPin, int sclPin, uint32_t hz = 0) {
+    // As on the chip, a running bus keeps its pins until end().
+    if (started) return true;
+    if (sdaPin >= 0) sda = sdaPin;
+    if (sclPin >= 0) scl = sclPin;
+    if (sda < 0 || scl < 0 || sda == scl) return false;
+    if (hz) clock = hz;
+    pinMode(sda, INPUT_PULLUP);
+    pinMode(scl, INPUT_PULLUP);
+    return started = true;
+  }
+  template <class T> bool begin(T) {
+    static_assert(sizeof(T) == 0, "Solder simulates the ESP32 as I2C master only. For a master, use begin() or begin(sda, scl).");
+    return false;
+  }
+  bool setPins(int sdaPin, int sclPin) {
+    if (started) return false;
+    sda = sdaPin, scl = sclPin;
+    return true;
+  }
+  bool end() { started = false, tx.clear(), rx.clear(), next = 0; return true; }
+  bool setClock(uint32_t hz) { if (hz) clock = hz; return true; }
+  uint32_t getClock() { return clock; }
+  void setTimeOut(uint16_t ms) { patience = ms; }
+  uint16_t getTimeOut() { return patience; }
+  size_t setBufferSize(size_t n) { return n < 32 || started ? 0 : limit = n; }
+
+  void beginTransmission(int to) { address = to, tx.clear(), open = true, held = false; }
+  // Without a stop nothing is sent yet: the chip joins it to the next requestFrom.
+  uint8_t endTransmission(bool stop = true) {
+    if (!started || !open) return 4;
+    open = false;
+    if (!stop) return held = true, 0;
+    std::vector<uint8_t> none;
+    int result = solderBus(sda, scl, address, tx, none, 0, clock);
+    tx.clear();
+    return result;
+  }
+  size_t requestFrom(int from, int count, bool = true) {
+    rx.clear(), next = 0;
+    bool joined = held;
+    held = false;
+    if (!started || count <= 0 || (joined && from != address)) return 0;
+    std::vector<uint8_t> first;
+    if (joined) first.swap(tx);
+    if (solderBus(sda, scl, from, first, rx, std::min((size_t)count, limit), clock)) rx.clear();
+    return rx.size();
+  }
+
+  int available() override { return rx.size() - next; }
+  int read() override { return next < rx.size() ? rx[next++] : -1; }
+  int peek() override { return next < rx.size() ? rx[next] : -1; }
+  size_t readBytes(uint8_t *to, size_t n) {
+    size_t i = 0;
+    while (i < n && available()) to[i++] = read();
+    return i;
+  }
+  void flush() {}
   using Print::write;
-  size_t write(const uint8_t *, size_t n) override { return n; }
+  size_t write(const uint8_t *data, size_t n) override {
+    size_t room = std::min(n, limit - std::min(limit, tx.size()));
+    tx.insert(tx.end(), data, data + room);
+    static bool told = false;
+    if (room < n && !told) {
+      told = true;
+      Serial.printf("Solder: Wire holds %u bytes per transmission, so the rest was lost, as on a real board. Send it in parts.\n", (unsigned)limit);
+    }
+    return room;
+  }
+
+ private:
+  int sda, scl, address = 0;
+  bool started = false, open = false, held = false;
+  uint32_t clock = 100000;
+  uint16_t patience = 50;
+  size_t limit = I2C_BUFFER_LENGTH, next = 0;
+  std::vector<uint8_t> tx, rx;
 };
-extern TwoWire Wire, Wire1;
+extern TwoWire Wire;
+// The ESP32-C3 has a single I2C port.
+#if SOLDER_I2C_PORTS > 1
+extern TwoWire Wire1;
+#endif

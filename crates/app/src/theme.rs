@@ -42,6 +42,22 @@ pub mod pcb {
     }
 }
 
+/// One colour for each probe of the scope, the same wherever that probe shows.
+pub fn probe(ix: usize, cx: &App) -> Hsla {
+    match ix {
+        0..5 => series(ix, cx),
+        5 => rgb(0xf2f2ea).into(),
+        6 => rgb(0xf29ac4).into(),
+        _ => rgb(0xb5cc4a).into(),
+    }
+}
+
+/// Pin levels on the board drawing, apart from the colours of the pin checker.
+pub fn level(volts_share: f32) -> Hsla {
+    let mix = |a: f32, b: f32| (a + (b - a) * volts_share.clamp(0., 1.)) / 255.;
+    gpui::Rgba { r: mix(38., 126.), g: mix(74., 236.), b: mix(108., 255.), a: 1. }.into()
+}
+
 /// Plot colours, stable per channel index.
 pub fn series(ix: usize, cx: &App) -> Hsla {
     let t = cx.theme();

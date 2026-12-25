@@ -4,7 +4,7 @@
 
 [rustscape](https://github.com/vanedaltro/rustscape) is planned as the engine for multibody and mixed-signal simulation. It is still being built, so Solder does not depend on it yet.
 
-**Ready now.** Everything that runs a simulation goes through one trait, `Engine` in `crates/core/src/engine.rs`. It takes the state of each pin and a time step, and returns voltages, currents and motion. The built-in solver is one implementation. `Simulation::start_with` accepts another, so the sketch runner, the canvas and the terminal app stay as they are.
+**Ready now.** Everything that runs a simulation goes through one trait, `Engine` in `crates/core/src/engine.rs`. It takes the state of each pin and a time step, and returns voltages, currents and motion. The built-in solver is one implementation. `Simulation::start_with` accepts another, so the sketch runner, the canvas and the terminal app stay as they are. An engine may also implement `set_probes` and `trace` to give the scope its voltages. Without them the scope still shows digital signals.
 
 **Steps.** Each one waits for a rustscape release, as numbered in its own roadmap:
 
@@ -22,13 +22,16 @@
 - *Pins inside a step.* `Engine::step` gets PWM as duty and frequency. Step 3 needs a list of timed edges instead, which is a change to `Pin` and to the messages from the sketch.
 - *Speed.* The solver must keep up with real time at 10 ms per step. rustscape's fixed-cost stepping is the candidate.
 - *Burnt parts.* Overload limits stay in Solder and are checked on the results.
+- *I2C parts.* They live in `crates/core/src/i2c.rs`, outside the engine. An engine only has to report the volts across each part.
 
 **For step 4,** `circuit.json` needs a sibling file for bodies and joints, and the app needs a 3-D view.
 
 ## Solder itself
 
-- Language server for completion and go-to-definition
-- Circuit editing and tuning sliders in the terminal app
-- Simulated I2C displays and motion sensors
-- Simulation of Rust projects
-- Step debugging
+- Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; breakpoints that are kept when the project closes; stepping inside the terminal editor
+- Language server: help with parameters while typing a call, hover in the terminal app, and the Arduino framework's source files as well as its headers
+- I2C parts: the "Tilt level" project on a real board, the display's picture in the terminal app, and more libraries, such as U8g2 and MPU6050_light
+- Scope: encoder pulses at an even pace instead of whole numbers every 10 ms; traffic on the simulated I2C bus, marked as reconstructed; continuous capture with the second ESP32; voltages and levels in one capture; probes and settings remembered for each project; a second ESP32 inside the terminal editor
+- Real boards: the instrument wired to another board, and on an S3 and C3; finding a real I2C part; stopping an upload with each build tool
+- Rust simulation: SPI and I2C, so that programs reach the simulated display and sensor, and async programs with embassy
+- Tests on Windows and Linux

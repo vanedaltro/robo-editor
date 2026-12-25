@@ -3,7 +3,7 @@
 use crate::board::{Board, Chip};
 use crate::source::{LineIndex, arguments, mask};
 use regex::Regex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -84,6 +84,8 @@ pub struct Report {
     pub uses: Vec<PinUse>,
     pub issues: Vec<Issue>,
     pub wireless: bool,
+    /// The (SDA, SCL) pins of each I2C bus the code starts.
+    pub i2c: Vec<(u8, u8)>,
 }
 
 impl Report {
@@ -108,6 +110,13 @@ re!(DEFINE, r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+\(?(?:GPIO_NUM_)?(\d+)\)?
 re!(CONSTANT, r"\b(?:const|constexpr|static|int|u?int8_t|u?int16_t|u?int32_t|byte|short|gpio_num_t)\b[^;(){}=\n]*?\b(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
 re!(CALL, r"(?:\b(\w+)\s*(?:\.|->)\s*)?\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|analogReadMilliVolts|dacWrite|touchRead|ledcAttach|ledcAttachPin|ledcWriteTone|tone|pulseIn|digitalPinToInterrupt|neopixelWrite|rgbLedWrite|gpio_set_direction|gpio_set_level|gpio_get_level|attach|begin|setPins)\s*\(");
 re!(RUST_GPIO, r"\bGPIO(\d+)\b");
+// Starting I2C on the board's own pins, directly or through a library.
+re!(I2C_DEFAULT, r"\bWire\s*\.\s*begin\s*\(\s*\)");
+re!(SENSOR_LIBRARY, r"<Adafruit_MPU6050\.h>");
+re!(DISPLAY_LIBRARY, r"<Adafruit_SSD1306\.h>");
+re!(DISPLAY, r"\bAdafruit_SSD1306\s*(?:\w+\s*)?\(");
+// A bus under a name of its own.
+re!(BUS, r"\bTwoWire\s+(\w+)");
 re!(WIRELESS, r"\b(?:WiFi|esp_now_\w+|esp_wifi_\w+|esp_radio|esp_wifi)\b|<(?:WiFi|esp_now|esp_wifi)\w*\.h>");
 
 /// Scans C++ and Rust sources. Named constants resolve across files, so pins
@@ -129,7 +138,13 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
         local.push(names);
     }
 
+    let own: HashSet<&str> = masked.iter().flat_map(|(_, _, m)| BUS.captures_iter(m)).map(|c| c.get(1).unwrap().as_str()).collect();
+    let is_bus = |name: &str| name.starts_with("Wire") || own.contains(name);
+
     let mut report = Report::default();
+    let mut i2c = Vec::new();
+    // Buses with pins in the code, even where the scanner cannot tell which.
+    let mut given: HashSet<String> = HashSet::new();
     for ((path, src, m), names) in masked.iter().zip(&local) {
         report.wireless |= WIRELESS.is_match(m);
         let index = LineIndex::new(src);
@@ -159,23 +174,69 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             let args = arguments(m, c.get(0).unwrap().end());
             let object = c.get(1).map(|o| o.as_str());
             let func = &c[2];
-            for (i, role) in roles(object, func, &args, m) {
+            let mut bus = Vec::new();
+            let i2c_object = object.filter(|o| is_bus(o));
+            if let Some(o) = i2c_object.filter(|_| matches!(func, "begin" | "setPins") && args.len() >= 2) {
+                given.insert(o.to_string());
+            }
+            for (i, role) in roles(object, func, &args, m, i2c_object.is_some()) {
                 let Some(range) = args.get(i) else { continue };
                 let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
                 if let Ok(n) = text.parse::<u8>() {
                     add(range.clone(), n, None, role);
+                    bus.push(n);
                 } else if let Some(n) = names.get(text).or_else(|| global.get(text)) {
                     add(range.clone(), *n, Some(text.to_string()), role);
+                    bus.push(*n);
+                } else if role == Role::I2c && matches!(text, "SDA" | "SCL") {
+                    // The Arduino core defines these for every board.
+                    let (sda, scl) = board.default_i2c();
+                    let n = if text == "SDA" { sda } else { scl };
+                    add(range.clone(), n, Some(text.to_string()), role);
+                    bus.push(n);
                 }
+            }
+            if let [sda, scl] = bus[..]
+                && i2c_object.is_some()
+            {
+                i2c.push((sda, scl));
             }
         }
     }
+    // Without pins of its own, `Wire` gets the board's usual ones.
+    let find = |re: &Regex| masked.iter().find_map(|(p, s, m)| re.find(m).map(|f| (p.to_path_buf(), LineIndex::new(s), f.range())));
+    let started = find(&I2C_DEFAULT).filter(|_| !given.contains("Wire"));
+    // Otherwise a library may start it, unless the sketch shows that it uses another bus or SPI.
+    let guess = || {
+        if !i2c.is_empty() || !given.is_empty() || !own.is_empty() {
+            return None;
+        }
+        let on_wire = || masked.iter().filter_map(|(_, _, m)| display_on_wire(m)).reduce(|a, b| a || b).unwrap_or(true);
+        find(&SENSOR_LIBRARY).or_else(|| find(&DISPLAY_LIBRARY).filter(|_| on_wire()))
+    };
+    if let Some((path, index, range)) = started.or_else(guess) {
+        let ((line, start), (_, end)) = (index.position(range.start), index.position(range.end));
+        let (sda, scl) = board.default_i2c();
+        i2c.push((sda, scl));
+        for (gpio, name) in [(sda, "SDA"), (scl, "SCL")] {
+            let span = Span { path: path.clone(), line, start, end };
+            report.uses.push(PinUse { gpio, name: Some(name.into()), role: Role::I2c, span });
+        }
+    }
+    report.i2c = i2c;
     report.issues = lint(&report.uses, report.wireless, board);
     report
 }
 
+/// Whether a display made here is on `Wire`, if one is made here. The other
+/// forms of its constructor name another bus, or the pins of an SPI display.
+fn display_on_wire(m: &str) -> Option<bool> {
+    let made = DISPLAY.find_iter(m).map(|d| arguments(m, d.end()));
+    made.map(|args| args.len() < 3 || m[args[2].clone()].ends_with("&Wire")).reduce(|a, b| a || b)
+}
+
 /// Which arguments of a call are pins, and what the call does with them.
-fn roles(obj: Option<&str>, func: &str, args: &[std::ops::Range<usize>], m: &str) -> Vec<(usize, Role)> {
+fn roles(obj: Option<&str>, func: &str, args: &[std::ops::Range<usize>], m: &str, is_bus: bool) -> Vec<(usize, Role)> {
     let arg = |i: usize| args.get(i).map(|r| &m[r.clone()]).unwrap_or("");
     match func {
         // `attach` and `begin` belong to so many classes that only the
@@ -187,7 +248,7 @@ fn roles(obj: Option<&str>, func: &str, args: &[std::ops::Range<usize>], m: &str
         },
         "begin" | "setPins" => {
             let obj = obj.unwrap_or("");
-            return if obj.starts_with("Wire") && args.len() >= 2 {
+            return if is_bus && args.len() >= 2 {
                 vec![(0, Role::I2c), (1, Role::I2c)]
             } else if obj.starts_with("SPI") && args.len() >= 3 {
                 (0..args.len().min(4)).map(|i| (i, Role::Spi)).collect()
@@ -282,7 +343,7 @@ fn lint(uses: &[PinUse], wireless: bool, board: &Board) -> Vec<Issue> {
             continue;
         }
         for u in uses {
-            if chip.input_only(gpio) && u.role.drives() {
+            if chip.input_only(gpio) && (u.role.drives() || u.role == Role::I2c) {
                 report(u, Severity::Error, format!(
                     "GPIO{gpio} is input-only, so it cannot drive anything. Move this to another pin."));
             }
@@ -422,6 +483,41 @@ mod tests {
         let got: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
         assert_eq!(got, [(21, Role::I2c), (22, Role::I2c), (16, Role::Uart), (17, Role::Uart),
             (13, Role::Servo), (18, Role::Spi), (19, Role::Spi), (23, Role::Spi), (5, Role::Spi)]);
+    }
+
+    #[test]
+    fn i2c_pins_come_from_the_code_or_the_board() {
+        let i2c = |board: &str, src: &str| run(board, src).i2c;
+        assert_eq!(i2c("esp32-devkit-v1", "const int D = 25; Wire.begin(D, 26); Wire.beginTransmission(8);"), [(25, 26)]);
+        assert_eq!(i2c("esp32-s3-devkitc-1", "Wire.begin(SDA, SCL);"), [(8, 9)]);
+        assert_eq!(i2c("xiao-esp32s3", "Wire.begin();"), [(5, 6)]);
+        assert_eq!(i2c("esp32-devkit-v1", "Wire.setPins(4, 5); Wire.begin();"), [(4, 5)]);
+        // The library starts the bus itself.
+        let r = run("esp32-devkit-v1", "#include <Adafruit_SSD1306.h>\n");
+        assert_eq!((r.i2c.as_slice(), r.label(22).as_deref()), (&[(21, 22)][..], Some("SCL")));
+        assert!(messages(&run("esp32-devkit-v1", "Wire.begin(34, 22);"))[0].contains("input-only"));
+        assert!(i2c("esp32-devkit-v1", "Serial.begin(9600);").is_empty());
+    }
+
+    #[test]
+    fn a_second_i2c_bus_does_not_hide_the_first() {
+        let i2c = |src: &str| run("esp32-devkit-v1", src).i2c;
+        let both = i2c("Wire.begin(); Wire1.begin(25, 26);");
+        assert!(both.len() == 2 && both.contains(&(21, 22)) && both.contains(&(25, 26)), "{both:?}");
+        // Pins that the scanner cannot read are still not the usual ones.
+        assert!(i2c("Wire.begin(pins[0], pins[1]); Wire.begin();").is_empty());
+    }
+
+    #[test]
+    fn a_library_is_no_proof_of_the_usual_i2c_pins() {
+        let with = |code: &str| run("esp32-devkit-v1", &format!("#include <Adafruit_SSD1306.h>\n{code}"));
+        for spi in ["&SPI, 4, 16, 5", "23, 18, 4, 16, 5"] {
+            let r = with(&format!("Adafruit_SSD1306 d(128, 64, {spi}); const int relay = 21; void setup() {{ pinMode(relay, OUTPUT); }}"));
+            assert!(r.i2c.is_empty() && r.issues.is_empty(), "{:?}", messages(&r));
+        }
+        assert_eq!(with("Adafruit_SSD1306 d(128, 64, &Wire, -1);").i2c, [(21, 22)]);
+        assert_eq!(with("#define D 25\nTwoWire bus = TwoWire(0); void setup() { bus.begin(D, 26, 100000); }").i2c, [(25, 26)]);
+        assert!(with("TwoWire bus(1); void setup() { bus.begin(pins[0], pins[1]); }").i2c.is_empty());
     }
 
     #[test]

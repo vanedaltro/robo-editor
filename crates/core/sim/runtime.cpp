@@ -1,16 +1,65 @@
 // Runs setup() and loop(), and exchanges pin states with Solder.
 //
 // To Solder, one per line, starting with \x01:
-//   M pin mode      W pin duty hz      V pin volts      N pin r g b
+//   M pin mode level: how the pin is set up, and what an output starts with
+//   W pin duty hz      V pin volts      N pin r g b
+//   W pin duty hz level: toggled by the program, not by PWM. The rest is measured.
+//   I number sda scl address count hex: write bytes on the I2C bus, then read some
+//   G number until fresh {delay pin state}: everything the scope's pins did, up to
+//     `until`. Times are nanoseconds, each counted from the one before. When fresh
+//     is 1, what came earlier is lost and the states start anew. A state is 0 or 1
+//     for an output, pDUTY@HZ, vVOLTS, or the level read behind i, u or d for an
+//     input without a pull resistor, with a pull-up or with a pull-down.
+//   L microseconds: the sketch leaves this much out of its time, so the physics pause too
+//   B: setup() begins
 // From Solder:
-//   A pin millivolts    E pinA pinB edges    P pin microseconds
+//   A pin millivolts    E pinA pinB edges
+//   P pin microseconds trigger: a distance sensor answers here to a pulse on `trigger`.
+//     Zero microseconds when it is gone.
+//   R number result hex: the answer to an I line
+//   S number mask: the pins the scope needs, in hex. Also in SOLDER_WATCH at the start.
+//   T microseconds paused: the physics moved on by this much, so the sketch may too.
+//     `paused` is the sum of all they have paused for L lines.
+//   K count: the A lines from here on come from a circuit that knows this many M lines
 // Anything else is serial text.
+//
+// Who runs when:
+// - One task at a time is `holder` and runs the sketch's code. It passes this on when
+//   it waits, or after a millisecond when others want to run.
+// - `chip` guards everything here. Each call from the sketch holds it, and lets go
+//   while it sleeps and while an interrupt handler runs.
+// - Each call also lets the hardware catch up: readings, interrupts, reports.
+// - A sketch that makes no calls, such as `for (;;);`, is helped by a thread of its
+//   own, `hardware`. It sends what the sketch has printed and written to its pins. For
+//   interrupts and other tasks it stops the sketch's thread with a signal, so they
+//   never run at the same time as code that does not expect it. Windows has no such
+//   signals, so there both wait until the sketch makes a call, and a notice says so.
+//
+// The sketch's global variables may call all this too, before main(). So this file is
+// linked where its own variables are created first, and nothing here waits before
+// `begun`, because time stands still until then.
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+#endif
 
 #include "Arduino.h"
 #include "WiFi.h"
@@ -20,40 +69,336 @@ using Clock = std::chrono::steady_clock;
 
 static const Clock::time_point started = Clock::now();
 
+namespace {
 struct PinState {
-  int mode = 0, level = 0, mv = 0, bits = 8;
-  bool sensed = false;
+  // `latch` is what the sketch writes, `level` what the circuit does to the pin.
+  int mode = 0, latch = 0, level = 0, mv = 0, bits = 8;
   uint32_t duty = 0;
   double hz = 1000;
-  bool pwm = false, dirty = false;
+  bool pwm = false, dirty = false, sensed = false;
+  // The PWM channel the pin follows, when the sketch works with channels.
+  int channel = -1;
+  double dac = -1;
+  // The number of the M line that made this an input, and whether nobody read it since.
+  unsigned asked = 0;
+  bool unread = false;
   // Share of time spent high since the last report, for pins toggled quickly.
-  int64_t since = 0, high = 0, reported = 0;
+  int64_t since = 0, high = 0, reported = 0, rose = 0;
   int toggles = 0;
-  unsigned long echo = 0;
-  std::function<void()> handler;
+  // A distance sensor's answer in microseconds, the pin that asks for it, and the
+  // pulse that runs: its start and length, and whether the next edge is 1 up, 2 down.
+  int64_t echo = 0, echoAt = 0, pulse = 0;
+  int trigger = -1, stage = 0;
+  std::shared_ptr<std::function<void()>> handler;
   int edge = 0;
-};
-static PinState pins[64];
-static int channelPin[16], analogBits = 12, pwmBits = 8, pwmHz = 1000;
-static struct { double hz = 5000; int bits = 8; } channels[16];
 
-// One task runs at a time. Whoever waits lets go of the lock.
-static std::mutex running;
-static std::mutex inboxLock;
-static std::vector<std::string> inbox;
+  bool output() const { return (mode & 0x03) == 0x03; }
+  // An open-drain output lets go of the pin to make it high.
+  bool released() const { return mode & 0x10 && latch; }
+  bool driven() const { return output() && !released() && !pwm && dac < 0; }
+  int read() const { return driven() ? latch : level; }
+};
+}
+static PinState pins[64];
+static int analogBits = 12, pwmBits = 8, pwmHz = 1000;
+static struct { double hz = 5000; int bits = 8; uint32_t duty = 0; bool used = false; } channels[16];
+
+namespace {
+struct Task {
+#ifndef _WIN32
+  pthread_t thread{};
+#endif
+  // Above zero while in this file. Read by the task's own signal handler.
+  std::atomic<int> inside{0}, halted{0};
+  // When the hardware thread last looked: the calls so far, and processor time.
+  uint64_t calls = 0;
+  int64_t cpu = 0;
+  // Whether it was stopped in a library, and how often that was put off.
+  bool away = false;
+  int dodged = 0;
+  // `ending` once it was told that it is deleted.
+  bool killed = false, ending = false, over = false;
+  // Notifications it has not taken.
+  uint32_t given = 0;
+};
+}
+// `outsider` stands for threads that are no task, such as the one with the hardware.
+static Task arduino, outsider;
+static thread_local Task *current = &outsider;
+// How deep the task is in noInterrupts() and portENTER_CRITICAL().
+static thread_local int critical = 0;
+static thread_local int64_t criticalFrom = 0;
+static Task *holder = nullptr;
+static std::deque<Task *> queue;
+static std::condition_variable turns;
+// Tasks that want to run, and deleted or stray ones that the next call must sort out.
+static std::atomic<int> waiting{0}, irregular{0};
+static int64_t slice = 0;
+
+static std::mutex chip;
+static std::atomic<uint64_t> calls{0};
+static std::mutex mailLock;
+static std::condition_variable delivered;
+static std::vector<std::string> mail;
+static std::atomic<bool> mailed{false};
 static std::string serialIn;
-static std::string out;
-static int64_t lastReport = 0;
-static bool inHandler = false;
+// Lines for Solder, and what the sketch prints. Apart, so that no line is torn.
+static std::string out, text;
+static int64_t lastReport = 0, written = 0;
+// The M lines sent, and those that the readings since the last K and T line know.
+static unsigned modes = 0, known = 0, settled = 0;
+// Pins with an interrupt, those whose handler still has to run, and those with an echo.
+static uint64_t handlers = 0, raised = 0, echoing = 0;
+static bool handling = false;
+static thread_local bool inHandler = false;
 
 HardwareSerial Serial(0), Serial1(1), Serial2(2);
 EspClass ESP;
 WiFiClass WiFi;
-TwoWire Wire, Wire1;
+TwoWire Wire(0), Wire1(1);
 
 static bool valid(int pin) { return pin >= 0 && pin < 64; }
-int64_t esp_timer_get_time() {
-  return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count();
+
+// The sketch's clock, in nanoseconds. It stops at `granted`, where the physics end
+// so far. On a busy computer both then slow down together. With a clock that ran
+// on, the sketch would see motors stall whenever Solder had to wait for the processor.
+// It starts with the first step of the physics.
+static std::atomic<int64_t> granted{0}, lost{0}, reached{0};
+// How long ago the interrupt that is being handled was due.
+static int64_t overdue = 0;
+// The latest time the sketch was told.
+static int64_t told = 0;
+
+// Time this thread spent on the processor. On a busy computer much more passes.
+static int64_t worked() {
+#ifdef _WIN32
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
+#else
+  timespec c;
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c);
+  return c.tv_sec * 1000000000ll + c.tv_nsec;
+#endif
+}
+static int64_t wall() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count(); }
+static int64_t raise(std::atomic<int64_t> &a, int64_t to) {
+  int64_t old = a;
+  while (old < to && !a.compare_exchange_weak(old, to)) {}
+  return std::max(old, to);
+}
+// Any thread may ask. While another one raises `lost`, this can be a little early.
+static int64_t rough() {
+  int64_t now = wall(), limit = granted, gone = lost;
+  if (now - gone <= limit) return now - gone;
+  raise(lost, now - limit);
+  return limit;
+}
+// For the sketch, whose time never goes back.
+static int64_t nanos() { return raise(reached, rough()); }
+// The time in the handler of an interrupt is the one it was due.
+static int64_t stamp() { return nanos() - (inHandler ? overdue : 0); }
+static int64_t tell(int64_t now) { return told = std::max(told, now); }
+// What the sketch left out of its time by itself, and how much of that is reported.
+static std::atomic<int64_t> omitted{0};
+static int64_t admitted = 0;
+static void omit(int64_t time) { lost += time, omitted += time; }
+// The end after one more step. Each step gives the sketch as much time as it took in the
+// physics, or it would see motors turn too fast. When steps come late and then all at
+// once, the sketch skips ahead: readings from too far in its future are worse than a
+// gap. Before the sketch starts, steps that nobody saw are dropped instead.
+// Runs on the thread that reads stdin.
+static std::atomic<bool> begun{false};
+static std::atomic<unsigned> steps{0};
+static int64_t extended(int64_t us, int64_t paused) {
+  int64_t step = us * 1000, limit = granted, latest = rough() + step * 5 / 2;
+  steps++;
+  if (!begun) return std::max(limit, std::min(limit + step, latest));
+  latest += std::max<int64_t>(0, omitted - paused * 1000);
+  if (limit + step > latest) lost -= limit + step - latest;
+  return limit + step;
+}
+
+// ---- Tasks ----
+
+enum { ForHandler = 1, ForTurn, Stray, Gone };
+namespace {
+struct TaskEnd {};
+}
+
+// `chip` is held for all of these.
+static void pass() {
+  holder = nullptr;
+  if (queue.empty()) return;
+  holder = queue.front();
+  queue.pop_front();
+  slice = wall();
+  int halted = ForTurn, stray = Stray;
+  // A task that was stopped in the middle of its code wakes in its signal handler.
+  if (holder->halted.compare_exchange_strong(halted, 0)) return void(waiting--);
+  // One that woke by itself runs on, now in its turn. As a stray it could not be stopped.
+  if (holder->halted.compare_exchange_strong(stray, 0)) irregular--, waiting--;
+  turns.notify_all();
+}
+static void await(Task *t) {
+  std::unique_lock<std::mutex> l(chip, std::adopt_lock);
+  turns.wait(l, [&] { return holder == t; });
+  l.release();
+}
+static void take(Task *t) {
+  if (!holder && queue.empty()) {
+    holder = t, slice = wall();
+  } else {
+    queue.push_back(t);
+    await(t);
+  }
+}
+// Ends the current task, which has the turn. The exception frees its thread. When the
+// sketch has swallowed that with catch (...), the thread stands still for good instead.
+static void checkKilled(Task *t) {
+  if (!t->killed) return;
+  if (!t->ending) {
+    t->ending = true;
+    throw TaskEnd{};
+  }
+  t->killed = false, t->over = true, irregular--;
+  pass();
+  chip.unlock();
+  for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
+}
+static void idle(int64_t us) {
+  if (inHandler) return;
+  Task *t = current;
+  if (t != &outsider) pass();
+  chip.unlock();
+  std::this_thread::sleep_for(std::chrono::microseconds(us));
+  // Said before the lock is taken, so that a sketch that keeps calling makes room.
+  waiting++;
+  chip.lock();
+  if (t != &outsider) take(t);
+  waiting--;
+  checkKilled(t);
+}
+
+// Every function that the sketch calls holds one.
+namespace {
+struct Call {
+  Task *t = current;
+  Call() {
+    t->inside++;
+    calls.fetch_add(1, std::memory_order_relaxed);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    chip.lock();
+    if (irregular && t != &outsider && !inHandler) sortOut();
+  }
+  ~Call() {
+    chip.unlock();
+    leave();
+  }
+  void leave() {
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    t->inside--;
+  }
+  void sortOut() {
+    if (t->halted == Stray && holder != t) await(t);
+    try {
+      checkKilled(t);
+    } catch (TaskEnd) {
+      chip.unlock();
+      leave();
+      throw;
+    }
+  }
+};
+}
+
+// What the scope sees of a pin.
+namespace {
+struct Signal {
+  char kind = 'i';
+  double a = 0, b = 0;
+  bool operator==(const Signal &o) const { return kind == o.kind && a == o.a && b == o.b; }
+};
+}
+namespace {
+struct Change {
+  int64_t at;
+  int pin;
+  Signal to;
+};
+}
+static uint64_t watched = 0;
+static unsigned watchNumber = 0;
+// `before` holds the states ahead of the first change, `latest` those after the last.
+static Signal before[64], latest[64];
+static std::deque<Change> changes;
+static int64_t changesFrom = 0, noted = 0;
+static bool fresh = false;
+
+static Signal signal(const PinState &p) {
+  if (p.pwm) return {'p', std::min(1.0, p.duty / (double)(1u << p.bits)), p.hz};
+  if (p.dac >= 0) return {'v', p.dac};
+  if (p.driven()) return {'o', (double)p.latch};
+  return {p.mode & 0x04 ? 'u' : p.mode & 0x08 ? 'd' : 'i', (double)p.level};
+}
+static void noteWatched(int pin, int64_t at) {
+  Signal now = signal(pins[pin]);
+  if (now == latest[pin]) return;
+  latest[pin] = now;
+  noted = std::max(noted, at);
+  changes.push_back({noted, pin, now});
+  // Enough for half a million edges a second. Beyond that only the newest are kept.
+  if (changes.size() > 2048) {
+    Change &c = changes.front();
+    before[c.pin] = c.to, changesFrom = c.at, fresh = true;
+    changes.pop_front();
+  }
+}
+// To be called after everything that changes a pin.
+static inline void note(int pin, int64_t at) { if (watched >> pin & 1) noteWatched(pin, at); }
+
+static void watch(const char *order) {
+  unsigned long long mask = 0;
+  if (sscanf(order, "%u %llx", &watchNumber, &mask) != 2) return;
+  watched = mask, fresh = true;
+  changes.clear();
+  changesFrom = noted = std::max(noted, rough());
+  for (int i = 0; i < 64; i++) before[i] = latest[i] = signal(pins[i]);
+}
+
+// Like "%.*f", which takes a lock on some systems. A task that was stopped while it held
+// that would keep this thread waiting.
+namespace {
+struct Fixed {
+  char text[40];
+  Fixed(double v, int digits) {
+    long long scale = 1;
+    for (int i = 0; i < digits; i++) scale *= 10;
+    long long all = llround(std::min(std::abs(v), 1e9) * scale);
+    snprintf(text, sizeof text, "%s%lld.%0*lld", v < 0 ? "-" : "", all / scale, digits, all % scale);
+  }
+};
+}
+
+static void reportChanges(int64_t now) {
+  if (!watched) return;
+  noted = std::max(noted, now);
+  char b[96];
+  snprintf(b, sizeof b, "\n\x01G %u %lld %d", watchNumber, (long long)noted, fresh);
+  out += b;
+  int64_t last = 0;
+  auto add = [&](int64_t at, int pin, const Signal &s) {
+    int n = snprintf(b, sizeof b, " %lld %d ", (long long)(at - last), pin);
+    if (s.kind == 'p') snprintf(b + n, sizeof b - n, "p%s@%s", Fixed(s.a, 8).text, Fixed(s.b, 3).text);
+    else if (s.kind == 'v') snprintf(b + n, sizeof b - n, "v%s", Fixed(s.a, 3).text);
+    else if (s.kind == 'o') snprintf(b + n, sizeof b - n, "%d", (int)s.a);
+    else snprintf(b + n, sizeof b - n, "%c%d", s.kind, (int)s.a);
+    out += b, last = at;
+  };
+  if (fresh)
+    for (int i = 0; i < 64; i++)
+      if (watched >> i & 1) add(changesFrom, i, before[i]);
+  for (auto &c : changes) add(c.at, c.pin, c.to), before[c.pin] = c.to;
+  out += "\n";
+  changes.clear(), changesFrom = noted, fresh = false;
 }
 
 static void sendf(const char *format, ...) {
@@ -62,238 +407,795 @@ static void sendf(const char *format, ...) {
   va_start(a, format);
   vsnprintf(b, sizeof b, format, a);
   va_end(a);
-  // Control lines must start on their own line, even after a print() without newline.
-  out += "\n\x01";
+  out += "\x01";
   out += b;
   out += "\n";
 }
 
 static void settle(PinState &p, int64_t now) {
-  if (p.level) p.high += now - p.since;
+  if (p.latch) p.high += now - p.since;
   p.since = now;
 }
 
-static void report(bool force) {
-  int64_t now = esp_timer_get_time();
-  if (!force && now - lastReport < 2000) return;
-  lastReport = now;
+// What the sketch prints without Serial, such as with printf(), comes back here through a
+// pipe and joins the rest. On its own way to Solder, a part of a line would end up in the
+// middle of a message. Windows has no such pipe. There each message starts a new line.
+static int solder = 1, printed = -1;
+#ifndef _WIN32
+static struct Pipe {
+  // Less than a pipe holds, so that fflush() never has to wait for someone who reads.
+  char buffer[4096];
+  Pipe() {
+    int ends[2];
+    if (pipe(ends)) return;
+    solder = dup(1), printed = ends[0];
+    dup2(ends[1], 1);
+    close(ends[1]);
+    fcntl(printed, F_SETFL, O_NONBLOCK);
+    setvbuf(stdout, buffer, _IOFBF, sizeof buffer);
+  }
+} standard;
+#endif
+
+// Not through stdout, which a task that is stopped in printf() may have locked.
+static void put(const char *data, size_t n) {
+#ifdef _WIN32
+  fputc('\n', stdout);
+  fwrite(data, 1, n, stdout);
+  fflush(stdout);
+#else
+  while (n) {
+    ssize_t done = write(solder, data, n);
+    if (done < 0 && errno != EINTR) return;
+    if (done > 0) data += done, n -= done;
+  }
+#endif
+}
+
+static void append(const char *data, size_t n, int64_t now) {
+  for (size_t i = 0; i < n; i++)
+    if (data[i] != 1 && data[i] != '\r') text += data[i];
+  written = now;
+}
+static void gather(int64_t now) {
+#ifdef _WIN32
+  fflush(stdout);
+#else
+  char b[4096];
+  // At most what the pipe holds, or a task that keeps printing would keep this going.
+  auto drain = [&] { for (ssize_t n, i = 0; i < 16 && (n = read(printed, b, sizeof b)) > 0; i++) append(b, n, now); };
+  drain();
+  // Unless a task was stopped in the middle of printing.
+  if (ftrylockfile(stdout)) return;
+  fflush(stdout);
+  funlockfile(stdout);
+  drain();
+#endif
+}
+static void say(const char *data, size_t n, int64_t now) {
+  gather(now);
+  append(data, n, now);
+}
+
+static void report(int64_t now, bool force = false) {
+  int64_t us = now / 1000;
+  if (!force && us - lastReport < 2000 && text.size() < 16384) return;
+  lastReport = us;
+  gather(now);
   for (int i = 0; i < 64; i++) {
     PinState &p = pins[i];
     if (!p.dirty) continue;
     p.dirty = false;
     if (p.pwm) {
-      sendf("W %d %.6f %.1f", i, std::min(1.0, p.duty / (double)(1u << p.bits)), p.hz);
-    } else {
-      settle(p, now);
-      double span = now - p.reported;
+      sendf("W %d %s %s", i, Fixed(std::min(1.0, p.duty / (double)(1u << p.bits)), 6).text, Fixed(p.hz, 1).text);
+    } else if (p.released()) {
+      p.asked = ++modes;
+      sendf("M %d %d", i, (p.mode & 0x0c) | INPUT);
+    } else if (p.output()) {
+      settle(p, us);
+      double span = us - p.reported;
       bool fast = p.toggles > 1 && span > 0;
-      sendf("W %d %.4f 1000", i, fast ? p.high / span : (double)p.level);
+      sendf("W %d %s %s %d", i, Fixed(fast ? p.high / span : p.latch, 4).text, Fixed(fast ? p.toggles * 5e5 / span : 0, 1).text, p.latch);
       // Once the toggling stops, the plain level must follow.
       p.dirty = fast;
-      p.high = 0, p.toggles = 0, p.reported = now;
+      p.high = 0, p.toggles = 0, p.reported = us;
     }
   }
-  if (!out.empty()) {
-    fwrite(out.data(), 1, out.size(), stdout);
-    fflush(stdout);
-    out.clear();
+  reportChanges(now);
+  if (int64_t more = (omitted - admitted) / 1000; more >= 1000) sendf("L %lld", (long long)more), admitted += more * 1000;
+  // Whole lines, unless the rest does not come.
+  size_t whole = text.rfind('\n') + 1;
+  if (text.size() - whole > 16384 || now - written > 1000000000) whole = text.size();
+  if (whole) {
+    out.append(text, 0, whole);
+    text.erase(0, whole);
+    if (out.back() != '\n') out += '\n';
   }
+  if (!out.empty()) put(out.data(), out.size()), out.clear();
 }
 
-static void fire(int pin, int before, int after) {
+// Runs the handler of an interrupt that was due at `at`. As on the chip, the sketch
+// stands still meanwhile, and the handler may call everything that does not wait.
+static void interrupt(int pin, int64_t at) {
+  raised &= ~(1ull << pin);
+  auto handler = pins[pin].handler;
+  if (!handler) return;
+  // It must not see that it comes late, nor a time before one the sketch has seen.
+  overdue = std::max<int64_t>(0, nanos() - std::max(at, told));
+  handling = inHandler = true;
+  chip.unlock();
+  (*handler)();
+  chip.lock();
+  handling = inHandler = false;
+  overdue = 0;
+}
+// The circuit changes a pin.
+static void edge(int pin, int level, int64_t at) {
   PinState &p = pins[pin];
-  if (!p.handler || before == after) return;
-  if (p.edge == CHANGE || (p.edge == RISING) == (after != 0)) p.handler();
+  if (p.level == level) return;
+  p.level = level;
+  note(pin, at);
+  if (!p.handler || p.output() || !(p.edge == CHANGE || (p.edge == RISING) == (level != 0))) return;
+  if (critical) raised |= 1ull << pin;
+  else interrupt(pin, at);
 }
 
-// Encoder edges arrive from Solder in batches and are played back evenly spaced.
+// Encoder edges arrive from Solder with each step of the physics, and are played
+// back evenly over the time that step allows.
+namespace {
 struct Encoder {
   int b = 0, pending = 0;
+  // The next of the four edges in one turn of A and B.
+  int quarter = 0;
+  bool forwards = false;
   double gap = 0, next = 0;
+  int left() const { return abs(pending) * 4 + (quarter ? 4 - quarter : 0); }
 };
+}
 static std::map<int, Encoder> encoders;
+static double stepEnd = 0;
 
-static void turn() {
-  double now = esp_timer_get_time();
-  for (auto &it : encoders) {
-    Encoder &e = it.second;
-    // After a pause, continue from now instead of catching up in a burst.
-    e.next = std::max(e.next, now - 12000);
-    while (e.pending && e.next <= now) {
-      int way = e.pending > 0 ? 1 : -1;
-      auto set = [](int pin, int v) { int old = pins[pin].level; pins[pin].level = v; fire(pin, old, v); };
+// Plays all edges due by `until`, in their order.
+static void turn(int64_t until) {
+  if (encoders.empty() && !echoing) return;
+  for (;;) {
+    Encoder *first = nullptr;
+    int a = 0, sonar = -1;
+    int64_t at = until + 1;
+    for (auto &it : encoders)
+      if (it.second.left() && (int64_t)(it.second.next * 1000) < at) first = &it.second, a = it.first, at = it.second.next * 1000;
+    for (uint64_t left = echoing; left; left &= left - 1) {
+      int pin = __builtin_ctzll(left);
+      const PinState &p = pins[pin];
+      int64_t next = p.echoAt + (p.stage == 2 ? p.pulse : 0);
+      if (p.stage && next < at) sonar = pin, at = next;
+    }
+    if (sonar >= 0) {
+      PinState &p = pins[sonar];
+      p.stage = p.stage == 1 ? 2 : 0;
+      if (!p.stage && !p.echo) echoing &= ~(1ull << sonar);
+      edge(sonar, p.stage == 2, at);
+    } else if (first) {
+      Encoder &e = *first;
+      if (!e.quarter) {
+        e.forwards = e.pending > 0;
+        e.pending -= e.forwards ? 1 : -1;
+      }
       // Quadrature: B is high at A's rising edge when turning forwards.
-      set(e.b, way > 0);
-      set(it.first, 1);
-      set(e.b, way < 0);
-      set(it.first, 0);
-      e.pending -= way;
+      int pin = e.quarter % 2 ? a : e.b, level = e.quarter == 1 || (e.quarter == 0 && e.forwards) || (e.quarter == 2 && !e.forwards);
+      e.quarter = (e.quarter + 1) % 4;
       e.next += e.gap;
+      edge(pin, level, at);
+    } else {
+      return;
     }
   }
 }
+
+// Changes of the circuit, for after the edges that came before them.
+static std::deque<std::pair<int, int>> flips;
 
 static void receive(const std::string &line) {
   int a, b, n;
+  unsigned count;
+  long long end;
   if (line[0] != 1) {
     serialIn += line;
     serialIn += '\n';
   } else if (sscanf(line.c_str() + 1, "A %d %d", &a, &n) == 2 && valid(a)) {
     PinState &p = pins[a];
-    int before = p.level;
+    // From before the pin was set up this way. Solder sends another one.
+    if ((int)(known - p.asked) < 0) return;
     p.mv = n;
     p.sensed = true;
     // Schmitt trigger: between the thresholds the old level stands.
-    if (p.mode != OUTPUT && !p.pwm) {
-      if (n > 2000) p.level = 1;
-      if (n < 1000) p.level = 0;
-      fire(a, before, p.level);
-    }
+    if (!p.driven() && !p.pwm && !p.echo && (n > 2000 || n < 1000)) flips.push_back({a, n > 2000});
+  } else if (sscanf(line.c_str() + 1, "K %u", &count) == 1) {
+    known = count;
   } else if (sscanf(line.c_str() + 1, "E %d %d %d", &a, &b, &n) == 3 && valid(a) && valid(b)) {
     Encoder &e = encoders[a];
     e.b = b;
+    if (!e.left()) e.next = std::max(e.next, stepEnd);
     e.pending += n;
-    // Slightly slower than they arrive, so edges flow evenly between messages.
-    e.gap = e.pending ? 12000.0 / abs(e.pending) : 0;
-  } else if (sscanf(line.c_str() + 1, "P %d %d", &a, &n) == 2 && valid(a)) {
-    pins[a].echo = n;
+  } else if (sscanf(line.c_str() + 1, "T %lld", &end) == 1) {
+    for (auto &it : encoders) {
+      Encoder &e = it.second;
+      if (e.left()) e.gap = std::max(0.0, (end - e.next) / e.left());
+    }
+    stepEnd = end, settled = known;
+  } else if (sscanf(line.c_str() + 1, "P %d %d %d", &a, &n, &b) == 3 && valid(a)) {
+    PinState &p = pins[a];
+    p.echo = n, p.trigger = b;
+    if (n) echoing |= 1ull << a;
+    else if (!p.stage) echoing &= ~(1ull << a);
+  } else if (line[1] == 'S') {
+    watch(line.c_str() + 2);
   }
 }
-
-static void pump() {
-  if (inHandler) return;
-  inHandler = true;
+static void collect() {
   std::vector<std::string> lines;
   {
-    std::lock_guard<std::mutex> l(inboxLock);
-    lines.swap(inbox);
+    std::lock_guard<std::mutex> l(mailLock);
+    lines.swap(mail);
+    mailed = false;
   }
-  for (auto &l : lines)
-    if (!l.empty()) receive(l);
-  turn();
-  report(false);
-  inHandler = false;
+  for (auto &l : lines) receive(l);
 }
 
-static void idle(int64_t us) {
-  if (inHandler) return;
-  running.unlock();
-  std::this_thread::sleep_for(std::chrono::microseconds(us));
-  running.lock();
+// ---- What the sketch switches by itself ----
+
+static void drive(int pin, uint32_t duty, double hz, int bits, int64_t at) {
+  PinState &p = pins[pin];
+  if (p.pwm && p.duty == duty && p.hz == hz && p.bits == bits) return;
+  p.pwm = true, p.mode = OUTPUT, p.duty = duty, p.hz = hz, p.bits = bits, p.dirty = true, p.dac = -1;
+  note(pin, at);
 }
 
-void delay(unsigned long ms) {
-  int64_t end = esp_timer_get_time() + (int64_t)ms * 1000;
+// As in the ESP32 core, tones wait in a queue and end by themselves. Zero hertz stops one.
+namespace {
+struct Tone {
+  int pin = -1;
+  unsigned hz = 0;
+  int64_t length = 0, at = 0;
+};
+}
+static std::deque<Tone> tones;
+static Tone playing;
+static int64_t toneEnd = 0;
+
+static void silence(int pin, int64_t at) {
+  PinState &p = pins[pin];
+  if (p.pwm) drive(pin, 0, p.hz, p.bits, at);
+}
+static void music(int64_t now) {
+  for (;;) {
+    if (playing.length) {
+      if (toneEnd > now) return;
+      silence(playing.pin, toneEnd);
+      playing.length = 0;
+    }
+    if (tones.empty()) return;
+    playing = tones.front();
+    tones.pop_front();
+    int64_t at = std::max(toneEnd, playing.at);
+    if (playing.hz) drive(playing.pin, 512, playing.hz, 10, at);
+    else silence(playing.pin, at);
+    if (playing.length) toneEnd = at + playing.length;
+  }
+}
+
+// ---- The hardware goes on ----
+
+// Lets it catch up with the clock. `chip` is held, and the sketch stands still.
+static void serve(int64_t now) {
+  if (handling) return;
+  if (mailed) collect();
+  // Counts belong to a time, so edges wait for the end of a short critical section.
+  // In a long one they are lost to a handler that is already due, as on the chip. A
+  // computer that pauses this program in the middle of a short one makes it no longer.
+  if (!critical || worked() - criticalFrom > 1000000) {
+    turn(now);
+    while (!flips.empty()) {
+      auto f = flips.front();
+      flips.pop_front();
+      edge(f.first, f.second, now);
+    }
+  }
+  if (!critical)
+    while (raised) interrupt(__builtin_ctzll(raised), now);
+  music(now);
+  report(now);
+}
+
+// To be called by everything the sketch calls. Returns the time the hardware is at.
+// Sketches divide counts by time, so both must be from the same moment, however long
+// the computer makes this program wait in between.
+static int64_t pump(int64_t now = nanos()) {
+  if (inHandler) return tell(now - overdue);
+  serve(now);
+  if (waiting && !critical && wall() - slice > 1000000) {
+    // On a chip the other tasks run meanwhile, on the other core or in turns.
+    idle(20);
+    return pump();
+  }
+  return tell(now);
+}
+
+#ifdef _WIN32
+static bool stoppable = false;
+static bool halt(Task *, bool) { return false; }
+#else
+static bool stoppable = true;
+enum { Nobody, IfSpinning, Anyway, Halted, Refused };
+static std::atomic<int> order{Nobody};
+static std::atomic<uint64_t> beat{0};
+
+// Whether a task was interrupted in the sketch's own code. In a library it may hold a
+// lock that others need, such as the one of malloc(), or be in the middle of an exception.
+static uintptr_t codeFrom = 0, codeEnd = 0;
+#ifdef __linux__
+extern "C" char __executable_start, etext;
+#endif
+static void findCode() {
+#if defined(__APPLE__)
+  unsigned long size = 0;
+  codeFrom = (uintptr_t)getsegmentdata(&_mh_execute_header, "__TEXT", &size), codeEnd = codeFrom + size;
+#elif defined(__linux__)
+  codeFrom = (uintptr_t)&__executable_start, codeEnd = (uintptr_t)&etext;
+#endif
+}
+static bool ownCode(void *context) {
+  auto *machine = &((ucontext_t *)context)->uc_mcontext;
+  uintptr_t at = 0;
+#if defined(__APPLE__)
+#if defined(__aarch64__)
+  at = __darwin_arm_thread_state64_get_pc((*machine)->__ss);
+#elif defined(__x86_64__)
+  at = (*machine)->__ss.__rip;
+#endif
+#elif defined(__linux__)
+#if defined(__aarch64__)
+  at = machine->pc;
+#elif defined(__x86_64__)
+  at = machine->gregs[REG_RIP];
+#endif
+#endif
+  (void)machine;
+  return !at || (at >= codeFrom && at < codeEnd);
+}
+
+// Runs on the thread of the task that is to stop, in the middle of the sketch's code.
+static void onStop(int, siginfo_t *, void *context) {
+  int want = order, old = errno;
+  Task *t = current;
+  if (t == &outsider || (want != IfSpinning && want != Anyway)) return;
+  int64_t cpu = worked();
+  uint64_t n = calls;
+  if (n != t->calls) t->calls = n, t->cpu = cpu;
+  // Time on the processor, because on a busy computer the sketch may just be waiting for
+  // that. An interrupt between its micros() and its count would then give a wrong speed.
+  bool yes = !t->inside && !critical && !t->halted && (want == Anyway || cpu - t->cpu > 1000000);
+  // Rather a little later than in a library, unless it spends all its time there.
+  t->away = yes && !ownCode(context);
+  if (t->away && ++t->dodged < 200) yes = false;
+  if (yes) t->halted = ForHandler, t->dodged = 0;
+  if (!order.compare_exchange_strong(want, yes ? Halted : Refused) && yes) t->halted = 0;
+  // Stopped inside malloc(), it would block whoever needs memory. So it does not wait
+  // forever, but runs on until its next call when the others make no progress. Long gaps
+  // count little, because then the computer was asleep or busy, and the others were too.
+  int64_t stuck = 0, last = wall();
+  uint64_t seen = beat;
+  for (int why; yes && (why = t->halted) != 0;) {
+    if (why == Gone) {
+      pause();
+      continue;
+    }
+    bool turn = why == ForTurn;
+    int64_t now = wall();
+    stuck += std::min<int64_t>(now - last, 1000000), last = now;
+    if (turn && beat != seen) seen = beat, stuck = 0;
+    if (stuck > 300000000) {
+      if (turn) irregular++;
+      if (t->halted.compare_exchange_strong(why, turn ? Stray : 0)) break;
+      if (turn) irregular--;
+    }
+    timespec nap = {0, 50000};
+    nanosleep(&nap, nullptr);
+  }
+  errno = old;
+}
+
+// Stops the task where it is, unless it is not a good moment.
+static bool tryHalt(Task *t, bool anyway) {
+  order = anyway ? Anyway : IfSpinning;
+  if (pthread_kill(t->thread, SIGURG)) return order = Nobody, stoppable = false;
+  int64_t from = wall();
+  while (order < Halted && wall() - from < 20000000) std::this_thread::sleep_for(std::chrono::microseconds(20));
+  return order.exchange(Nobody) == Halted;
+}
+// Code that works with text is in a library most of the time, so this looks more than once.
+static bool halt(Task *t, bool anyway) {
+  t->away = false;
+  for (int i = 0; i < 100; i++) {
+    if (tryHalt(t, anyway)) return true;
+    if (!t->away) return false;
+    std::this_thread::sleep_for(std::chrono::microseconds(20));
+  }
+  return false;
+}
+
+// The last words of a sketch that crashes. They often say why.
+static void onCrash(int number) {
+  if (!current->inside && chip.try_lock()) {
+    put(text.data(), text.size());
+    // Without gather(), which needs memory. The crash may have been in malloc().
+    char b[4096];
+    if (ftrylockfile(stdout) == 0) fflush(stdout), funlockfile(stdout);
+    for (ssize_t n; (n = read(printed, b, sizeof b)) > 0;) put(b, n);
+    put("\n", 1);
+  }
+  signal(number, SIG_DFL);
+  raise(number);
+}
+#endif
+
+// Ends a deleted task that is stopped in the middle of its code, as on the chip. Not
+// one that may hold the lock of a library, which others would then wait for.
+static bool bury(Task *t, int halted) {
+#ifndef _WIN32
+  if (t->away || !t->halted.compare_exchange_strong(halted, Gone)) return false;
+  if (t->killed) t->killed = false, irregular--;
+  return t->over = true;
+#else
+  return false;
+#endif
+}
+
+// Helps a sketch that makes no calls.
+static void hardware() {
+  uint64_t last = 0;
+  int64_t since = 0;
+  bool noticed = false;
+  for (;;) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#ifndef _WIN32
+    beat++;
+#endif
+    uint64_t n = calls;
+    if (n != last) {
+      last = n, since = wall();
+      continue;
+    }
+    std::lock_guard<std::mutex> l(chip);
+    Task *t = holder;
+    // Nobody is left to run the handlers when the task of loop() was deleted like this.
+    if (!t && !handling && arduino.over) serve(nanos());
+    // Inside a call the sketch does all this by itself, unless a handler does not end.
+    if (calls != n || (t && t->inside && !handling)) continue;
+    bool others = waiting && wall() - slice > 1000000;
+    if (t && !handling && (others || t->killed || (handlers && mailed))) {
+      if (stoppable && halt(t, others && wall() - since > 20000000)) {
+        serve(nanos());
+        int stopped = ForHandler;
+        if (t->killed && bury(t, ForHandler)) {
+          pass();
+        } else if (!waiting) {
+          t->halted.compare_exchange_strong(stopped, 0);
+        } else if (t->halted.compare_exchange_strong(stopped, ForTurn)) {
+          waiting++;
+          queue.push_back(t);
+          pass();
+        }
+        continue;
+      }
+      if (!stoppable && !noticed && wall() - since > 1000000000) {
+        noticed = true;
+        const char *why = "\nSimulator: the sketch has called no Arduino function for a second, so its interrupts and other tasks wait. "
+                          "On a board they would run. Here, put yield() in the loop that waits.\n";
+        say(why, strlen(why), rough());
+      }
+    }
+    int64_t now = rough();
+    if (!handlers && !handling && mailed) collect();
+    if (!handling) music(now);
+    report(now);
+  }
+}
+
+// ---- What the sketch calls ----
+
+int64_t esp_timer_get_time() { Call c; return pump() / 1000; }
+// With `unsigned long` of 64 bits, a count cut to 32 would not wrap in differences.
+unsigned long millis() { Call c; return pump() / 1000000; }
+unsigned long micros() { Call c; return pump() / 1000; }
+void yield() { Call c; pump(); idle(50); }
+
+static void wait(int64_t us) {
+  if (!begun) return;
+  int64_t now = pump(), end = now + us * 1000;
   do {
-    pump();
-    int64_t left = end - esp_timer_get_time();
-    idle(constrain(left, (int64_t)50, (int64_t)1000));
-  } while (!inHandler && esp_timer_get_time() < end);
+    idle(constrain((end - now) / 1000, (int64_t)50, (int64_t)1000));
+    now = pump();
+  } while (!inHandler && now < end);
 }
+void delay(unsigned long ms) { Call c; wait((int64_t)ms * 1000); }
+
 void delayMicroseconds(unsigned us) {
-  int64_t end = esp_timer_get_time() + us;
-  while (esp_timer_get_time() < end) {
+  Call c;
+  if (!begun) return;
+  int64_t last = stamp(), end = last + (int64_t)us * 1000, pumped = last;
+  chip.unlock();
+  while (last < end) {
+    int64_t now = std::max(last, rough() - (inHandler ? overdue : 0));
+    // This loop only pauses when the computer runs something else, or when the
+    // physics are late. Neither belongs in a pulse the sketch times this way.
+    if (now - last > 5000 && !inHandler) omit(now - last - 1000), now = last + 1000;
+    if (now == last && rough() >= granted) std::this_thread::sleep_for(std::chrono::microseconds(50));
+    last = now;
+    // Interrupts and other tasks do not wait for the end of a long one.
+    if (now - pumped > 100000 && now < end && !inHandler) {
+      chip.lock();
+      pump();
+      last = pumped = rough();
+      chip.unlock();
+    }
   }
+  chip.lock();
   pump();
 }
-void yield() { pump(); idle(50); }
-unsigned long millis() { pump(); return (uint32_t)(esp_timer_get_time() / 1000); }
-unsigned long micros() { pump(); return (uint32_t)esp_timer_get_time(); }
+
+// Critical sections stop the interrupts and the other tasks.
+void solderCritical(int depth) {
+  Call c;
+  if (inHandler) return;
+  pump();
+  if (!critical) criticalFrom = worked();
+  critical = depth ? std::max(0, critical + depth) : 0;
+  // What had to wait runs at once, before the sketch goes on.
+  if (!critical) pump();
+}
+void noInterrupts() { solderCritical(1); }
+void interrupts() { solderCritical(0); }
 
 void pinMode(int pin, int mode) {
-  if (!valid(pin)) return;
-  pins[pin].mode = mode;
-  pins[pin].pwm = false;
-  if (mode == INPUT_PULLUP) pins[pin].level = 1;
-  sendf("M %d %d", pin, mode);
-}
-void digitalWrite(int pin, int value) {
-  // As on the chip, writing to a pin that is not an output does nothing useful.
-  if (!valid(pin) || (pins[pin].mode & 0x03) != 0x03) return;
-  PinState &p = pins[pin];
-  int level = value != 0;
-  if (level != p.level || p.pwm) {
-    settle(p, esp_timer_get_time());
-    p.level = level;
-    p.pwm = false;
-    p.toggles++;
-    p.dirty = true;
+  Call c;
+  PinState &p = pins[valid(pin) ? pin : 0];
+  if (valid(pin) && (p.mode != mode || p.pwm || p.dac >= 0)) {
+    int64_t at = stamp();
+    bool before = p.driven();
+    p.unread = !p.mode && (mode & 0x03) != 0x03;
+    p.mode = mode, p.pwm = false, p.dac = -1;
+    p.since = p.reported = at / 1000, p.high = 0, p.toggles = 0;
+    // What was written before still has to reach Solder, but as part of this line.
+    p.dirty = false;
+    if (p.driven()) {
+      modes++;
+      sendf("M %d %d %d", pin, OUTPUT, p.latch);
+    } else {
+      p.asked = ++modes;
+      // Until the circuit answers, a pin keeps its charge or follows its resistor.
+      if (before) p.level = p.latch;
+      if (mode & 0x04) p.level = 1;
+      if (mode & 0x08) p.level = 0;
+      sendf("M %d %d", pin, (mode & 0x0c) | INPUT);
+    }
+    note(pin, at);
   }
   pump();
 }
-int digitalRead(int pin) { pump(); return valid(pin) ? pins[pin].level : 0; }
 
-uint32_t analogReadMilliVolts(int pin) { pump(); return valid(pin) ? constrain(pins[pin].mv, 0, 3300) : 0; }
-int analogRead(int pin) { return analogReadMilliVolts(pin) * ((1 << analogBits) - 1) / 3300; }
-void analogReadResolution(int bits) { analogBits = constrain(bits, 9, 16); }
-int touchRead(int pin) { pump(); return valid(pin) && pins[pin].sensed && pins[pin].mv < 500 ? 10 : 60; }
+// The first look at an input waits until the circuit has seen how it is set up, or a
+// button held at the start would not count. A chip needs no time for that, so the
+// sketch's clock does not run on either.
+static void look(int pin) {
+  PinState &p = pins[pin];
+  if (!p.unread || inHandler || !begun) return;
+  p.unread = false;
+  int64_t before = rough(), from = wall();
+  report(before, true);
+  while ((int)(settled - p.asked) < 0 && wall() - from < 5000000000) {
+    chip.unlock();
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+    chip.lock();
+    if (mailed) collect();
+  }
+  omit(std::max<int64_t>(0, rough() - before));
+  // Not an edge, so no interrupt.
+  if (!p.echo && !p.driven() && (p.mv > 2000 || p.mv < 1000)) p.level = p.mv > 2000;
+}
 
-static void pwm(int pin, uint32_t duty) {
+void digitalWrite(int pin, int value) {
+  Call c;
   if (!valid(pin)) return;
   PinState &p = pins[pin];
-  if (p.pwm && p.duty == duty) return;
-  p.pwm = true, p.mode = OUTPUT, p.duty = duty, p.dirty = true;
-  pump();
+  int latch = value != 0;
+  int64_t now = nanos(), at = now - (inHandler ? overdue : 0);
+  // As on the chip, an input keeps what is written for when it becomes an output.
+  if (!p.output()) {
+    p.latch = latch;
+  } else if (latch != p.latch || p.pwm || p.dac >= 0) {
+    settle(p, at / 1000);
+    p.latch = latch, p.pwm = false, p.dac = -1;
+    note(pin, at);
+    p.toggles++;
+    p.dirty = true;
+    if (latch) p.rose = at;
+    // A short pulse makes the distance sensors on this pin measure.
+    else if (echoing && at - p.rose > 2000 && at - p.rose < 5000000)
+      for (uint64_t left = echoing; left; left &= left - 1) {
+        PinState &e = pins[__builtin_ctzll(left)];
+        if (e.trigger == pin && e.echo && !e.stage) e.stage = 1, e.echoAt = at + 400000, e.pulse = e.echo * 1000;
+      }
+  }
+  pump(now);
 }
+int digitalRead(int pin) {
+  Call c;
+  if (!valid(pin)) return 0;
+  look(pin);
+  pump();
+  return pins[pin].read();
+}
+
+static int millivolts(int pin) {
+  if (!valid(pin)) return 0;
+  look(pin);
+  pump();
+  return constrain(pins[pin].mv, 0, 3300);
+}
+uint32_t analogReadMilliVolts(int pin) { Call c; return millivolts(pin); }
+int analogRead(int pin) { Call c; return millivolts(pin) * ((1 << analogBits) - 1) / 3300; }
+void analogReadResolution(int bits) { analogBits = constrain(bits, 9, 16); }
+int touchRead(int pin) { Call c; return millivolts(pin) < 500 && valid(pin) && pins[pin].sensed ? 10 : 60; }
+
 bool ledcAttach(int pin, uint32_t hz, int bits) {
+  Call c;
   if (!valid(pin)) return false;
-  pins[pin].hz = hz, pins[pin].bits = bits;
-  pwm(pin, 0);
+  pins[pin].channel = -1;
+  drive(pin, 0, hz, bits, stamp());
+  pump();
   return true;
 }
+// All pins of a channel do the same. `chip` is held.
+static void follow(int ch) {
+  auto &c = channels[ch];
+  c.used = true;
+  int64_t at = stamp();
+  for (int i = 0; i < 64; i++)
+    if (pins[i].channel == ch) drive(i, c.duty, c.hz, c.bits, at);
+  pump();
+}
 double ledcSetup(int ch, double hz, int bits) {
+  Call c;
   if (ch < 0 || ch > 15) return 0;
   channels[ch].hz = hz, channels[ch].bits = bits;
+  follow(ch);
   return hz;
 }
 void ledcAttachPin(int pin, int ch) {
+  Call c;
   if (ch < 0 || ch > 15 || !valid(pin)) return;
-  channelPin[ch] = pin + 1;
-  ledcAttach(pin, channels[ch].hz, channels[ch].bits);
+  pins[pin].channel = ch;
+  follow(ch);
 }
-void ledcDetachPin(int pin) { pwm(pin, 0); }
+// Once a sketch has set up a channel, its number means the channel and not a pin.
+static bool isChannel(int target) { return target >= 0 && target < 16 && channels[target].used; }
 bool ledcWrite(int target, uint32_t duty) {
-  bool channel = target >= 0 && target < 16 && channelPin[target];
-  pwm(channel ? channelPin[target] - 1 : target, duty);
+  Call c;
+  if (isChannel(target)) return channels[target].duty = duty, follow(target), true;
+  if (valid(target)) drive(target, duty, pins[target].hz, pins[target].bits, stamp());
+  pump();
   return true;
 }
+uint32_t ledcRead(int target) {
+  Call c;
+  return isChannel(target) ? channels[target].duty : valid(target) && pins[target].pwm ? pins[target].duty : 0;
+}
+uint32_t ledcWriteTone(int target, uint32_t hz) {
+  Call c;
+  if (isChannel(target)) {
+    auto &ch = channels[target];
+    ch.duty = hz ? 512 : 0, ch.bits = 10;
+    if (hz) ch.hz = hz;
+    follow(target);
+  } else if (valid(target)) {
+    drive(target, hz ? 512 : 0, hz ? hz : pins[target].hz, 10, stamp());
+    pump();
+  }
+  return hz;
+}
+void ledcDetachPin(int pin) {
+  Call c;
+  if (valid(pin)) pins[pin].channel = -1, drive(pin, 0, pins[pin].hz, pins[pin].bits, stamp());
+  pump();
+}
 void analogWrite(int pin, int value) {
+  Call c;
   if (!valid(pin)) return;
-  pins[pin].bits = pwmBits, pins[pin].hz = pwmHz;
   int top = (1 << pwmBits) - 1;
   value = constrain(value, 0, top);
-  pwm(pin, value == top ? top + 1 : value);
+  pins[pin].channel = -1;
+  drive(pin, value == top ? top + 1 : value, pwmHz, pwmBits, stamp());
+  pump();
 }
 void analogWriteResolution(int bits) { pwmBits = bits; }
 void analogWriteFrequency(int hz) { pwmHz = hz; }
-void dacWrite(int pin, int value) { sendf("V %d %.3f", pin, constrain(value, 0, 255) * 3.3 / 255); pump(); }
-void tone(int pin, unsigned hz, unsigned long ms) {
-  ledcAttach(pin, hz, 10);
-  ledcWrite(pin, 512);
-  if (ms) delay(ms), noTone(pin);
+void dacWrite(int pin, int value) {
+  Call c;
+  if (!valid(pin)) return;
+  PinState &p = pins[pin];
+  p.pwm = p.dirty = false, p.dac = constrain(value, 0, 255) * 3.3 / 255;
+  note(pin, stamp());
+  sendf("V %d %s", pin, Fixed(p.dac, 3).text);
+  pump();
 }
-void noTone(int pin) { pwm(pin, 0); }
-void neopixelWrite(int pin, int r, int g, int b) { sendf("N %d %d %d %d", pin, r, g, b); pump(); }
+void tone(int pin, unsigned hz, unsigned long ms) {
+  Call c;
+  if (valid(pin)) tones.push_back({pin, hz, (int64_t)ms * 1000000, stamp()});
+  pump();
+}
+void noTone(int pin) { tone(pin, 0, 0); }
+void neopixelWrite(int pin, int r, int g, int b) { Call c; sendf("N %d %d %d %d", pin, r, g, b); pump(); }
+
+// The sketch waits for its answer here, because `mail` is only read between calls.
+static std::mutex answerLock;
+static std::condition_variable answered;
+static std::string answer;
+
+int solderBus(int sda, int scl, int address, const std::vector<uint8_t> &data, std::vector<uint8_t> &back, size_t want, uint32_t hz) {
+  Call c;
+  static unsigned number = 0;
+  if (!begun) return 4;
+  int64_t start = pump();
+  char head[80], byte[3];
+  std::string expect = "\x01R " + std::to_string(++number) + " ";
+  snprintf(head, sizeof head, "\x01I %u %d %d %d %u ", number, sda, scl, address, (unsigned)want);
+  out += head;
+  for (uint8_t b : data) snprintf(byte, sizeof byte, "%02x", b), out += byte;
+  out += "\n";
+  put(out.data(), out.size());
+  out.clear();
+  int result = 5, used = 0;
+  chip.unlock();
+  {
+    std::unique_lock<std::mutex> l(answerLock);
+    if (answered.wait_for(l, std::chrono::seconds(10), [&] { return answer.compare(0, expect.size(), expect) == 0; }))
+      sscanf(answer.c_str() + expect.size(), "%d %n", &result, &used);
+    for (size_t i = expect.size() + used; used && i + 1 < answer.size(); i += 2)
+      back.push_back(std::stoi(answer.substr(i, 2), nullptr, 16));
+  }
+  chip.lock();
+  // Nine clocks per byte, as on the wire. A silent address ends it after one.
+  size_t bytes = result ? 1 : 1 + data.size() + (want ? 1 + want : 0);
+  int64_t end = start + (int64_t)(9 * bytes * 1000000 / hz) * 1000;
+  for (int64_t left; !inHandler && (left = end - pump()) > 0;) idle(std::min<int64_t>(left / 1000 + 1, 1000));
+  return result;
+}
 
 unsigned long pulseIn(int pin, int state, unsigned long timeout) {
-  pump();
-  if (!valid(pin)) return 0;
-  if (state == HIGH && pins[pin].echo) {
-    unsigned long us = pins[pin].echo;
-    delay(std::min(us, timeout) / 1000);
-    return us <= timeout ? us : 0;
-  }
-  auto wait = [&](int level, int64_t end) {
-    while (digitalRead(pin) != level) {
-      if (esp_timer_get_time() > end) return false;
-      idle(50);
+  Call c;
+  // On a chip nothing comes between this and the call before, such as the trigger.
+  int64_t from = told, end = from + (int64_t)timeout * 1000;
+  if (!valid(pin) || !begun) return 0;
+  PinState &p = pins[pin];
+  look(pin);
+  int64_t now = pump();
+  if (state == HIGH && p.echo) {
+    // To the microsecond, however late the computer lets this program look.
+    for (;; idle(50), now = pump()) {
+      int64_t over = p.echoAt + p.pulse;
+      if (p.echoAt > from && over <= std::min(now, end)) return p.pulse / 1000;
+      if (now >= end || inHandler) return 0;
     }
+  }
+  auto until = [&](int level) {
+    for (; p.read() != level; idle(50), now = pump())
+      if (now > end || inHandler) return false;
     return true;
   };
-  int64_t end = esp_timer_get_time() + timeout;
-  if (!wait(!state, end) || !wait(state, end)) return 0;
-  int64_t from = esp_timer_get_time();
-  return wait(!state, end) ? esp_timer_get_time() - from : 0;
+  if (!until(!state) || !until(state)) return 0;
+  int64_t rose = now;
+  return until(!state) ? (now - rose) / 1000 : 0;
 }
 
 long map(long x, long a, long b, long c, long d) { return b == a ? c : (x - a) * (d - c) / (b - a) + c; }
@@ -304,24 +1206,135 @@ long random(long lo, long hi) { return hi <= lo ? lo : lo + (long)(dice() % (uns
 long random(long hi) { return random(0, hi); }
 
 void attachInterrupt(int pin, std::function<void()> handler, int mode) {
-  if (valid(pin)) pins[pin].handler = handler, pins[pin].edge = mode;
+  Call c;
+  if (!valid(pin)) return;
+  look(pin);
+  pump();
+  pins[pin].handler = std::make_shared<std::function<void()>>(std::move(handler)), pins[pin].edge = mode;
+  handlers |= 1ull << pin, raised &= ~(1ull << pin);
 }
-void detachInterrupt(int pin) { if (valid(pin)) pins[pin].handler = nullptr; }
+void detachInterrupt(int pin) {
+  Call c;
+  if (!valid(pin)) return;
+  pins[pin].handler = nullptr;
+  handlers &= ~(1ull << pin), raised &= ~(1ull << pin);
+}
 
-struct TaskEnd {};
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *, uint32_t, void *arg, UBaseType_t, TaskHandle_t *h, BaseType_t) {
-  if (h) *h = nullptr;
+  // Kept forever, so that a handle to a task that is over stays harmless.
+  Task *t = new Task;
+  if (h) *h = t;
   std::thread([=] {
-    running.lock();
+    current = t;
+#ifndef _WIN32
+    t->thread = pthread_self();
+#endif
+    // The sketch's global variables may start tasks. They run together with setup().
+    while (!begun) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    waiting++;
+    chip.lock();
+    take(t);
+    waiting--;
+    chip.unlock();
     try {
+      yield();
       fn(arg);
     } catch (TaskEnd) {
     }
-    running.unlock();
+    chip.lock();
+    if (t->killed) irregular--;
+    t->over = true;
+    pass();
+    chip.unlock();
   }).detach();
   return pdPASS;
 }
-void vTaskDelete(TaskHandle_t) { throw TaskEnd{}; }
+void vTaskDelete(TaskHandle_t h) {
+  Call c;
+  if (inHandler) return;
+  Task *t = h ? (Task *)h : current;
+  if (t->over) return;
+  if (!t->killed) t->killed = true, irregular++;
+  if (t == current) return checkKilled(t);
+  // One that waits ends at its next turn. One that was stopped in its code gets none.
+  auto place = std::find(queue.begin(), queue.end(), t);
+  if (place != queue.end() && bury(t, ForTurn)) queue.erase(place), waiting--;
+}
+TaskHandle_t xTaskGetCurrentTaskHandle() { return current; }
+
+// ---- Queues, which are also semaphores and mutexes ----
+
+namespace {
+struct Queue {
+  size_t length, size;
+  std::deque<std::vector<uint8_t>> items;
+  // For a mutex that its owner may take again.
+  Task *owner;
+  unsigned depth;
+};
+}
+// Waits until `ready`, or as long as the ticks allow. An interrupt handler cannot wait.
+template <class F> static bool patient(TickType_t ticks, F ready) {
+  int64_t now = pump(), end = now + ticks * 1000000ll;
+  while (!ready()) {
+    if (inHandler || !begun || (ticks != portMAX_DELAY && now >= end)) return false;
+    idle(200);
+    now = pump();
+  }
+  return true;
+}
+QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t size) { return new Queue{length, size, {}, nullptr, 0}; }
+void vQueueDelete(QueueHandle_t q) { Call c; delete (Queue *)q; }
+BaseType_t solderSend(QueueHandle_t h, const void *item, TickType_t ticks, bool front) {
+  Call c;
+  auto q = (Queue *)h;
+  if (!q || !patient(ticks, [&] { return q->items.size() < q->length; })) return pdFALSE;
+  auto from = (const uint8_t *)item;
+  std::vector<uint8_t> copy(from, from + (from ? q->size : 0));
+  if (front) q->items.push_front(copy);
+  else q->items.push_back(copy);
+  return pdTRUE;
+}
+BaseType_t solderReceive(QueueHandle_t h, void *item, TickType_t ticks, bool keep) {
+  Call c;
+  auto q = (Queue *)h;
+  if (!q || !patient(ticks, [&] { return !q->items.empty(); })) return pdFALSE;
+  if (item && q->size) memcpy(item, q->items.front().data(), q->size);
+  if (!keep) q->items.pop_front();
+  return pdTRUE;
+}
+UBaseType_t uxQueueMessagesWaiting(QueueHandle_t q) { Call c; pump(); return q ? ((Queue *)q)->items.size() : 0; }
+UBaseType_t uxQueueSpacesAvailable(QueueHandle_t q) { Call c; pump(); return q ? ((Queue *)q)->length - ((Queue *)q)->items.size() : 0; }
+BaseType_t xQueueReset(QueueHandle_t q) { Call c; if (q) ((Queue *)q)->items.clear(); return pdPASS; }
+
+SemaphoreHandle_t xSemaphoreCreateCounting(UBaseType_t most, UBaseType_t first) {
+  auto q = new Queue{most, 0, {}, nullptr, 0};
+  q->items.resize(std::min(first, most));
+  return q;
+}
+BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t h, TickType_t ticks) {
+  auto q = (Queue *)h;
+  if (q->owner != current && !solderReceive(h, nullptr, ticks, false)) return pdFALSE;
+  q->owner = current, q->depth++;
+  return pdTRUE;
+}
+BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t h) {
+  auto q = (Queue *)h;
+  if (q->owner != current) return pdFALSE;
+  if (--q->depth) return pdTRUE;
+  q->owner = nullptr;
+  return xSemaphoreGive(h);
+}
+
+BaseType_t xTaskNotifyGive(TaskHandle_t h) { Call c; ((Task *)h)->given++; pump(); return pdPASS; }
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks) {
+  Call c;
+  Task *t = current;
+  if (!patient(ticks, [&] { return t->given > 0; })) return 0;
+  uint32_t n = t->given;
+  t->given = clear ? 0 : n - 1;
+  return n;
+}
 void vTaskDelayUntil(TickType_t *last, TickType_t period) {
   *last += period;
   int32_t left = (int32_t)(*last - (TickType_t)millis());
@@ -330,38 +1343,54 @@ void vTaskDelayUntil(TickType_t *last, TickType_t period) {
 
 // Solder restarts the sketch when it exits with this code.
 void EspClass::restart() {
-  report(true);
-  fflush(stdout);
+  chip.lock();
+  say("\n", 1, rough());
+  report(rough(), true);
   std::_Exit(42);
 }
 
-int HardwareSerial::available() { pump(); return port ? 0 : serialIn.size(); }
-int HardwareSerial::peek() { return available() ? (uint8_t)serialIn[0] : -1; }
+int HardwareSerial::available() { Call c; pump(); return port ? 0 : serialIn.size(); }
+int HardwareSerial::peek() { Call c; pump(); return port || serialIn.empty() ? -1 : (uint8_t)serialIn[0]; }
 int HardwareSerial::read() {
-  int c = peek();
-  if (c >= 0) serialIn.erase(0, 1);
+  Call k;
+  pump();
+  if (port || serialIn.empty()) return -1;
+  int c = (uint8_t)serialIn[0];
+  serialIn.erase(0, 1);
   return c;
 }
 size_t HardwareSerial::write(const uint8_t *data, size_t n) {
-  if (port == 0) {
-    for (size_t i = 0; i < n; i++)
-      if (data[i] != 1 && data[i] != '\r') out += (char)data[i];
-    if (out.size() > 16384) report(true);
-  }
+  if (port) return n;
+  Call c;
+  int64_t now = nanos();
+  say((const char *)data, n, now);
+  pump(now);
   return n;
 }
-int Stream::timedRead() {
+int Stream::timedPeek() {
   int64_t end = esp_timer_get_time() + timeout * 1000;
   do {
-    int c = read();
-    if (c >= 0) return c;
+    int c = peek();
+    if (c >= 0 || !begun) return c;
+    Call k;
     idle(200);
   } while (esp_timer_get_time() < end);
   return -1;
 }
+int Stream::timedRead() { return timedPeek() < 0 ? -1 : read(); }
+size_t Stream::readBytes(char *to, size_t n) {
+  size_t i = 0;
+  for (int c; i < n && (c = timedRead()) >= 0;) to[i++] = c;
+  return i;
+}
+size_t Stream::readBytesUntil(char end, char *to, size_t n) {
+  size_t i = 0;
+  for (int c; i < n && (c = timedRead()) >= 0 && c != (uint8_t)end;) to[i++] = c;
+  return i;
+}
 String Stream::readStringUntil(char end) {
   String s;
-  for (int c; (c = timedRead()) >= 0 && c != end;) s += (char)c;
+  for (int c; (c = timedRead()) >= 0 && c != (uint8_t)end;) s += (char)c;
   return s;
 }
 String Stream::readString() {
@@ -369,14 +1398,30 @@ String Stream::readString() {
   for (int c; (c = timedRead()) >= 0;) s += (char)c;
   return s;
 }
-String Stream::readNumber() {
+String Stream::readNumber(bool point) {
   String s;
-  while (peek() >= 0 && !isdigit(peek()) && peek() != '-') read();
-  while (peek() >= 0 && (isdigit(peek()) || peek() == '-' || peek() == '.')) s += (char)timedRead();
+  int c;
+  while ((c = timedPeek()) >= 0 && !isdigit(c) && c != '-') read();
+  while ((c = timedPeek()) >= 0 && (isdigit(c) || (c == '-' && !s.length()) || (c == '.' && point))) s += (char)read();
   return s;
 }
 
 int main() {
+#ifndef _WIN32
+  findCode();
+  struct sigaction stop = {};
+  stop.sa_sigaction = onStop;
+  // Programs ignore this signal unless they ask for it, and waiting calls go on after it.
+  stop.sa_flags = SA_RESTART | SA_SIGINFO;
+  sigaction(SIGURG, &stop, nullptr);
+  for (int number : {SIGSEGV, SIGBUS, SIGFPE, SIGABRT, SIGILL, SIGTRAP}) signal(number, onCrash);
+  arduino.thread = pthread_self();
+#endif
+  current = &arduino;
+  chip.lock();
+  take(current);
+  if (const char *order = getenv("SOLDER_WATCH")) watch(order);
+  chip.unlock();
   std::thread([] {
     std::string line;
     for (int c; (c = getchar()) != EOF;) {
@@ -384,24 +1429,63 @@ int main() {
         line += (char)c;
         continue;
       }
-      std::lock_guard<std::mutex> l(inboxLock);
-      inbox.push_back(line);
+      if (line.compare(0, 2, "\x01R") == 0) {
+        std::lock_guard<std::mutex> l(answerLock);
+        answer.swap(line);
+        line.clear();
+        answered.notify_all();
+        continue;
+      }
+      long long us, paused = 0;
+      int64_t end = 0;
+      if (sscanf(line.c_str(), "\x01T %lld %lld", &us, &paused) >= 1) end = extended(us, paused), line = "\x01T " + std::to_string(end / 1000);
+      std::lock_guard<std::mutex> l(mailLock);
+      mail.push_back(line);
+      mailed = true;
       line.clear();
+      // Only now, so that the clock never passes edges that are still unknown.
+      if (end) granted = end, delivered.notify_all();
     }
     // Solder closed the link, so this process must not linger.
     std::_Exit(0);
   }).detach();
-  running.lock();
+  {
+    // A chip starts in a circuit that is already powered.
+    std::unique_lock<std::mutex> l(mailLock);
+    delivered.wait(l, [] { return granted > 0; });
+  }
+  // The steps from while this program was loading come all at once.
+  for (unsigned n = 0; n != steps;) n = steps, std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  begun = true;
+  chip.lock();
+  collect();
+  for (auto &f : flips) pins[f.first].level = f.second;
+  flips.clear();
+  // Motors that turned before were not seen by anyone.
+  encoders.clear();
+  // Pins that a global variable has set up with an interrupt.
+  for (int i = 0; i < 64; i++)
+    if (handlers >> i & 1) look(i);
+  sendf("B");
+  report(rough(), true);
+  chip.unlock();
+  std::thread(hardware).detach();
   try {
     setup();
     for (;;) {
       loop();
+      Call c;
       pump();
       // A chip spins freely; here a short rest keeps the computer cool.
       idle(100);
     }
   } catch (TaskEnd) {
-    // The Arduino task deleted itself; others keep running.
-    for (;;) idle(1000), pump();
+    // The Arduino task was deleted; others keep running, and so do interrupts.
+    if (arduino.killed) arduino.killed = false, irregular--;
+    for (;;) {
+      Call c;
+      pump();
+      idle(1000);
+    }
   }
 }

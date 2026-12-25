@@ -5,7 +5,8 @@
 //! `ROADMAP.md` for the plan to add one built on rustscape.
 
 use crate::board::Board;
-use crate::circuit::{Circuit, Kind};
+use crate::circuit::{Circuit, End, Kind};
+use crate::i2c::Screen;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Advances a circuit, and whatever its motors move, through time.
@@ -16,6 +17,25 @@ pub trait Engine: Send {
     fn set_pressed(&mut self, buttons: HashSet<u32>);
     /// Advances by `dt` seconds with the sketch's pins held as given.
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed);
+    /// Chooses the terminals that `trace` measures. They stay through `set_circuit`.
+    fn set_probes(&mut self, _ends: &[End]) {}
+    /// The voltages at the probes over `dt` seconds, for the oscilloscope. Unlike
+    /// `step`, this sees every edge: the pins start as given and change at these
+    /// seconds, in order, and `Drive` is always fully on or off. The parts are as
+    /// `step` left them. An engine without this leaves the scope's voltages empty.
+    fn trace(&mut self, _pins: &BTreeMap<u8, Pin>, _changes: &[(f64, u8, Pin)], _dt: f64) -> Vec<Reading> {
+        Vec::new()
+    }
+}
+
+/// The voltages at the probes at one moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    pub at: f64,
+    /// The voltages jumped here. Otherwise they moved evenly since the last reading.
+    pub jump: bool,
+    /// One for each probe. `None` where the probe touches nothing.
+    pub volts: Vec<Option<f64>>,
 }
 
 /// The engine used unless a caller chooses another.
@@ -37,14 +57,14 @@ pub enum Pin {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PartState {
-    /// Brightness, loudness or throttle, 0 to 1.
+    /// Brightness, loudness or throttle, 0 to 1. The I2C bus sets it for its own parts.
     pub level: f32,
     /// Shaft position in degrees.
     pub angle: f32,
     pub rpm: f32,
     /// Amps through the part, averaged over the PWM period.
     pub amps: f32,
-    /// Volts across the part.
+    /// Volts across the part, or between its supply pins. I2C parts only answer with enough of it.
     pub volts: f32,
     pub burnt: bool,
 }
@@ -60,9 +80,25 @@ impl PartState {
             Kind::DcMotor | Kind::EncoderMotor => format!("{:.0} rpm, {}", self.rpm, current(self.amps)),
             Kind::Brushless => format!("{:.0} rpm", self.rpm),
             Kind::Servo => format!("{:.0}°", self.angle),
+            Kind::Oled | Kind::MotionSensor if self.volts < 2.5 => "no power".into(),
+            Kind::Oled if self.level > 0. => format!("on, {:.0}% lit", self.level * 100.),
+            Kind::Oled => "dark".into(),
+            Kind::MotionSensor => if self.level > 0. { "measuring" } else { "asleep" }.into(),
             _ => return None,
         })
     }
+}
+
+/// What the simulator knows about a pin besides its voltage.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Activity {
+    /// The level the sketch gives the pin, or reads from it.
+    pub high: bool,
+    /// Duty 0 to 1, and hertz. Only from the PWM hardware, not for a pin the sketch toggles.
+    pub pwm: Option<(f64, f64)>,
+    pub driven: bool,
+    /// Changed since the last frame, even if it is back where it was.
+    pub moved: bool,
 }
 
 /// Everything the canvas shows for one moment.
@@ -73,6 +109,10 @@ pub struct Frame {
     /// Light from the board's own LED, 0 to 1.
     pub onboard: f32,
     pub alerts: Vec<(u32, String)>,
+    /// What each display shows. The I2C bus fills this in, so engines leave it empty.
+    pub screens: HashMap<u32, Screen>,
+    /// What the sketch does with each GPIO. The simulator fills this in, so engines leave it empty.
+    pub pins: BTreeMap<u8, Activity>,
 }
 
 /// What the board's pins sense, fed back to the sketch.
@@ -81,6 +121,7 @@ pub struct Sensed {
     pub gpio: BTreeMap<u8, f64>,
     /// (A pin, B pin, rising edges on A; negative when turning backwards)
     pub encoders: Vec<(u8, u8, i32)>,
-    /// (echo pin, pulse length in microseconds)
-    pub echoes: Vec<(u8, u32)>,
+    /// (echo pin, trigger pin, pulse length in microseconds). A sensor that is gone or
+    /// without power is not in the list.
+    pub echoes: Vec<(u8, u8, u32)>,
 }

@@ -1,9 +1,16 @@
 //! Solder: an ESP32 IDE for robotics, hobby electronics and prototypes.
 
 mod assist;
+mod assistant;
 mod bench;
+mod debugger;
+mod instrument;
+mod language;
+mod live;
 mod log;
+mod plugged;
 mod recent;
+mod scope;
 mod session;
 mod theme;
 mod view;
@@ -28,9 +35,11 @@ macro_rules! shortcut {
 }
 
 fn main() {
+    // First of all, while there is one thread and nothing has been opened.
+    let start = assistant::Start::begin();
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
+        .with_assets(debugger::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
             if let Err(e) = theme::apply(cx) {
@@ -46,6 +55,17 @@ fn main() {
                 KeyBinding::new(shortcut!("m"), ToggleConnection, None),
                 KeyBinding::new(shortcut!("r"), Simulate, None),
                 KeyBinding::new(shortcut!("q"), Quit, None),
+                KeyBinding::new("f12", language::Definition, None),
+                KeyBinding::new("ctrl-space", gpui_component::input::ShowCompletions, Some("Input")),
+                // macOS may keep Ctrl+Space for keyboard layouts.
+                KeyBinding::new("alt-escape", gpui_component::input::ShowCompletions, Some("Input")),
+                KeyBinding::new("f5", debugger::Debug, None),
+                KeyBinding::new("shift-f5", debugger::StopDebugging, None),
+                KeyBinding::new("f6", debugger::Pause, None),
+                KeyBinding::new("f9", debugger::ToggleBreakpoint, None),
+                KeyBinding::new("f10", debugger::StepOver, None),
+                KeyBinding::new("f11", debugger::StepInto, None),
+                KeyBinding::new("shift-f11", debugger::StepOut, None),
                 KeyBinding::new("delete", bench::Remove, Some("Solder")),
                 KeyBinding::new("backspace", bench::Remove, Some("Solder")),
                 KeyBinding::new("r", bench::Rotate, Some("Bench")),
@@ -61,7 +81,7 @@ fn main() {
             };
             let opened = cx.open_window(options, |window, cx| {
                 window.set_window_title("Solder");
-                let workspace = cx.new(|cx| Workspace::new(path, window, cx));
+                let workspace = cx.new(|cx| Workspace::new(path, start, window, cx));
                 cx.new(|cx| Root::new(workspace, window, cx))
             });
             cx.spawn(async move |cx| {

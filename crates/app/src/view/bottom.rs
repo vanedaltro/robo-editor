@@ -15,6 +15,8 @@ impl Workspace {
             BottomTab::Output => self.render_output(cx).into_any_element(),
             BottomTab::Monitor => self.render_monitor(cx).into_any_element(),
             BottomTab::Plotter => self.render_plotter(cx).into_any_element(),
+            BottomTab::Scope => self.render_scope(cx).into_any_element(),
+            BottomTab::Debug => self.render_debugger(cx).into_any_element(),
         };
         let count = if problems.is_empty() { String::new() } else { format!(" ({})", problems.len()) };
         let tabs = [
@@ -22,6 +24,8 @@ impl Workspace {
             (BottomTab::Output, "Output".into()),
             (BottomTab::Monitor, "Monitor".into()),
             (BottomTab::Plotter, "Plotter".into()),
+            (BottomTab::Scope, "Scope".into()),
+            (BottomTab::Debug, "Debug".into()),
         ];
         let tools = self.render_tools(cx);
         let theme = cx.theme();
@@ -50,6 +54,7 @@ impl Workspace {
                             .child(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.bottom = tab;
+                                this.refresh_scope(cx);
                                 cx.notify();
                             }))
                     })))
@@ -99,7 +104,7 @@ impl Workspace {
                 )
                 .child(pause)
                 .child(
-                    tool("reset", IconName::RotateCcw, "Restart the board").disabled(s.link.is_none()).on_click(
+                    tool("reset", IconName::RotateCcw, "Restart the board").disabled(s.link.is_none() || self.debug.active()).on_click(
                         cx.listener(|this, _, _, _| {
                             if let Some(l) = &this.session.link {
                                 l.reset();
@@ -116,6 +121,8 @@ impl Workspace {
                     cx.notify();
                 })))
             }
+            BottomTab::Debug => row.child(self.render_debug_buttons(cx)),
+            BottomTab::Scope => row.child(self.render_scope_tools(cx)),
             BottomTab::Plotter => row
                 .child(pause)
                 .child(
@@ -133,7 +140,7 @@ impl Workspace {
     fn render_problems(&self, problems: &[Problem], cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         if problems.is_empty() {
-            return empty("No problems. Solder checks your pins and circuit as you work and lists compiler errors after a build.", cx);
+            return empty("No problems. Solder checks your pins and circuit as you work and lists mistakes in the code while you type and after a build.", cx);
         }
         v_flex()
             .size_full()
@@ -145,7 +152,7 @@ impl Workspace {
                     Severity::Warning => (IconName::TriangleAlert, theme.warning),
                 };
                 let file = p.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let (path, at, part) = (p.path.clone(), (p.line, p.column), p.part);
+                let (path, at, part, about) = (p.path.clone(), (p.line, p.column), p.part, p.clone());
                 let place = match part {
                     Some(id) => self.bench.circuit.part(id).map_or("", |p| p.kind.spec().name).to_string(),
                     None => format!("{file}:{}", p.line + 1),
@@ -167,6 +174,11 @@ impl Workspace {
                             .text_color(theme.muted_foreground)
                             .child(format!("{}, {place}", p.source)),
                     )
+                    .child(Button::new(("ask-problem", ix)).ghost().xsmall().icon(IconName::Bot).tooltip("Ask the assistant about this").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.ask_about(&about, window, cx);
+                        })))
                     .on_click(cx.listener(move |this, _, window, cx| match part {
                         Some(id) => this.show_part(id, window, cx),
                         None => this.open_file(&path, Some(at), window, cx),

@@ -3,8 +3,8 @@
 
 use crate::board::{Board, Led};
 use crate::check::{Pads, pads};
-use crate::circuit::{Circuit, Device, Kind, Nets, Part};
-use crate::engine::{Engine, Frame, PartState, Pin, Sensed};
+use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
+use crate::engine::{Engine, Frame, PartState, Pin, Reading, Sensed};
 use std::collections::{BTreeMap, HashMap};
 
 const VT: f64 = 0.02585;
@@ -81,8 +81,9 @@ impl System {
                 self.i.swap(k, p);
             }
             for r in k + 1..n {
-                let f = self.g[r * n + k] / self.g[k * n + k];
-                if f != 0. {
+                // Most entries are zero, and dividing is slow.
+                if self.g[r * n + k] != 0. {
+                    let f = self.g[r * n + k] / self.g[k * n + k];
                     for c in k..n {
                         self.g[r * n + c] -= f * self.g[k * n + c];
                     }
@@ -184,7 +185,13 @@ struct Solution {
     settled: bool,
 }
 
+/// Whether one round finds the answer.
+fn linear(els: &[El]) -> bool {
+    els.iter().all(|e| matches!(e, El::Resistor(..) | El::Supply(..)))
+}
+
 fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
+    let linear = linear(els);
     let mut sys = System::new(n);
     let mut v = guess.to_vec();
     v.resize(n, 0.);
@@ -251,7 +258,7 @@ fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
         }
         let change = sys.i.iter().zip(&v).map(|(a, b)| (a - b).abs()).fold(0., f64::max);
         v.copy_from_slice(&sys.i);
-        if change < 1e-5 && !held && round > 2 {
+        if linear || change < 1e-5 && !held && round > 2 {
             return Solution { v, settled: true };
         }
     }
@@ -267,6 +274,13 @@ impl Engine for World {
     }
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
         World::step(self, pins, dt)
+    }
+    fn set_probes(&mut self, ends: &[End]) {
+        self.probes = ends.to_vec();
+        self.fine = None;
+    }
+    fn trace(&mut self, pins: &BTreeMap<u8, Pin>, changes: &[(f64, u8, Pin)], dt: f64) -> Vec<Reading> {
+        World::trace(self, pins, changes, dt)
     }
 }
 
@@ -291,6 +305,10 @@ pub struct World {
     escs: Vec<(u32, [usize; 3])>,
     has_motor: bool,
     pressed: std::collections::HashSet<u32>,
+    probes: Vec<End>,
+    /// Capacitor volts and winding amps as `trace` left them. It follows every
+    /// edge, so between them its values swing around those of `step`.
+    fine: Option<(HashMap<u32, f64>, HashMap<u32, f64>)>,
 }
 
 impl World {
@@ -309,6 +327,8 @@ impl World {
             escs: Vec::new(),
             has_motor: false,
             pressed: Default::default(),
+            probes: Vec::new(),
+            fine: None,
             circuit: Circuit::default(),
             board,
         };
@@ -460,10 +480,154 @@ impl World {
                     els.push(El::Resistor(n("VCC"), n("GND"), 330.));
                     els.push(El::Resistor(n("ECHO"), n("GND"), 1000.));
                 }
+                (Kind::Oled | Kind::MotionSensor, _) => {
+                    els.push(El::Resistor(n("VCC"), n("GND"), if p.kind == Kind::Oled { 220. } else { 820. }));
+                    // Breakout boards pull the bus up to their own 3.3 V regulator.
+                    let high = (state.volts as f64).min(3.3);
+                    if high > 1. {
+                        els.push(El::Supply(n("SDA"), n("GND"), high, 4700.));
+                        els.push(El::Supply(n("SCL"), n("GND"), high, 4700.));
+                    }
+                    if p.kind == Kind::MotionSensor {
+                        els.push(El::Resistor(n("AD0"), n("GND"), 4700.));
+                    }
+                }
                 _ => {}
             }
         }
         (els, nodes)
+    }
+
+    /// The GPIO pins at this point of the PWM period.
+    fn drivers(&self, els: &mut Vec<El>, pins: &BTreeMap<u8, Pin>, phase: f64) {
+        for (g, net) in &self.pads.gpio {
+            let node = self.node[*net];
+            match pins.get(g).copied().unwrap_or(Pin::Input) {
+                _ if node == NONE => {}
+                Pin::Input => els.push(El::Resistor(node, NONE, 1e8)),
+                Pin::PullUp => els.push(El::Supply(node, NONE, 3.3, 45_000.)),
+                Pin::PullDown => els.push(El::Resistor(node, NONE, 45_000.)),
+                Pin::Drive { duty, .. } => els.push(El::Supply(node, NONE, if phase < duty { 3.3 } else { 0. }, 30.)),
+                Pin::Volts(v) => els.push(El::Supply(node, NONE, v, 250.)),
+            }
+        }
+    }
+
+    /// Solves the circuit after `dt` seconds, with windings stepped by `h`.
+    fn moment(&self, pins: &BTreeMap<u8, Pin>, dt: f64, h: f64, guess: &[f64]) -> Vec<f64> {
+        let (mut els, nodes) = self.elements(dt, Some(h));
+        self.drivers(&mut els, pins, 0.5);
+        newton(&els, nodes, guess).v
+    }
+
+    /// Volts at each probe, given those at each node.
+    fn read(&self, v: &[f64]) -> Vec<Option<f64>> {
+        self.probes.iter().map(|e| {
+            let net = self.nets.of(e.part, e.terminal);
+            let node = *self.node.get(net)?;
+            (node != NONE || self.pads.gnd == Some(net)).then(|| volt(v, node))
+        }).collect()
+    }
+
+    /// See [`Engine::trace`]. Capacitors and motors are followed in steps of at most
+    /// a sixth of a millisecond, and shorter ones after an edge. When there are too
+    /// many edges for that (PWM above 20 kHz, or 3 kHz in a circuit with
+    /// semiconductors), capacitor voltages and motor currents hold still at what
+    /// `step` found, so their ripple is not shown.
+    pub fn trace(&mut self, pins: &BTreeMap<u8, Pin>, changes: &[(f64, u8, Pin)], dt: f64) -> Vec<Reading> {
+        let mut out = Vec::new();
+        if self.probes.is_empty() || dt <= 0. {
+            return out;
+        }
+        let moving = |p: &Part| matches!(p.kind, Kind::Capacitor | Kind::DcMotor | Kind::EncoderMotor);
+        let moving = self.circuit.parts.iter().any(moving);
+        let edges = changes.chunk_by(|a, b| a.0 == b.0).count();
+        // The solutions for all edges must fit in a part of the time that passes.
+        let most = if linear(&self.elements(dt, Some(dt)).0) { 400. } else { 60. } * (dt / 0.01).max(0.3);
+        let (fine, sharp) = (moving && edges as f64 <= most, edges as f64 <= most / 3.);
+        if fine {
+            let (c, w) = self.fine.take().unwrap_or_else(|| (self.capacitors.clone(), self.windings.clone()));
+            self.fine = Some((std::mem::replace(&mut self.capacitors, c), std::mem::replace(&mut self.windings, w)));
+        } else {
+            self.fine = None;
+        }
+
+        let mut pins = pins.clone();
+        let mut guess = self.guess.clone();
+        // Few combinations of levels come back again and again.
+        let mut known: Vec<(BTreeMap<u8, Pin>, Vec<Option<f64>>)> = Vec::new();
+        // Within so short a time a coil's current does not change.
+        let still = (dt / (edges + 1) as f64).min(5e-6);
+        let (mut at, mut next) = (0., 0);
+        loop {
+            let first = next;
+            while let Some((_, gpio, pin)) = changes.get(next).filter(|c| c.0 <= at || at >= dt) {
+                pins.insert(*gpio, *pin);
+                next += 1;
+            }
+            let end = changes.get(next).map_or(dt, |c| c.0.min(dt).max(at));
+            let (jump, last) = (next > first, next == changes.len());
+            if fine {
+                let most = (dt / 1000.).max(1. / 6400.);
+                // A coil's current may stop within microseconds of an edge.
+                let mut h = if jump && sharp { 5e-6 } else { most };
+                if jump {
+                    guess = self.moment(&pins, 0., h.min(still), &guess);
+                    out.push(Reading { at, jump, volts: self.read(&guess) });
+                }
+                while end - at > 1e-9 {
+                    // Without a sliver at the end.
+                    let step = if end - at < 1.5 * h { end - at } else { h };
+                    guess = self.moment(&pins, step, step, &guess);
+                    self.settle(&guess, step);
+                    at += step;
+                    out.push(Reading { at, jump: false, volts: self.read(&guess) });
+                    h = (2. * h).min(most);
+                }
+            } else if jump || last {
+                let ix = known.iter().position(|(p, _)| *p == pins).unwrap_or_else(|| {
+                    guess = self.moment(&pins, 0., still, &guess);
+                    known.truncate(63);
+                    known.push((pins.clone(), self.read(&guess)));
+                    known.len() - 1
+                });
+                let volts = known[ix].1.clone();
+                if jump {
+                    out.push(Reading { at, jump, volts: volts.clone() });
+                }
+                if last {
+                    out.push(Reading { at: dt, jump: false, volts });
+                }
+            }
+            if last {
+                break;
+            }
+            at = end;
+        }
+        if let Some((c, w)) = &mut self.fine {
+            std::mem::swap(&mut self.capacitors, c);
+            std::mem::swap(&mut self.windings, w);
+        }
+        out
+    }
+
+    /// Takes over the charge and the winding currents after a step of `h`.
+    fn settle(&mut self, v: &[f64], h: f64) {
+        for p in &self.circuit.parts {
+            let across = |a: &str, b: &str| volt(v, self.n(p, a)) - volt(v, self.n(p, b));
+            let volts = match p.kind {
+                Kind::Capacitor => {
+                    let charge = across("+", "-");
+                    self.capacitors.insert(p.id, charge);
+                    continue;
+                }
+                Kind::DcMotor => across("+", "-"),
+                Kind::EncoderMotor => across("M+", "M-"),
+                _ => continue,
+            };
+            let (back, ohms) = self.motor(p.id, Some(h));
+            self.windings.insert(p.id, (volts - back) / ohms);
+        }
     }
 
     /// Advances by `dt` seconds with the sketch's pins held as given.
@@ -508,17 +672,7 @@ impl World {
                 let h = period.map(|t| t * span);
                 let (mut els, nodes) = self.elements(dt, h);
                 average.resize(nodes, 0.);
-                for (g, net) in &self.pads.gpio {
-                    let node = self.node[*net];
-                    match pins.get(g).copied().unwrap_or(Pin::Input) {
-                        _ if node == NONE => {}
-                        Pin::Input => els.push(El::Resistor(node, NONE, 1e8)),
-                        Pin::PullUp => els.push(El::Supply(node, NONE, 3.3, 45_000.)),
-                        Pin::PullDown => els.push(El::Resistor(node, NONE, 45_000.)),
-                        Pin::Drive { duty, .. } => els.push(El::Supply(node, NONE, if middle < duty { 3.3 } else { 0. }, 30.)),
-                        Pin::Volts(v) => els.push(El::Supply(node, NONE, v, 250.)),
-                    }
-                }
+                self.drivers(&mut els, pins, middle);
                 let s = newton(&els, nodes, &self.guess);
                 settled &= s.settled;
                 for (a, v) in average.iter_mut().zip(&s.v) {
@@ -731,13 +885,21 @@ impl World {
             }
             Kind::Ultrasonic => {
                 s.volts = across(self, "VCC", "GND") as f32;
-                if s.volts > 4. && self.gpio_at(self.n(p, "TRIG")).is_some() {
+                if s.volts > 4. && let Some(trigger) = self.gpio_at(self.n(p, "TRIG")) {
                     let echo = self.n(p, "ECHO");
                     // Directly, or through the resistor of a divider.
                     let pin = self.gpio_at(echo).or_else(|| self.through_resistor(echo));
                     if let Some(g) = pin {
-                        sensed.echoes.push((g, (p.value * 58.) as u32));
+                        sensed.echoes.push((g, trigger, (p.value * 58.) as u32));
                     }
+                }
+            }
+            Kind::Oled | Kind::MotionSensor => {
+                s.volts = across(self, "VCC", "GND") as f32;
+                if s.volts > 5.5 {
+                    frame.alerts.push((p.id, format!("{:.1} V destroys this part. It takes 3.3 to 5 V.", s.volts)));
+                } else if s.volts < -1. {
+                    frame.alerts.push((p.id, "VCC and GND are swapped, which destroys this part.".into()));
                 }
             }
             _ => {}
@@ -961,6 +1123,41 @@ mod tests {
             let f = (0..200).map(|_| w.step(&t.pins, 0.01).0).last().unwrap();
             let rpm = f.parts[&m].rpm * sign;
             assert!((3500. ..5000.).contains(&rpm), "{rpm}");
+        }
+    }
+
+    /// A motor behind a MOSFET: what the scope shows must agree with the averages
+    /// on the canvas, with every edge followed (1 kHz) and with too many (20 kHz).
+    #[test]
+    fn traced_voltages_average_to_what_the_parts_show() {
+        for (hz, periods) in [(1000., 10), (20_000., 200)] {
+            let mut t = Bench::new();
+            let (q, m, bat, d) = (t.add(Kind::NMosfet, 0, 0.), t.add(Kind::DcMotor, 0, 0.), t.add(Kind::Battery, 0, 7.4), t.add(Kind::Diode, 0, 0.));
+            for (a, b) in [((bat, "+"), (m, "+")), ((m, "-"), (q, "D")), ((q, "S"), (bat, "-")), ((d, "K"), (m, "+")), ((d, "A"), (m, "-")),
+                ((bat, "-"), (t.esp, "GND")), ((t.esp, "GPIO25"), (q, "G"))] {
+                t.wire(a, b);
+            }
+            let end = |part, name| End { part, terminal: t.c.part(part).unwrap().terminal(name, t.b).unwrap() };
+            let ends = [end(m, "+"), end(m, "-")];
+            t.pins.insert(25, Pin::Drive { duty: 0.6, hz });
+            let mut w = World::new(t.c.clone(), t.b);
+            Engine::set_probes(&mut w, &ends);
+            let level = |high: bool| Pin::Drive { duty: high as u8 as f64, hz };
+            let edges: Vec<_> = (0..periods).flat_map(|k| [(k as f64 / hz, 25, level(true)), ((k as f64 + 0.6) / hz, 25, level(false))]).collect();
+            let start = [(25, level(false))].into();
+            let (mut frame, mut trace) = (Frame::default(), Vec::new());
+            for _ in 0..100 {
+                frame = w.step(&t.pins, 0.01).0;
+                trace = w.trace(&start, &edges, 0.01);
+            }
+            let across = |r: &Reading| r.volts[0].unwrap() - r.volts[1].unwrap();
+            // The area below the line, without the jumps.
+            let area: f64 = trace.windows(2).filter(|w| !w[1].jump).map(|w| (w[1].at - w[0].at) * across(&w[1])).sum::<f64>()
+                + trace.windows(2).filter(|w| w[1].jump).map(|w| (w[1].at - w[0].at) * across(&w[0])).sum::<f64>();
+            let shown = frame.parts[&m].volts as f64;
+            assert!((area / 0.01 - shown).abs() < 0.4, "{hz} Hz: {} and {shown}", area / 0.01);
+            let (low, high) = trace.iter().map(across).fold((9f64, -9f64), |m, v| (m.0.min(v), m.1.max(v)));
+            assert!((6.5..7.5).contains(&high) && (-1.5..0.1).contains(&low), "{hz} Hz: {low} to {high}");
         }
     }
 }

@@ -34,6 +34,8 @@ pub enum Kind {
     Brushless,
     Ultrasonic,
     Buzzer,
+    Oled,
+    MotionSensor,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -46,6 +48,8 @@ pub enum Device {
     /// `k` in A/V²: on-resistance is about 1 / (k * (Vgs - vth)).
     Mosfet { vth: f64, k: f64 },
     Jfet { idss: f64, vp: f64 },
+    /// A chip whose address is set by a jumper on its board.
+    I2c { address: u8 },
 }
 
 #[derive(Debug)]
@@ -86,6 +90,12 @@ const fn m(name: &'static str, legs: &'static [&'static str], device: Device) ->
 const fn v(label: &'static str, unit: &'static str, min: f64, max: f64, default: f64, live: bool) -> Option<Value> {
     Some(Value { label, unit, min, max, default, live })
 }
+/// Live values of the motion sensor beside its pitch.
+const MOVES: &[Value] = &[
+    Value { label: "Roll", unit: "°", min: -180., max: 180., default: 0., live: true },
+    Value { label: "Turning", unit: "°/s", min: -360., max: 360., default: 0., live: true },
+    Value { label: "Shaking", unit: "%", min: 0., max: 100., default: 0., live: true },
+];
 const TWO: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 4, 0)];
 const THREE: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 1, 0), ("3", 2, 0)];
 const LEGGED: (f32, f32, f32, f32) = (-0.6, -2.6, 2.6, -0.5);
@@ -117,6 +127,11 @@ pub static SPECS: &[Spec] = &[
         m("White", &[], Device::Led { vf: 3.0, rgb: 0xf4f6ff }),
     ], None),
     spec!(Buzzer, "Buzzer", "Lights and sound", &[("+", 0, 0), ("-", 2, 0)], (-0.6, -3.2, 2.6, -0.4), &[], None),
+    spec!(Oled, "OLED display SSD1306", "Lights and sound", &[("GND", 0, 0), ("VCC", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0)],
+        (-3.9, -9.4, 6.9, -0.5), &[
+        m("Address 0x3C", &[], Device::I2c { address: 0x3c }),
+        m("Address 0x3D", &[], Device::I2c { address: 0x3d }),
+    ], None),
     spec!(Button, "Push button", "Inputs", &[("1", 0, 0), ("2", 2, 0)], (-0.5, -2.4, 2.5, -0.4), &[], None),
     spec!(Potentiometer, "Potentiometer", "Inputs", &[("1", 0, 0), ("W", 1, 0), ("2", 2, 0)], (-0.7, -3.2, 2.7, -0.4), &[],
         v("Position", "%", 0., 100., 50., true)),
@@ -124,6 +139,9 @@ pub static SPECS: &[Spec] = &[
         v("Light", "%", 0., 100., 50., true)),
     spec!(Ultrasonic, "Ultrasonic HC-SR04", "Inputs", &[("VCC", 0, 0), ("TRIG", 1, 0), ("ECHO", 2, 0), ("GND", 3, 0)],
         (-3.5, -6., 6.5, -0.5), &[], v("Distance", "cm", 2., 400., 60., true)),
+    spec!(MotionSensor, "Motion sensor MPU-6050", "Inputs",
+        &[("VCC", 0, 0), ("GND", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0), ("XDA", 4, 0), ("XCL", 5, 0), ("AD0", 6, 0), ("INT", 7, 0)],
+        (-0.7, -6.4, 7.7, -0.5), &[], v("Pitch", "°", -90., 90., 0., true)),
     spec!(Npn, "NPN transistor", "Transistors", THREE, LEGGED, &[
         m("2N2222", &["E", "B", "C"], Device::Bjt { beta: 150., darlington: false }),
         m("BC547", &["C", "B", "E"], Device::Bjt { beta: 300., darlington: false }),
@@ -169,6 +187,11 @@ impl Kind {
         SPECS.iter().find(|s| s.kind == self).expect("every kind has a spec")
     }
 
+    /// Live values beyond `Spec::value`, for parts with several.
+    pub fn more(self) -> &'static [Value] {
+        if self == Kind::MotionSensor { MOVES } else { &[] }
+    }
+
     pub fn columns(self) -> Option<i32> {
         match self {
             Kind::Breadboard => Some(30),
@@ -194,7 +217,15 @@ pub struct Part {
     pub model: usize,
     #[serde(default)]
     pub value: f64,
+    /// Values of `Kind::more` that were changed. Missing ones are at their default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<f64>,
+    /// Fields written by a newer version, kept as they are.
+    #[serde(flatten)]
+    pub extra: Extra,
 }
+
+pub type Extra = serde_json::Map<String, serde_json::Value>;
 
 /// One leg of a part, or one hole of a breadboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -211,6 +242,8 @@ pub struct Wire {
     /// Index into the wire palette.
     #[serde(default)]
     pub color: usize,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 pub const WIRE_COLORS: [u32; 7] = [0xe5534b, 0x2b2f33, 0xe8b93c, 0x4aa8ff, 0x58c27d, 0xe88a3c, 0xb98cf0];
@@ -219,6 +252,8 @@ pub const WIRE_COLORS: [u32; 7] = [0xe5534b, 0x2b2f33, 0xe8b93c, 0x4aa8ff, 0x58c
 pub struct Circuit {
     pub parts: Vec<Part>,
     pub wires: Vec<Wire>,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// Height between the two pin rows, in grid units.
@@ -234,6 +269,27 @@ impl Part {
 
     pub fn device(&self) -> Device {
         self.model().map_or(Device::None, |m| m.device)
+    }
+
+    /// Everything that can be changed while the circuit runs, with its setting.
+    pub fn dials(&self) -> Vec<(Value, f64)> {
+        let more = self.kind.more().iter().enumerate().map(|(i, v)| (*v, self.more.get(i).copied().unwrap_or(v.default)));
+        let first = self.kind.spec().value.filter(|v| v.live).map(|v| (v, self.value));
+        first.into_iter().chain(more).map(|(v, x)| (v, x.clamp(v.min, v.max))).collect()
+    }
+
+    /// Sets a dial by its position in `dials`, within its range.
+    pub fn set_dial(&mut self, ix: usize, to: f64) {
+        let Some((v, _)) = self.dials().get(ix).copied() else { return };
+        let to = to.clamp(v.min, v.max);
+        let extra = ix as i32 - self.kind.spec().value.is_some_and(|v| v.live) as i32;
+        if extra < 0 {
+            self.value = to;
+        } else {
+            let defaults = self.kind.more().iter().map(|v| v.default);
+            self.more.extend(defaults.skip(self.more.len()));
+            self.more[extra as usize] = to;
+        }
     }
 
     pub fn terminal_count(&self, board: &Board) -> usize {
@@ -349,6 +405,11 @@ impl Circuit {
         }
     }
 
+    /// Wires in the text of a circuit file, including those `load` drops.
+    pub fn count_wires(text: &str) -> usize {
+        serde_json::from_str::<Self>(text).map_or(0, |c| c.wires.len())
+    }
+
     pub fn save(&self, root: &Path) -> anyhow::Result<()> {
         std::fs::write(root.join(Self::FILE), serde_json::to_string_pretty(self)? + "\n")?;
         Ok(())
@@ -369,7 +430,7 @@ impl Circuit {
     pub fn add(&mut self, kind: Kind, x: i32, y: i32) -> u32 {
         let id = self.next_id();
         let value = kind.spec().value.map_or(0., |v| v.default);
-        self.parts.push(Part { id, kind, x, y, turns: 0, model: 0, value });
+        self.parts.push(Part { id, kind, x, y, turns: 0, model: 0, value, more: Vec::new(), extra: Extra::new() });
         id
     }
 
@@ -379,7 +440,7 @@ impl Circuit {
             return false;
         }
         let id = self.next_id();
-        self.wires.push(Wire { id, a, b, color });
+        self.wires.push(Wire { id, a, b, color, extra: Extra::new() });
         true
     }
 
@@ -578,6 +639,17 @@ impl Circuit {
                 pad(&mut c, p, "W", &g(s.analog), yellow);
                 pad(&mut c, p, "2", "3V3", red);
             }
+            Template::Level => {
+                // Above the breadboard, where neither wires nor the sensor's sliders cover the display.
+                let oled = c.add(Kind::Oled, 4, -3);
+                let motion = c.add(Kind::MotionSensor, 14, -3);
+                for part in [oled, motion] {
+                    for (t, p, color) in [("VCC", "3V3".into(), red), ("GND", "GND".into(), black), ("SDA", g(s.sda), blue),
+                        ("SCL", g(s.scl), yellow)] {
+                        pad(&mut c, part, t, &p, color);
+                    }
+                }
+            }
         }
         c
     }
@@ -638,5 +710,37 @@ mod tests {
         let c = Circuit::starter(Template::MotorPid, &BOARDS[0]);
         assert_eq!(serde_json::from_str::<Circuit>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
         assert_eq!(c.wires.len(), 14);
+    }
+
+    #[test]
+    fn dials_cover_every_live_value_and_older_files_still_load() {
+        let old = r#"{"parts":[{"id":1,"kind":"potentiometer","x":0,"y":0,"value":30.0}],"wires":[]}"#;
+        let mut c: Circuit = serde_json::from_str(old).unwrap();
+        let text = serde_json::to_string(&c).unwrap();
+        assert!(!text.contains("more"), "other parts are written as before: {text}");
+        c.parts[0].set_dial(0, 80.);
+        c.parts[0].set_dial(1, 5.);
+        assert_eq!((c.parts[0].value, c.parts[0].dials().len()), (80., 1));
+
+        let id = c.add(Kind::MotionSensor, 0, 0);
+        let p = c.part_mut(id).unwrap();
+        let set = |p: &Part| p.dials().iter().map(|d| d.1).collect::<Vec<_>>();
+        assert_eq!(set(p), [0.; 4]);
+        p.set_dial(0, 20.);
+        p.set_dial(2, -9999.);
+        assert_eq!(set(p), [20., 0., -360., 0.]);
+        assert_eq!(serde_json::from_str::<Circuit>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn fields_of_a_newer_version_are_kept() {
+        let text = r#"{"parts":[{"id":1,"kind":"led","x":2,"y":3,"tilt":[1,2.5]}],
+            "wires":[{"id":2,"a":{"part":1,"terminal":0},"b":{"part":1,"terminal":1},"route":"flat"}],"format":9}"#;
+        let c: Circuit = serde_json::from_str(text).unwrap();
+        let old: serde_json::Value = serde_json::from_str(text).unwrap();
+        let new = serde_json::to_value(&c).unwrap();
+        for (pointer, want) in [("/parts/0/tilt", &old["parts"][0]["tilt"]), ("/wires/0/route", &old["wires"][0]["route"]), ("/format", &old["format"])] {
+            assert_eq!(new.pointer(pointer), Some(want), "{pointer}");
+        }
     }
 }

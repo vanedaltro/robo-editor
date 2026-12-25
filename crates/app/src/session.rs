@@ -1,20 +1,26 @@
 //! Builds, uploads and the serial connection.
 
+use crate::debugger::State;
+use crate::live::Origin;
+use crate::instrument::refuse_robot;
 use crate::log::{Log, Tone};
 use crate::workspace::{BottomTab, Build, Simulate, ToggleConnection, Upload, Workspace};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
-use gpui::{ClipboardItem, Context, Entity, Window};
+use gpui::{ClipboardItem, Context, Entity, PromptLevel, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
 use gpui_component::notification::Notification;
+use solder_core::debug::{self, Plan};
 use solder_core::diagnostics::{self, Usage};
+use solder_core::live;
 use solder_core::pins::Severity;
 use solder_core::project::Kind;
 use solder_core::serial::{self, Link, Port, SIMULATOR};
+use solder_core::setup;
 use solder_core::sim::{self, Simulation};
 use solder_core::telemetry::Telemetry;
-use solder_core::toolchain::{self, Action, Running, Step};
+use solder_core::toolchain::{self, Action, Flashing, Missing, Running, Step};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -30,6 +36,21 @@ pub enum Task {
     Tool(Action),
     /// Compiles the sketch for this computer into the given program, then runs it.
     Simulate(PathBuf),
+    /// Compiles for the debugger, then starts it.
+    Debug(Box<Plan>),
+    /// Installs PlatformIO, then does what the user asked for.
+    Install(Next),
+    /// Puts the measuring firmware on the second ESP32.
+    Probe,
+}
+
+/// What to go on with once a missing tool is there.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Next {
+    Tool(Action),
+    Debug,
+    /// Asks again before the second ESP32 is written.
+    Probe,
 }
 
 impl Task {
@@ -37,7 +58,24 @@ impl Task {
         match self {
             Task::Tool(a) => a.label(),
             Task::Simulate(_) => "Simulation build",
+            Task::Debug(_) => "Debug build",
+            Task::Install(_) => "Installation",
+            Task::Probe => "Measuring firmware installation",
         }
+    }
+
+    /// Whether it replaces the program on a board.
+    fn writes(&self) -> bool {
+        matches!(self, Task::Tool(Action::Upload) | Task::Probe)
+    }
+
+    /// What the board may hold after it was stopped or has failed.
+    fn left_behind(&self, written: Flashing, stopped: bool) -> Option<String> {
+        let text = written.left_behind(stopped).filter(|_| self.writes())?;
+        Some(match self {
+            Task::Probe => text.replace("Upload again", "Install the firmware again").replace("upload again", "install the firmware again"),
+            _ => text.into(),
+        })
     }
 }
 
@@ -79,6 +117,7 @@ pub struct Job {
     pub progress: Option<u8>,
     started: Instant,
     running: Running,
+    written: Flashing,
 }
 
 pub struct Session {
@@ -103,6 +142,7 @@ pub struct Session {
     pub paused: bool,
     opened_at: Instant,
 }
+
 
 /// Points kept per channel: 80 seconds at 50 Hz.
 const POINTS: usize = 4000;
@@ -140,6 +180,19 @@ impl Session {
         }
     }
 
+    /// Closes the monitor for something else that needs the port. Returns whether it was open.
+    pub fn pause_link(&mut self) -> bool {
+        if !matches!(self.link, Some(Connection::Serial(_))) {
+            return false;
+        }
+        if let Some(link) = self.link.take() {
+            link.close();
+        }
+        self.link_state = LinkState::Closed;
+        self.link_epoch += 1;
+        true
+    }
+
     pub fn port_label(&self) -> String {
         if self.simulation().is_some() {
             return "Simulated ESP32".into();
@@ -153,7 +206,7 @@ impl Session {
 }
 
 /// Takes everything already queued after `first`, so bursts cost one redraw.
-fn drain<T>(first: T, rx: &mut UnboundedReceiver<T>) -> Vec<T> {
+pub fn drain<T>(first: T, rx: &mut UnboundedReceiver<T>) -> Vec<T> {
     let mut batch = vec![first];
     while batch.len() < 2000
         && let Ok(e) = rx.try_recv()
@@ -179,38 +232,44 @@ impl Workspace {
         s.output.clear();
         s.monitor.clear();
         s.telemetry.clear();
+        self.plugged.resume = false;
+        self.debug.forget();
         self.bench.idle();
+        self.live.clear();
+        self.scope.second.close();
+        self.scope.instrument.reset();
+        self.assistant.leave();
     }
 
-    pub fn watch_ports(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            loop {
-                let ports = cx.background_executor().spawn(async { serial::ports() }).await;
-                let alive = this.update(cx, |this, cx| {
-                    let s = &mut this.session;
-                    if s.ports == ports {
-                        return;
-                    }
-                    let gone = |p: &String| p != SIMULATOR && !ports.iter().any(|x| x.name == *p);
-                    if s.port.as_ref().is_some_and(gone) && s.link.is_none() && s.job.is_none() {
-                        s.port = None;
-                    }
-                    if s.port.is_none() {
-                        s.port = ports.iter().find(|p| p.likely_esp).map(|p| p.name.clone());
-                    }
-                    s.ports = ports;
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    return;
-                }
-                cx.background_executor().timer(Duration::from_millis(1500)).await;
+    // ---- Build and upload ----
+
+    /// Runs `then` at once, or after the user agreed to stop what is writing to a
+    /// board. It goes on while the question is open.
+    pub fn guard_writing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(what) = self.writing() else { return then(self, window, cx) };
+        let detail = "Stopping it now can leave half a program on the board, which then does not start until you upload again.";
+        let answer = window.prompt(PromptLevel::Warning, what, Some(detail), &["Keep it running", "Stop it"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(1) = answer.await {
+                let _ = this.update_in(cx, |this, window, cx| then(this, window, cx));
             }
         })
         .detach();
     }
 
-    // ---- Build and upload ----
+    /// What is writing to a board now, if anything.
+    pub fn writing(&self) -> Option<&'static str> {
+        match self.session.job.as_ref().map(|j| &j.task) {
+            Some(Task::Probe) => Some("The measuring firmware is still being installed."),
+            Some(t) if t.writes() => Some("The upload is still running."),
+            _ => (self.debug.state == State::Starting).then_some("The debugger is still writing the program to the board."),
+        }
+    }
 
     pub fn build(&mut self, _: &Build, window: &mut Window, cx: &mut Context<Self>) {
         self.start(Action::Build, window, cx);
@@ -227,9 +286,17 @@ impl Workspace {
         }
     }
 
+    /// Whether the job slot is taken, or about to be by a debug build, or a board is being asked.
+    pub fn busy(&self) -> bool {
+        self.session.job.is_some() || self.debug.state == State::Preparing || self.plugged.question().is_some()
+    }
+
     pub fn start(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else { return };
-        if self.session.job.is_some() {
+        if self.asks_board(window, cx) || self.busy() {
+            return;
+        }
+        if action == Action::Upload && self.debugger_holds_board(window, cx) {
             return;
         }
         let port = self.session.port.clone().filter(|p| p != SIMULATOR);
@@ -237,9 +304,13 @@ impl Workspace {
             let why = if self.session.port.is_some() {
                 "The simulated motor only plays data. Choose a real board to upload."
             } else {
-                "No board found. Plug one in with a data-capable USB cable, then choose its port."
+                self.plugged.no_board()
             };
             return self.notify_error(why, window, cx);
+        }
+        // Choosing the port already refuses this. A wrong upload is worth a second look.
+        if action == Action::Upload && let Some(p) = port.as_ref().filter(|p| self.scope.second.owns(p)) {
+            return self.notify_error(refuse_robot(p), window, cx);
         }
         if !self.save_all(window, cx) {
             return;
@@ -253,28 +324,65 @@ impl Workspace {
 
         let steps = match toolchain::steps(&project, project.board, action, port.as_deref()) {
             Ok(steps) => steps,
-            Err(m) => {
-                s.output.push(format!("{} is not installed.", m.tool), Tone::Error);
-                s.output.push(m.install, Tone::Hint);
-                return;
-            }
+            Err(m) => return self.missing_tool(m, Next::Tool(action), window, cx),
         };
-        if action == Action::Upload && matches!(s.link, Some(Connection::Serial(_))) {
-            if let Some(link) = s.link.take() {
-                link.close();
-            }
-            s.link_state = LinkState::Closed;
-            s.link_epoch += 1;
+        if action == Action::Upload && s.pause_link() {
             s.reconnect = true;
         }
+        self.language.with(|c| c.build_starts());
         self.run_job(Task::Tool(action), steps, project.root, window, cx);
     }
 
-    fn run_job(&mut self, task: Task, steps: Vec<Step>, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reports a missing tool. PlatformIO can be installed from here, if the user agrees.
+    pub fn missing_tool(&mut self, m: Missing, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        let output = &mut self.session.output;
+        output.push(format!("{} is not installed.", m.tool), Tone::Error);
+        if !m.is_platformio() {
+            return output.push(m.install, Tone::Hint);
+        }
+        output.push("Solder can install it for you. Press the same button again to see the offer.", Tone::Hint);
+        let weak = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak = weak.clone();
+            alert
+                .confirm()
+                .title("Install PlatformIO?")
+                .description("This needs PlatformIO, which is not on this computer. Solder can download it into its own folder, .platformio in your home folder, without touching the rest of the system. It takes about a minute. The first build then downloads the ESP32 compiler, which is a few GB.")
+                .ok_text("Install")
+                .cancel_text("Not now")
+                .on_ok(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.install_platformio(next, window, cx));
+                    true
+                })
+        });
+    }
+
+    fn install_platformio(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        if self.busy() {
+            return;
+        }
+        self.bottom = BottomTab::Output;
+        self.session.output.clear();
+        match setup::platformio() {
+            Ok(steps) => self.run_job(Task::Install(next), steps, root, window, cx),
+            Err(m) => {
+                self.session.output.push(format!("{} is not installed.", m.tool), Tone::Error);
+                self.session.output.push(m.install, Tone::Hint);
+            }
+        }
+    }
+
+    pub fn run_job(&mut self, task: Task, steps: Vec<Step>, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let s = &mut self.session;
         let (tx, mut rx) = unbounded();
-        let running = toolchain::run(steps, root, move |e| drop(tx.unbounded_send(e)));
-        s.job = Some(Job { task, progress: None, started: Instant::now(), running });
+        // The user started this, so it gets the variables that Solder took out
+        // of its environment. What an assistant starts does not.
+        if !self.rest.lost.is_empty() {
+            s.output.push(format!("Too long to pass on from your environment: {}.", self.rest.lost.join(", ")), Tone::Hint);
+        }
+        let running = toolchain::run_with(self.rest.kept.clone(), steps, root, move |e| drop(tx.unbounded_send(e)));
+        s.job = Some(Job { task, progress: None, started: Instant::now(), running, written: Flashing::default() });
         let epoch = s.epoch;
         cx.spawn_in(window, async move |this, cx| {
             while let Some(first) = rx.next().await {
@@ -302,8 +410,18 @@ impl Workspace {
     }
 
     fn on_output(&mut self, line: String) {
+        if let Some(job) = &mut self.session.job {
+            job.written.watch(&line);
+        }
+        if debug::is_noise(&line) {
+            return;
+        }
+        // The firmware of the second board has its own files and size.
+        let robot = self.session.job.as_ref().is_none_or(|j| j.task != Task::Probe);
         let s = &mut self.session;
-        s.usage.update(&line);
+        if robot {
+            s.usage.update(&line);
+        }
         if let (Some(p), Some(job)) = (diagnostics::progress(&line), &mut s.job) {
             job.progress = Some(p);
         }
@@ -322,7 +440,8 @@ impl Workspace {
         if let Some(h) = hint {
             s.output.push(h, Tone::Hint);
         }
-        if let Some(p) = &self.project
+        if robot
+            && let Some(p) = &self.project
             && let Some(d) = diagnostics::in_project(&line, &p.root)
             && !self.compiler.contains(&d)
         {
@@ -349,11 +468,32 @@ impl Workspace {
             }
             None => self.session.output.push(format!("{what} cancelled."), Tone::Warning),
         }
-        self.show_diagnostics(cx);
-        if let (Task::Simulate(program), Some(true)) = (job.task, result) {
-            self.launch(program, window, cx);
+        if result != Some(true) && let Some(left) = job.task.left_behind(job.written, result.is_none()) {
+            self.session.output.push(left.clone(), Tone::Warning);
+            window.push_notification(Notification::warning(left).autohide(false), cx);
         }
-        if std::mem::take(&mut self.session.reconnect) {
+        match job.task {
+            Task::Tool(action) => {
+                let built = result == Some(true) && action != Action::Clean;
+                self.language.with(|c| c.build_finished(built));
+            }
+            // After a good build the debugger follows, and it is PlatformIO too.
+            Task::Debug(_) if result != Some(true) => self.language.with(|c| c.build_finished(false)),
+            _ => {}
+        }
+        self.show_diagnostics(cx);
+        // Read first: an upload that starts below sets it again, for its own end.
+        let reconnect = std::mem::take(&mut self.session.reconnect);
+        match (job.task, result) {
+            (Task::Simulate(program), Some(true)) => self.launch(program, window, cx),
+            (Task::Debug(plan), Some(true)) => self.launch_debugger(*plan, window, cx),
+            (Task::Install(Next::Tool(action)), Some(true)) => self.start(action, window, cx),
+            (Task::Install(Next::Debug), Some(true)) => self.prepare_debug(None, window, cx),
+            (Task::Install(Next::Probe), Some(true)) => self.install_probe(window, cx),
+            (Task::Probe, Some(true)) => self.probe_installed(window, cx),
+            _ => {}
+        }
+        if reconnect {
             self.connect(window, cx);
             if result == Some(true) {
                 self.bottom = BottomTab::Monitor;
@@ -369,6 +509,16 @@ impl Workspace {
     // ---- Serial ----
 
     pub fn select_port(&mut self, port: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.link.is_some() && self.debugger_holds_board(window, cx) {
+            return;
+        }
+        if self.scope.second.owns(&port) {
+            return self.notify_error(refuse_robot(&port), window, cx);
+        }
+        if self.asks_board(window, cx) {
+            return;
+        }
+        self.plugged.is_robot(&port);
         if self.session.simulation().is_some() {
             self.session.port = Some(port);
             return cx.notify();
@@ -383,6 +533,9 @@ impl Workspace {
     }
 
     pub fn set_baud(&mut self, baud: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.link.is_some() && self.debugger_holds_board(window, cx) {
+            return;
+        }
         self.session.baud = baud;
         if matches!(self.session.link, Some(Connection::Serial(_))) {
             self.disconnect(cx);
@@ -398,12 +551,18 @@ impl Workspace {
         if self.session.link.is_some() {
             return self.disconnect(cx);
         }
+        if self.asks_board(window, cx) {
+            return;
+        }
+        if self.session.port.as_deref() != Some(SIMULATOR) && self.debugger_holds_board(window, cx) {
+            return;
+        }
         if self.session.uploading() {
             return self.notify_error("The upload is using the port. Try again when it finishes.", window, cx);
         }
         if self.session.port.is_none() {
             return self.notify_error(
-                "No board found. Plug one in, or choose the simulated motor from the port menu.", window, cx);
+                format!("{} The port menu also has a simulated motor.", self.plugged.no_board()), window, cx);
         }
         if !matches!(self.bottom, BottomTab::Monitor | BottomTab::Plotter) {
             self.bottom = BottomTab::Monitor;
@@ -411,7 +570,7 @@ impl Workspace {
         self.connect(window, cx);
     }
 
-    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.session.port.clone() else { return };
         let baud = self.session.baud;
         self.attach(window, cx, move |send| {
@@ -464,6 +623,10 @@ impl Workspace {
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         if let Some(link) = self.session.link.take() {
+            if matches!(link, Connection::Simulation(_)) {
+                self.simulation_over();
+                self.refresh_scope(cx);
+            }
             link.close();
             self.bench.idle();
             self.session.monitor.push("Disconnected.", Tone::Hint);
@@ -482,6 +645,7 @@ impl Workspace {
                 s.monitor.push(format!("Connected to {label} at {} baud.", s.baud), Tone::Success);
             }
             serial::Event::Line(line) => self.on_line(at, line),
+            serial::Event::Pins(pins) => self.live.take(Origin::Robot, pins, at),
             serial::Event::Lost(why) => {
                 s.monitor.push(why, Tone::Error);
                 s.link = None;
@@ -511,7 +675,7 @@ impl Workspace {
             return self.disconnect(cx);
         }
         let Some(project) = self.project.clone() else { return };
-        if self.session.job.is_some() || !self.save_all(window, cx) {
+        if self.asks_board(window, cx) || self.busy() || !self.save_all(window, cx) {
             return;
         }
         self.compiler.clear();
@@ -519,7 +683,10 @@ impl Workspace {
         self.session.output.clear();
         cx.notify();
         match sim::plan(&project) {
-            Ok(plan) => self.run_job(Task::Simulate(plan.program), plan.steps, project.root, window, cx),
+            Ok(plan) => {
+                plan.notes.into_iter().for_each(|n| self.session.output.push(n, Tone::Hint));
+                self.run_job(Task::Simulate(plan.program), plan.steps, plan.dir, window, cx);
+            }
             Err(why) => {
                 self.bottom = BottomTab::Output;
                 let output = &mut self.session.output;
@@ -538,7 +705,7 @@ impl Workspace {
         self.disconnect(cx);
         self.bench.idle();
         self.show_circuit = true;
-        if !matches!(self.bottom, BottomTab::Monitor | BottomTab::Plotter) {
+        if !matches!(self.bottom, BottomTab::Monitor | BottomTab::Plotter | BottomTab::Scope) {
             self.bottom = BottomTab::Monitor;
         }
         let (circuit, board) = (self.bench.circuit.clone(), self.board());
@@ -546,14 +713,23 @@ impl Workspace {
             Connection::Simulation(Simulation::start(program, circuit, board, move |e| send(Incoming::Simulation(e))))
         });
         self.session.link_state = LinkState::Open;
-        self.session.monitor.push("Simulation started.", Tone::Success);
+        self.session.monitor.begin("Simulation started.");
+        self.connect_probes(cx);
+    }
+
+    /// The simulated pins are gone at once, while the recording stays to look at.
+    fn simulation_over(&mut self) {
+        self.live.forget(Origin::Simulation);
+        self.freeze_probes();
     }
 
     fn on_simulation(&mut self, at: Instant, event: sim::Event) {
         match event {
             sim::Event::Line(line) => self.on_line(at, line),
+            sim::Event::Started => {}
             sim::Event::Pixel(gpio, rgb) => self.bench.pixel = Some((gpio, rgb)),
             sim::Event::Frame(frame) => {
+                self.live.take(Origin::Simulation, live::from_simulation(&frame), at);
                 for (part, message) in self.bench.show(at, frame) {
                     let name = self.bench.circuit.part(part).map_or("Circuit", |p| p.kind.spec().name);
                     self.session.monitor.push(format!("{name}: {message}"), Tone::Warning);
@@ -565,6 +741,7 @@ impl Workspace {
                 s.link = None;
                 s.link_state = LinkState::Closed;
                 self.bench.idle();
+                self.simulation_over();
             }
         }
     }
@@ -617,5 +794,23 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_upload_or_installation_says_what_the_board_may_hold() {
+        let (upload, build) = (Task::Tool(Action::Upload), Task::Tool(Action::Build));
+        let mut written = Flashing::default();
+        assert!(upload.left_behind(written, true).unwrap().contains("old program"));
+        written.watch("Writing at 0x00010000... (10 %)");
+        for stopped in [true, false] {
+            assert!(upload.left_behind(written, stopped).unwrap().contains("only a part of it. Upload again"));
+            assert!(Task::Probe.left_behind(written, stopped).unwrap().contains("only a part of it. Install the firmware again"));
+            assert_eq!(build.left_behind(written, stopped), None);
+        }
     }
 }

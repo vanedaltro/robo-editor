@@ -1,6 +1,7 @@
 //! Serial ports, plus a simulated motor so the plotter and tuner can be tried
 //! without hardware.
 
+use crate::live::{Pins, Splitter};
 use serialport::SerialPortType;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -16,6 +17,17 @@ pub struct Port {
     pub description: String,
     /// Whether the USB ids belong to a chip found on ESP32 boards.
     pub likely_esp: bool,
+    pub usb: Usb,
+}
+
+/// What the system says about a USB device. The serial number is left out on
+/// purpose: on chips with their own USB it is the MAC address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Usb {
+    pub vid: u16,
+    pub pid: u16,
+    pub maker: Option<String>,
+    pub product: Option<String>,
 }
 
 /// Connected USB serial ports, likely ESP32 boards first.
@@ -30,8 +42,9 @@ pub fn ports() -> Vec<Port> {
                 let known = bridge(usb.vid, usb.pid);
                 Some(Port {
                     name: p.port_name,
-                    description: known.map(Into::into).or(usb.product).unwrap_or_else(|| "USB serial".into()),
+                    description: known.map(Into::into).or(usb.product.clone()).unwrap_or_else(|| "USB serial".into()),
                     likely_esp: known.is_some(),
+                    usb: Usb { vid: usb.vid, pid: usb.pid, maker: usb.manufacturer, product: usb.product },
                 })
             }
             _ => None,
@@ -58,6 +71,8 @@ fn bridge(vid: u16, pid: u16) -> Option<&'static str> {
 pub enum Event {
     Connected,
     Line(String),
+    /// A report of the live-pins helper in the sketch. It is not part of any line.
+    Pins(Pins),
     /// The link ended by itself, with the reason.
     Lost(String),
 }
@@ -131,7 +146,7 @@ fn serve(name: &str, baud: u32, commands: Receiver<Command>, on_event: &impl Fn(
     let _ = port.write_request_to_send(false);
     on_event(Event::Connected);
 
-    let mut lines = LineBuffer::default();
+    let mut lines = Received::default();
     let mut buf = [0u8; 4096];
     loop {
         loop {
@@ -150,11 +165,30 @@ fn serve(name: &str, baud: u32, commands: Receiver<Command>, on_event: &impl Fn(
         }
         match port.read(&mut buf) {
             Ok(0) => {}
-            Ok(n) => lines.push(&buf[..n], Instant::now(), &mut |l| on_event(Event::Line(l))),
+            Ok(n) => lines.push(&buf[..n], Instant::now(), on_event),
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
             Err(_) => return Err(format!("{name} was disconnected.")),
         }
-        lines.flush_stale(Instant::now(), &mut |l| on_event(Event::Line(l)));
+        lines.text.flush_stale(Instant::now(), &mut |l| on_event(Event::Line(l)));
+    }
+}
+
+/// What the board sent, with the helper's reports taken out before lines are made.
+#[derive(Default)]
+struct Received {
+    reports: Splitter,
+    text: LineBuffer,
+}
+
+impl Received {
+    fn push(&mut self, data: &[u8], now: Instant, on_event: &impl Fn(Event)) {
+        let mut found = Vec::new();
+        let text = self.reports.feed(data, &mut found);
+        // Reports alone must not keep a prompt without a newline waiting.
+        if !text.is_empty() {
+            self.text.push(&text, now, &mut |l| on_event(Event::Line(l)));
+        }
+        found.into_iter().for_each(|p| on_event(Event::Pins(p)));
     }
 }
 
@@ -283,6 +317,21 @@ mod tests {
         assert_eq!(out, ["ab", "temp: 21°C"]);
         b.flush_stale(t + STALE * 2, &mut |l| out.push(l));
         assert_eq!(out[2], "...");
+    }
+
+    #[test]
+    fn helper_reports_never_reach_the_lines_or_delay_a_prompt() {
+        let out = std::cell::RefCell::new(Vec::new());
+        let keep = |e| out.borrow_mut().push(e);
+        let (mut r, t) = (Received::default(), Instant::now());
+        r.push(b"rpm:1\x1ep1 10 10 0\x1f20\nName? ", t, &keep);
+        r.push(b"\x1ep1 0 10 10\x1f", t + STALE, &keep);
+        r.text.flush_stale(t + STALE * 2, &mut |l| keep(Event::Line(l)));
+        let out = out.into_inner();
+        let lines: Vec<&str> = out.iter().filter_map(|e| match e { Event::Line(l) => Some(&l[..]), _ => None }).collect();
+        assert_eq!(lines, ["rpm:120", "Name? "]);
+        let levels: Vec<bool> = out.iter().filter_map(|e| match e { Event::Pins(p) => Some(p[&4].high), _ => None }).collect();
+        assert_eq!(levels, [true, false]);
     }
 
     #[test]
