@@ -598,6 +598,29 @@ fn a_program_gets_placeholders_for_the_values_in_secret_files() {
     assert!(!b.root().join(".solder").exists(), "nothing of it lies in the project");
 }
 
+/// PlatformIO's downloads lie in a hidden folder. They take part, but links in them do not.
+#[test]
+#[cfg(unix)]
+fn a_program_uses_downloaded_libraries_but_no_links_in_them() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut b = bench(Template::Blink);
+    let ini = fs::read_to_string(b.root().join("platformio.ini")).unwrap();
+    let env = ini.lines().find_map(|l| l.strip_prefix("[env:")?.strip_suffix(']')).unwrap();
+    let lib = b.root().join(".pio/libdeps").join(env).join("Gauge");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("Gauge.h"), "int gauge();\n#if __has_include(\"linked.h\")\n#define LINKED 1\n#else\n#define LINKED 0\n#endif\n").unwrap();
+    fs::write(lib.join("Gauge.cpp"), "#include \"Gauge.h\"\nint gauge() { return 42; }\n").unwrap();
+    let outside = b.dir.path().join("private.h");
+    fs::write(&outside, "\n").unwrap();
+    std::os::unix::fs::symlink(outside, lib.join("linked.h")).unwrap();
+    fs::write(b.root().join("src/main.cpp"), "#include <Arduino.h>\n#include <Gauge.h>\n\
+        void setup() { Serial.begin(115200); Serial.printf(\"gauge %d linked %d\\n\", gauge(), LINKED); }\nvoid loop() { delay(10); }\n").unwrap();
+    for _ in 0..2 {
+        let text = b.ok("simulate", json!({"seconds": 0.5}));
+        assert!(text.contains("gauge 42 linked 0"), "{text}");
+    }
+}
+
 #[test]
 #[cfg(unix)]
 fn a_short_run_counts_from_when_a_slow_computer_has_started_the_program() {

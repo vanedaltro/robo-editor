@@ -59,9 +59,7 @@ pub fn prepare(project: &Project, open: &BTreeMap<PathBuf, String>, major: Optio
         if project.kind == Kind::EspIdf {
             bail!(note.unwrap_or("Build the project once. ESP-IDF then lists the headers that completion needs.".into()));
         }
-        for (name, text) in sim::FILES.iter().filter(|(name, _)| name.ends_with(".h")) {
-            write_if_changed(&dir.join(name), text)?;
-        }
+        sim::write_files(&dir)?;
     }
     let sources: Vec<(PathBuf, String)> = project.sources().into_iter()
         .map(|(p, text)| { let text = open.get(&p).cloned().unwrap_or(text); (p, text) })
@@ -123,6 +121,9 @@ fn simulator_args(project: &Project, dir: &Path, c: bool) -> Vec<String> {
         folders.extend([lib.path(), lib.path().join("src"), lib.path().join("include")]);
     }
     args.extend(folders.iter().filter(|f| f.is_dir()).map(|f| format!("-I{}", text(f))));
+    // The real libraries first, and then Solder's own versions of some.
+    args.extend(crate::libraries::folders(project).iter().flat_map(|f| ["-isystem".to_string(), text(f)]));
+    args.extend(["-idirafter".into(), text(&dir.join("libraries"))]);
     args
 }
 

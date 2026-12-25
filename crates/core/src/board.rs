@@ -247,6 +247,16 @@ impl Board {
         }
     }
 
+    /// The pins of `SPI.begin()` without arguments (SCK, MISO, MOSI, SS).
+    pub fn default_spi(&self) -> [u8; 4] {
+        match self.chip {
+            Chip::Esp32 => [18, 19, 23, 5],
+            Chip::Esp32S3 if self.id == "xiao-esp32s3" => [7, 8, 9, 44],
+            Chip::Esp32S3 => [12, 13, 11, 10],
+            Chip::Esp32C3 => [4, 5, 6, 7],
+        }
+    }
+
     /// Megabytes of flash that a build for this board expects, as PlatformIO has it.
     pub fn flash_mb(&self) -> u32 {
         if self.chip == Chip::Esp32S3 { 8 } else { 4 }

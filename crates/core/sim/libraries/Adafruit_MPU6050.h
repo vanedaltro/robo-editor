@@ -2,7 +2,8 @@
 // real registers over Wire, so it fails to begin when the sensor is miswired.
 // Interrupts, motion detection and cycle mode are missing and do not compile.
 #pragma once
-#include "Adafruit_Sensor.h"
+// In brackets, so that the real one is found first if the project has it.
+#include <Adafruit_Sensor.h>
 #include "Wire.h"
 
 #define MPU6050_I2CADDR_DEFAULT 0x68

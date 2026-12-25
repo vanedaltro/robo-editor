@@ -315,6 +315,12 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
         for line in last.screens.get(&p.id).filter(|s| s.share_lit() > 0.).map(|s| s.braille()).unwrap_or_default() {
             println!("  {line}");
         }
+        if let Some(picture) = last.pictures.get(&p.id) {
+            println!("  Its colours: {}", picture.palette());
+            for line in picture.braille() {
+                println!("  {line}");
+            }
+        }
     }
     Ok(warned.is_empty())
 }

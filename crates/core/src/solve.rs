@@ -480,6 +480,8 @@ impl World {
                     els.push(El::Resistor(n("VCC"), n("GND"), 330.));
                     els.push(El::Resistor(n("ECHO"), n("GND"), 1000.));
                 }
+                // Most of it for the light behind the glass.
+                (Kind::Tft, _) => els.push(El::Resistor(n("VCC"), n("GND"), 82.)),
                 (Kind::Oled | Kind::MotionSensor, _) => {
                     els.push(El::Resistor(n("VCC"), n("GND"), if p.kind == Kind::Oled { 220. } else { 820. }));
                     // Breakout boards pull the bus up to their own 3.3 V regulator.
@@ -894,7 +896,7 @@ impl World {
                     }
                 }
             }
-            Kind::Oled | Kind::MotionSensor => {
+            Kind::Oled | Kind::MotionSensor | Kind::Tft => {
                 s.volts = across(self, "VCC", "GND") as f32;
                 if s.volts > 5.5 {
                     frame.alerts.push((p.id, format!("{:.1} V destroys this part. It takes 3.3 to 5 V.", s.volts)));

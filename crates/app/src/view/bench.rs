@@ -16,7 +16,9 @@ use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, SPECS, WIRE_C
 use solder_core::engine::PartState;
 use solder_core::i2c::Screen;
 use solder_core::scope::Point as Probe;
+use solder_core::spi::Picture;
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 type P = (f32, f32);
 
@@ -141,6 +143,7 @@ struct Live {
     running: bool,
     /// What a display shows.
     screen: Option<Screen>,
+    picture: Option<Arc<Picture>>,
 }
 
 const LEAD: u32 = 0xaab2b5;
@@ -157,7 +160,7 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
     match part.kind {
         Kind::Led | Kind::Capacitor | Kind::Button | Kind::Potentiometer | Kind::LightSensor | Kind::Buzzer
         | Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Ultrasonic
-        | Kind::Oled | Kind::MotionSensor => {
+        | Kind::Oled | Kind::MotionSensor | Kind::Tft => {
             for (_, x, y) in part.kind.spec().terminals {
                 pen.line(&[(*x as f32, *y as f32), (*x as f32, *y as f32 - 0.9)], 0.16, lead);
             }
@@ -385,6 +388,25 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 }
             }
         }
+        Kind::Tft => {
+            let (l, t, r, b) = part.kind.spec().body;
+            pen.rect(l, t, r, b, 0.3, hex(0x23408f));
+            pen.rect(l + 0.4, t + 0.8, r - 0.4, b - 1.6, 0.15, hex(0xd9dee0));
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.36, white(), *name);
+            }
+            // 128 by 160 pixels, eleven grid steps wide.
+            const DOT: f32 = 11. / 128.;
+            let (x0, y0) = ((l + r) / 2. - 5.5, t + 1.5);
+            pen.rect(x0, y0, x0 + 11., y0 + 160. * DOT, 0., hex(0x0b0d10));
+            if let Some(picture) = &live.picture {
+                for (a, top, z, bottom, color) in picture.blocks() {
+                    let at = |x: usize, y: usize| (x0 + x as f32 * DOT, y0 + y as f32 * DOT);
+                    let ((x1, y1), (x2, y2)) = (at(a, top), at(z, bottom));
+                    pen.rect(x1, y1, x2, y2, 0., hex(color).opacity(picture.brightness));
+                }
+            }
+        }
         Kind::MotionSensor => {
             pen.rect(-0.7, -6.4, 7.7, -0.5, 0.2, hex(0x1f4f9a));
             for (name, x, _) in part.kind.spec().terminals {
@@ -474,6 +496,7 @@ fn live_of(b: &Bench, p: &Part) -> Live {
         pressed: b.pressed.contains(&p.id),
         running: b.frame.is_some(),
         screen: b.frame.as_ref().and_then(|f| f.screens.get(&p.id)).cloned(),
+        picture: b.frame.as_ref().and_then(|f| f.pictures.get(&p.id)).cloned(),
     }
 }
 

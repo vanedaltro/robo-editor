@@ -1,7 +1,9 @@
 // Arduino-ESP32 API for running a sketch on a computer, joined to Solder's
-// circuit simulator over stdin and stdout.
+// circuit simulator over stdin and stdout. Libraries also include it from C.
 #pragma once
+#ifdef __cplusplus
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -11,6 +13,18 @@
 #include <functional>
 #include <string>
 #include <type_traits>
+#else
+#include <ctype.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#endif
+#include "esp_idf_version.h"
+#include "pgmspace.h"
 
 // Some computers have these only in std, and <cmath> takes away the ones of C.
 using std::isfinite;
@@ -46,11 +60,13 @@ typedef uint16_t word;
 #define IRAM_ATTR
 #define DRAM_ATTR
 #define RTC_DATA_ATTR
-#define PROGMEM
-#define F(s) (s)
-#define PSTR(s) (s)
-#define pgm_read_byte(p) (*(const uint8_t *)(p))
-#define pgm_read_word(p) (*(const uint16_t *)(p))
+#define RTC_NOINIT_ATTR
+#define ARDUINO_ISR_ATTR
+#define EXT_RAM_ATTR
+#define ICACHE_RAM_ATTR
+#define ICACHE_FLASH_ATTR
+#define F_CPU 240000000L
+#define clockCyclesPerMicrosecond() (F_CPU / 1000000L)
 #ifndef LED_BUILTIN
 #define LED_BUILTIN 2
 #endif
@@ -61,9 +77,21 @@ typedef uint16_t word;
 #define SOLDER_I2C_PORTS 2
 #endif
 static const uint8_t SDA = SOLDER_SDA, SCL = SOLDER_SCL;
+// And its usual SPI pins.
+#ifndef SOLDER_SCK
+#define SOLDER_SCK 18
+#define SOLDER_MISO 19
+#define SOLDER_MOSI 23
+#define SOLDER_SS 5
+#endif
+// The pin of the board's own colour LED, or -1.
+#ifndef SOLDER_PIXEL
+#define SOLDER_PIXEL -1
+#endif
+static const uint8_t SCK = SOLDER_SCK, MISO = SOLDER_MISO, MOSI = SOLDER_MOSI, SS = SOLDER_SS;
 
-enum gpio_num_t : int {
-  GPIO_NUM_0 = 0, GPIO_NUM_1 = 1, GPIO_NUM_2 = 2, GPIO_NUM_3 = 3, GPIO_NUM_4 = 4,
+typedef enum {
+  GPIO_NUM_NC = -1, GPIO_NUM_0 = 0, GPIO_NUM_1 = 1, GPIO_NUM_2 = 2, GPIO_NUM_3 = 3, GPIO_NUM_4 = 4,
   GPIO_NUM_5 = 5, GPIO_NUM_6 = 6, GPIO_NUM_7 = 7, GPIO_NUM_8 = 8, GPIO_NUM_9 = 9,
   GPIO_NUM_10 = 10, GPIO_NUM_11 = 11, GPIO_NUM_12 = 12, GPIO_NUM_13 = 13, GPIO_NUM_14 = 14,
   GPIO_NUM_15 = 15, GPIO_NUM_16 = 16, GPIO_NUM_17 = 17, GPIO_NUM_18 = 18, GPIO_NUM_19 = 19,
@@ -72,13 +100,29 @@ enum gpio_num_t : int {
   GPIO_NUM_35 = 35, GPIO_NUM_36 = 36, GPIO_NUM_37 = 37, GPIO_NUM_38 = 38, GPIO_NUM_39 = 39,
   GPIO_NUM_40 = 40, GPIO_NUM_41 = 41, GPIO_NUM_42 = 42, GPIO_NUM_43 = 43, GPIO_NUM_44 = 44,
   GPIO_NUM_45 = 45, GPIO_NUM_46 = 46, GPIO_NUM_47 = 47, GPIO_NUM_48 = 48,
-};
+} gpio_num_t;
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL -1
+// The messages of the core's own log, which are off on a board too unless you ask for them.
+#define log_e(...) ((void)0)
+#define log_w(...) ((void)0)
+#define log_i(...) ((void)0)
+#define log_d(...) ((void)0)
+#define log_v(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGD(...) ((void)0)
+#define ESP_LOGV(...) ((void)0)
+#define MALLOC_CAP_8BIT 4
+#define MALLOC_CAP_DMA 8
+#define MALLOC_CAP_INTERNAL 2048
+#define MALLOC_CAP_DEFAULT 4096
+#define heap_caps_malloc(size, kind) malloc(size)
+#define heap_caps_calloc(n, size, kind) calloc(n, size)
+#define heap_caps_free(p) free(p)
 
-using std::max;
-using std::min;
-using std::abs;
-template <class A, class B> auto max(A a, B b) -> decltype(a + b) { return a > b ? a : b; }
-template <class A, class B> auto min(A a, B b) -> decltype(a + b) { return a < b ? a : b; }
 #define constrain(x, lo, hi) ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
 #define sq(x) ((x) * (x))
 #define radians(d) ((d) * DEG_TO_RAD)
@@ -91,6 +135,150 @@ template <class A, class B> auto min(A a, B b) -> decltype(a + b) { return a < b
 #define bit(b) (1UL << (b))
 #define lowByte(w) ((uint8_t)((w) & 0xff))
 #define highByte(w) ((uint8_t)((w) >> 8))
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Interrupts and the other tasks wait until the end of a critical section.
+void solderCritical(int depth);
+void noInterrupts(void);
+void interrupts(void);
+void pinMode(int pin, int mode);
+void digitalWrite(int pin, int value);
+int digitalRead(int pin);
+int analogRead(int pin);
+uint32_t analogReadMilliVolts(int pin);
+void delay(unsigned long ms);
+void delayMicroseconds(unsigned us);
+unsigned long millis(void);
+unsigned long micros(void);
+int64_t esp_timer_get_time(void);
+void yield(void);
+uint32_t esp_random(void);
+
+// Libraries read and write whole ports to be quick. The pins of the circuit are in
+// `solderIn`. What a library writes to a `solderPort` takes effect at the next call.
+extern volatile uint32_t solderIn[2];
+volatile uint32_t *solderPort(int port);
+#define NOT_A_PIN -1
+#define NOT_A_PORT -1
+#define NOT_AN_INTERRUPT -1
+#define digitalPinToPort(pin) ((pin) > 31 ? 1 : 0)
+#define digitalPinToBitMask(pin) ((uint32_t)1 << ((pin) & 31))
+#define portInputRegister(port) (&solderIn[port])
+#define portOutputRegister(port) solderPort(port)
+#define digitalPinIsValid(pin) ((pin) >= 0 && (pin) < 49)
+
+// FreeRTOS: tasks take turns, switching whenever one waits, or after a millisecond.
+typedef void *TaskHandle_t;
+typedef void (*TaskFunction_t)(void *);
+typedef uint32_t TickType_t;
+typedef int BaseType_t;
+typedef unsigned UBaseType_t;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) ((void)(m), solderCritical(1))
+#define portEXIT_CRITICAL(m) ((void)(m), solderCritical(-1))
+#define portENTER_CRITICAL_ISR(m) (void)(m)
+#define portEXIT_CRITICAL_ISR(m) (void)(m)
+#define portENTER_CRITICAL_SAFE portENTER_CRITICAL
+#define portEXIT_CRITICAL_SAFE portEXIT_CRITICAL
+#define taskENTER_CRITICAL portENTER_CRITICAL
+#define taskEXIT_CRITICAL portEXIT_CRITICAL
+#define portYIELD_FROM_ISR(...) ((void)0)
+#define taskYIELD() yield()
+#define tskNO_AFFINITY 0x7fffffff
+#define tskIDLE_PRIORITY 0
+#define portTICK_PERIOD_MS 1
+#define portTICK_RATE_MS 1
+#define configTICK_RATE_HZ 1000
+#define pdTICKS_TO_MS(ticks) (ticks)
+#define pdMS_TO_TICKS(ms) (ms)
+#define portMAX_DELAY 0xffffffffu
+#define pdPASS 1
+#define pdFAIL 0
+#define pdTRUE 1
+#define pdFALSE 0
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t priority,
+                                   TaskHandle_t *handle, BaseType_t core);
+static inline BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t priority,
+                              TaskHandle_t *handle) {
+  return xTaskCreatePinnedToCore(fn, name, stack, arg, priority, handle, 0);
+}
+void vTaskDelete(TaskHandle_t t);
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+static inline void vTaskDelay(TickType_t ticks) { delay(ticks); }
+void vTaskDelayUntil(TickType_t *last, TickType_t period);
+static inline TickType_t xTaskGetTickCount(void) { return millis(); }
+static inline int xPortGetCoreID(void) { return 1; }
+
+// From an interrupt handler, all of these return at once.
+typedef void *QueueHandle_t;
+typedef QueueHandle_t SemaphoreHandle_t;
+QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t itemSize);
+void vQueueDelete(QueueHandle_t);
+BaseType_t solderSend(QueueHandle_t, const void *item, TickType_t ticks, bool front);
+BaseType_t solderReceive(QueueHandle_t, void *item, TickType_t ticks, bool keep);
+UBaseType_t uxQueueMessagesWaiting(QueueHandle_t);
+UBaseType_t uxQueueSpacesAvailable(QueueHandle_t);
+BaseType_t xQueueReset(QueueHandle_t);
+static inline BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, false); }
+static inline BaseType_t xQueueSendToBack(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, false); }
+static inline BaseType_t xQueueSendToFront(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, true); }
+static inline BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t ticks) { return solderReceive(q, item, ticks, false); }
+static inline BaseType_t xQueuePeek(QueueHandle_t q, void *item, TickType_t ticks) { return solderReceive(q, item, ticks, true); }
+// For queues of one item.
+static inline BaseType_t xQueueOverwrite(QueueHandle_t q, const void *item) { return (void)xQueueReset(q), solderSend(q, item, 0, false); }
+static inline BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item, BaseType_t *woken) { (void)woken; return solderSend(q, item, 0, false); }
+static inline BaseType_t xQueueReceiveFromISR(QueueHandle_t q, void *item, BaseType_t *woken) { (void)woken; return solderReceive(q, item, 0, false); }
+
+SemaphoreHandle_t xSemaphoreCreateCounting(UBaseType_t most, UBaseType_t first);
+static inline SemaphoreHandle_t xSemaphoreCreateBinary(void) { return xSemaphoreCreateCounting(1, 0); }
+static inline SemaphoreHandle_t xSemaphoreCreateMutex(void) { return xSemaphoreCreateCounting(1, 1); }
+static inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutex(void) { return xSemaphoreCreateCounting(1, 1); }
+static inline void vSemaphoreDelete(SemaphoreHandle_t s) { vQueueDelete(s); }
+static inline BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks) { return solderReceive(s, NULL, ticks, false); }
+static inline BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { return solderSend(s, NULL, 0, false); }
+static inline BaseType_t xSemaphoreTakeFromISR(SemaphoreHandle_t s, BaseType_t *woken) { (void)woken; return solderReceive(s, NULL, 0, false); }
+static inline BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t s, BaseType_t *woken) { (void)woken; return solderSend(s, NULL, 0, false); }
+BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t, TickType_t ticks);
+BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t);
+
+BaseType_t xTaskNotifyGive(TaskHandle_t);
+static inline void vTaskNotifyGiveFromISR(TaskHandle_t t, BaseType_t *woken) { (void)woken; xTaskNotifyGive(t); }
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks);
+
+typedef void *EventGroupHandle_t;
+typedef uint32_t EventBits_t;
+EventGroupHandle_t xEventGroupCreate(void);
+void vEventGroupDelete(EventGroupHandle_t);
+EventBits_t xEventGroupSetBits(EventGroupHandle_t, EventBits_t bits);
+EventBits_t xEventGroupClearBits(EventGroupHandle_t, EventBits_t bits);
+EventBits_t xEventGroupWaitBits(EventGroupHandle_t, EventBits_t bits, BaseType_t clear, BaseType_t all, TickType_t ticks);
+static inline EventBits_t xEventGroupGetBits(EventGroupHandle_t g) { return xEventGroupClearBits(g, 0); }
+static inline BaseType_t xEventGroupSetBitsFromISR(EventGroupHandle_t g, EventBits_t bits, BaseType_t *woken) { return (void)woken, xEventGroupSetBits(g, bits), pdTRUE; }
+
+// Software timers. Their functions run one after the other in a task of their own.
+typedef struct SolderTimer *TimerHandle_t;
+typedef void (*TimerCallbackFunction_t)(TimerHandle_t);
+TimerHandle_t xTimerCreate(const char *name, TickType_t period, BaseType_t repeat, void *id, TimerCallbackFunction_t);
+BaseType_t xTimerStart(TimerHandle_t, TickType_t ticks);
+BaseType_t xTimerStop(TimerHandle_t, TickType_t ticks);
+BaseType_t xTimerChangePeriod(TimerHandle_t, TickType_t period, TickType_t ticks);
+BaseType_t xTimerDelete(TimerHandle_t, TickType_t ticks);
+BaseType_t xTimerIsTimerActive(TimerHandle_t);
+void *pvTimerGetTimerID(TimerHandle_t);
+static inline BaseType_t xTimerReset(TimerHandle_t t, TickType_t ticks) { return xTimerStart(t, ticks); }
+static inline BaseType_t xTimerStartFromISR(TimerHandle_t t, BaseType_t *woken) { return (void)woken, xTimerStart(t, 0); }
+static inline BaseType_t xTimerResetFromISR(TimerHandle_t t, BaseType_t *woken) { return (void)woken, xTimerStart(t, 0); }
+static inline BaseType_t xTimerStopFromISR(TimerHandle_t t, BaseType_t *woken) { return (void)woken, xTimerStop(t, 0); }
+#ifdef __cplusplus
+}
+
+using std::max;
+using std::min;
+using std::abs;
+template <class A, class B> auto max(A a, B b) -> decltype(a + b) { return a > b ? a : b; }
+template <class A, class B> auto min(A a, B b) -> decltype(a + b) { return a < b ? a : b; }
 inline bool isDigit(int c) { return isdigit(c); }
 inline bool isAlpha(int c) { return isalpha(c); }
 inline bool isAlphaNumeric(int c) { return isalnum(c); }
@@ -101,10 +289,6 @@ inline bool isLowerCase(int c) { return islower(c); }
 inline bool isHexadecimalDigit(int c) { return isxdigit(c); }
 inline bool isPunct(int c) { return ispunct(c); }
 inline bool isPrintable(int c) { return isprint(c); }
-// Interrupts and the other tasks wait until the end of a critical section.
-void solderCritical(int depth);
-void noInterrupts();
-void interrupts();
 
 template <class T> using Whole = typename std::enable_if<std::is_integral<T>::value || (std::is_enum<T>::value && std::is_convertible<T, long long>::value)>::type;
 // As the ESP32 core writes it: a negative number has a sign in base 10 only. A `long` has
@@ -119,9 +303,15 @@ template <class T> std::string solderNumber(T v, int base, bool capitals) {
   return minus && base == 10 ? "-" + r : r;
 }
 
+// Text that stays in flash on a chip, by a type of its own.
+class __FlashStringHelper;
+#define FPSTR(s) (reinterpret_cast<const __FlashStringHelper *>(s))
+#define F(s) FPSTR(PSTR(s))
+
 class String {
  public:
   String() {}
+  String(const __FlashStringHelper *c) : String((const char *)c) {}
   String(const char *c) : s(c ? c : "") {}
   String(const std::string &c) : s(c) {}
   String(const char *c, unsigned n) : s(c, n) {}
@@ -181,6 +371,7 @@ class String {
   }
   String &operator+=(const String &o) { s += o.s; return *this; }
   String &operator+=(const char *o) { if (o) s += o; return *this; }
+  String &operator+=(const __FlashStringHelper *o) { return *this += (const char *)o; }
   String &operator+=(char c) { s += c; return *this; }
   template <class T, class = Whole<T>> String &operator+=(T v) { s += solderNumber(v, 10, false); return *this; }
   String &operator+=(double v) { return *this += String(v); }
@@ -201,18 +392,34 @@ class String {
 };
 template <class T> String operator+(const String &a, const T &b) { String r = a; r += b; return r; }
 inline String operator+(const char *a, const String &b) { String r(a); r += b; return r; }
+class StringSumHelper : public String { using String::String; };
+
+class Print;
+class Printable {
+ public:
+  virtual ~Printable() {}
+  virtual size_t printTo(Print &p) const = 0;
+};
 
 class Print {
  public:
   virtual ~Print() {}
-  virtual size_t write(const uint8_t *data, size_t n) = 0;
-  template <class T, class = Whole<T>> size_t write(T v) {
-    uint8_t c = (uint8_t)v;
-    return write(&c, 1);
+  virtual size_t write(uint8_t c) = 0;
+  virtual size_t write(const uint8_t *data, size_t n) {
+    size_t i = 0;
+    while (i < n && write(data[i])) i++;
+    return i;
   }
+  virtual void flush() {}
+  virtual int availableForWrite() { return 0; }
+  int getWriteError() { return error; }
+  void clearWriteError() { error = 0; }
+  template <class T, class = Whole<T>> size_t write(T v) { return write((uint8_t)v); }
   size_t write(const char *s) { return s ? write((const uint8_t *)s, strlen(s)) : 0; }
   size_t write(const char *s, size_t n) { return write((const uint8_t *)s, n); }
   size_t print(const char *s) { return write(s); }
+  size_t print(const __FlashStringHelper *s) { return write((const char *)s); }
+  size_t print(const Printable &p) { return p.printTo(*this); }
   size_t print(const String &s) { return write(s.c_str(), s.length()); }
   size_t print(char c) { return write((uint8_t)c); }
   // With capitals, unlike String(v, HEX).
@@ -235,6 +442,12 @@ class Print {
     va_end(again);
     return write((const uint8_t *)out.data(), out.size() - 1);
   }
+
+ protected:
+  void setWriteError(int e = 1) { error = e; }
+
+ private:
+  int error = 0;
 };
 
 class Stream : public Print {
@@ -243,8 +456,9 @@ class Stream : public Print {
   virtual int read() = 0;
   virtual int peek() = 0;
   void setTimeout(unsigned long ms) { timeout = ms; }
-  size_t readBytes(char *to, size_t n);
-  size_t readBytes(uint8_t *to, size_t n) { return readBytes((char *)to, n); }
+  unsigned long getTimeout() { return timeout; }
+  virtual size_t readBytes(char *to, size_t n);
+  virtual size_t readBytes(uint8_t *to, size_t n) { return readBytes((char *)to, n); }
   size_t readBytesUntil(char end, char *to, size_t n);
   size_t readBytesUntil(char end, uint8_t *to, size_t n) { return readBytesUntil(end, (char *)to, n); }
   String readStringUntil(char end);
@@ -264,14 +478,16 @@ class HardwareSerial : public Stream {
   explicit HardwareSerial(int port) : port(port) {}
   void begin(unsigned long, uint32_t = SERIAL_8N1, int = -1, int = -1) {}
   void end() {}
-  void flush() {}
+  void flush() override {}
   void setRxBufferSize(size_t) {}
-  int availableForWrite() { return 128; }
+  void setDebugOutput(bool) {}
+  int availableForWrite() override { return 128; }
   operator bool() const { return true; }
   int available() override;
   int read() override;
   int peek() override;
   using Print::write;
+  size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t *data, size_t n) override;
 
  private:
@@ -279,11 +495,6 @@ class HardwareSerial : public Stream {
 };
 extern HardwareSerial Serial, Serial1, Serial2;
 
-void pinMode(int pin, int mode);
-void digitalWrite(int pin, int value);
-int digitalRead(int pin);
-int analogRead(int pin);
-uint32_t analogReadMilliVolts(int pin);
 void analogReadResolution(int bits);
 inline void analogSetAttenuation(int) {}
 void analogWrite(int pin, int value);
@@ -302,9 +513,14 @@ bool ledcAttach(int pin, uint32_t hz, int bits);
 double ledcSetup(int channel, double hz, int bits);
 void ledcAttachPin(int pin, int channel);
 void ledcDetachPin(int pin);
+inline bool ledcDetach(int pin) { return ledcDetachPin(pin), true; }
 bool ledcWrite(int pinOrChannel, uint32_t duty);
 uint32_t ledcRead(int pinOrChannel);
 uint32_t ledcWriteTone(int pinOrChannel, uint32_t hz);
+typedef enum { NOTE_C, NOTE_Cs, NOTE_D, NOTE_Eb, NOTE_E, NOTE_F, NOTE_Fs, NOTE_G, NOTE_Gs, NOTE_A, NOTE_Bb, NOTE_B, NOTE_MAX } note_t;
+inline uint32_t ledcWriteNote(int pinOrChannel, note_t note, uint8_t octave) {
+  return note < NOTE_MAX && octave <= 8 ? ledcWriteTone(pinOrChannel, (uint32_t)(440 * pow(2, octave - 4 + (note - NOTE_A) / 12.))) : 0;
+}
 inline bool ledcAttachChannel(int pin, uint32_t hz, int bits, int) { return ledcAttach(pin, hz, bits); }
 
 inline void shiftOut(int data, int clock, int order, int value) {
@@ -324,107 +540,86 @@ inline uint8_t shiftIn(int data, int clock, int order) {
   return value;
 }
 
-void delay(unsigned long ms);
-void delayMicroseconds(unsigned us);
-unsigned long millis();
-unsigned long micros();
-int64_t esp_timer_get_time();
-void yield();
 long map(long x, long inMin, long inMax, long outMin, long outMax);
 long random(long max);
 long random(long min, long max);
 void randomSeed(unsigned long seed);
-uint32_t esp_random();
 
 #define digitalPinToInterrupt(p) (p)
 void attachInterrupt(int pin, std::function<void()> handler, int mode);
 inline void attachInterruptArg(int pin, void (*handler)(void *), void *arg, int mode) { attachInterrupt(pin, [=] { handler(arg); }, mode); }
 void detachInterrupt(int pin);
 
+// Hardware timers, in the forms of core 3 and core 2.
 typedef struct hw_timer_s hw_timer_t;
-template <class... A> hw_timer_t *timerBegin(A...) {
-  static_assert(sizeof...(A) > 9, "Solder does not simulate hardware timers. For the simulation, compare micros() in loop() or use a task.");
-  return nullptr;
-}
+hw_timer_t *timerBegin(uint32_t hz);
+hw_timer_t *timerBegin(uint8_t number, uint16_t divider, bool up);
+void timerEnd(hw_timer_t *);
+void timerStart(hw_timer_t *);
+void timerStop(hw_timer_t *);
+void timerRestart(hw_timer_t *);
+void timerWrite(hw_timer_t *, uint64_t count);
+uint64_t timerRead(hw_timer_t *);
+uint64_t timerReadMicros(hw_timer_t *);
+inline uint64_t timerReadMillis(hw_timer_t *t) { return timerReadMicros(t) / 1000; }
+inline double timerReadSeconds(hw_timer_t *t) { return timerReadMicros(t) / 1e6; }
+uint32_t timerGetFrequency(hw_timer_t *);
+void timerAttachInterruptArg(hw_timer_t *, void (*handler)(void *), void *arg);
+void timerAttachInterrupt(hw_timer_t *, void (*handler)());
+inline void timerAttachInterrupt(hw_timer_t *t, void (*handler)(), bool) { timerAttachInterrupt(t, handler); }
+void timerDetachInterrupt(hw_timer_t *);
+// `again` is how often it repeats, or 0 for ever.
+void timerAlarm(hw_timer_t *, uint64_t count, bool repeat, uint64_t again);
+void timerAlarmWrite(hw_timer_t *, uint64_t count, bool repeat);
+void timerAlarmEnable(hw_timer_t *);
+void timerAlarmDisable(hw_timer_t *);
+bool timerAlarmEnabled(hw_timer_t *);
 
-// FreeRTOS: tasks take turns, switching whenever one waits, or after a millisecond.
-typedef void *TaskHandle_t;
-typedef void (*TaskFunction_t)(void *);
-typedef uint32_t TickType_t;
-typedef int BaseType_t;
-typedef unsigned UBaseType_t;
-typedef int portMUX_TYPE;
-#define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(m) ((void)(m), solderCritical(1))
-#define portEXIT_CRITICAL(m) ((void)(m), solderCritical(-1))
-#define portENTER_CRITICAL_ISR(m) (void)(m)
-#define portEXIT_CRITICAL_ISR(m) (void)(m)
-#define portYIELD_FROM_ISR(...) ((void)0)
-#define taskYIELD() yield()
-#define tskNO_AFFINITY 0x7fffffff
-#define tskIDLE_PRIORITY 0
-#define portTICK_PERIOD_MS 1
-#define pdMS_TO_TICKS(ms) (ms)
-#define portMAX_DELAY 0xffffffffu
-#define pdPASS 1
-#define pdFAIL 0
-#define pdTRUE 1
-#define pdFALSE 0
-BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t priority,
-                                   TaskHandle_t *handle, BaseType_t core);
-inline BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t priority,
-                              TaskHandle_t *handle) {
-  return xTaskCreatePinnedToCore(fn, name, stack, arg, priority, handle, 0);
-}
-void vTaskDelete(TaskHandle_t);
-TaskHandle_t xTaskGetCurrentTaskHandle();
-inline void vTaskDelay(TickType_t ticks) { delay(ticks); }
-void vTaskDelayUntil(TickType_t *last, TickType_t period);
-inline TickType_t xTaskGetTickCount() { return millis(); }
-inline int xPortGetCoreID() { return 1; }
+// For what is missing in the simulator: using it is a mistake that names the reason.
+#define SOLDER_NOT_SIMULATED(name, why) \
+  template <class... A> int name(A...) { static_assert(sizeof...(A) > 99, why); return 0; }
+SOLDER_NOT_SIMULATED(solderPortMode, "Solder does not simulate the registers that set up pins. Use pinMode().")
+#define portModeRegister(port) ((volatile uint32_t *)solderPortMode(port))
 
-// From an interrupt handler, all of these return at once.
-typedef void *QueueHandle_t;
-typedef QueueHandle_t SemaphoreHandle_t;
-QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t itemSize);
-void vQueueDelete(QueueHandle_t);
-BaseType_t solderSend(QueueHandle_t, const void *item, TickType_t ticks, bool front);
-BaseType_t solderReceive(QueueHandle_t, void *item, TickType_t ticks, bool keep);
-UBaseType_t uxQueueMessagesWaiting(QueueHandle_t);
-UBaseType_t uxQueueSpacesAvailable(QueueHandle_t);
-BaseType_t xQueueReset(QueueHandle_t);
-inline BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, false); }
-inline BaseType_t xQueueSendToBack(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, false); }
-inline BaseType_t xQueueSendToFront(QueueHandle_t q, const void *item, TickType_t ticks) { return solderSend(q, item, ticks, true); }
-inline BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t ticks) { return solderReceive(q, item, ticks, false); }
-inline BaseType_t xQueuePeek(QueueHandle_t q, void *item, TickType_t ticks) { return solderReceive(q, item, ticks, true); }
-// For queues of one item.
-inline BaseType_t xQueueOverwrite(QueueHandle_t q, const void *item) { return xQueueReset(q), solderSend(q, item, 0, false); }
-inline BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item, BaseType_t *) { return solderSend(q, item, 0, false); }
-inline BaseType_t xQueueReceiveFromISR(QueueHandle_t q, void *item, BaseType_t *) { return solderReceive(q, item, 0, false); }
+// The registers of the pins, as in `GPIO.out_w1ts = 1 << 5`.
+class SolderRegister {
+ public:
+  explicit SolderRegister(int kind) : kind(kind) {}
+  SolderRegister &operator=(uint32_t bits);
+  operator uint32_t() const;
 
-SemaphoreHandle_t xSemaphoreCreateCounting(UBaseType_t most, UBaseType_t first);
-inline SemaphoreHandle_t xSemaphoreCreateBinary() { return xSemaphoreCreateCounting(1, 0); }
-inline SemaphoreHandle_t xSemaphoreCreateMutex() { return xSemaphoreCreateCounting(1, 1); }
-inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutex() { return xSemaphoreCreateCounting(1, 1); }
-inline void vSemaphoreDelete(SemaphoreHandle_t s) { vQueueDelete(s); }
-inline BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks) { return solderReceive(s, nullptr, ticks, false); }
-inline BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { return solderSend(s, nullptr, 0, false); }
-inline BaseType_t xSemaphoreTakeFromISR(SemaphoreHandle_t s, BaseType_t *) { return solderReceive(s, nullptr, 0, false); }
-inline BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t s, BaseType_t *) { return solderSend(s, nullptr, 0, false); }
-BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t, TickType_t ticks);
-BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t);
-
-BaseType_t xTaskNotifyGive(TaskHandle_t);
-inline void vTaskNotifyGiveFromISR(TaskHandle_t t, BaseType_t *) { xTaskNotifyGive(t); }
-uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks);
+ private:
+  int kind;
+};
+struct SolderRegisters {
+  struct Wide : SolderRegister {
+    explicit Wide(int kind) : SolderRegister(kind), val(kind) {}
+    using SolderRegister::operator=;
+    SolderRegister val;
+  } out_w1ts{0}, out_w1tc{1}, in{2}, out1_w1ts{4}, out1_w1tc{5}, in1{6};
+};
+extern SolderRegisters GPIO;
 
 struct EspClass {
   [[noreturn]] void restart();
+  uint32_t getHeapSize() { return 320000; }
   uint32_t getFreeHeap() { return 280000; }
+  uint32_t getMinFreeHeap() { return 280000; }
+  uint32_t getMaxAllocHeap() { return 110000; }
+  uint32_t getPsramSize() { return 0; }
+  uint32_t getFreePsram() { return 0; }
   uint32_t getCpuFreqMHz() { return 240; }
+  uint32_t getCycleCount() { return (uint32_t)(micros() * 240); }
+  uint32_t getFlashChipSize() { return 4 << 20; }
+  const char *getChipModel() { return "ESP32 (simulated)"; }
+  const char *getSdkVersion() { return IDF_VER; }
 };
 extern EspClass ESP;
 
+inline bool psramFound() { return false; }
+
 void setup();
 void loop();
+#endif
+
+#include "esp32-hal-rmt.h"

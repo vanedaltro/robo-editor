@@ -36,6 +36,7 @@ pub enum Kind {
     Buzzer,
     Oled,
     MotionSensor,
+    Tft,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -50,6 +51,9 @@ pub enum Device {
     Jfet { idss: f64, vp: f64 },
     /// A chip whose address is set by a jumper on its board.
     I2c { address: u8 },
+    /// A colour display. The memory of its chip is this much larger than the glass on each
+    /// side, and the order of its colours differs between makers.
+    Panel { margin: (u8, u8), bgr: bool },
 }
 
 #[derive(Debug)]
@@ -131,6 +135,12 @@ pub static SPECS: &[Spec] = &[
         (-3.9, -9.4, 6.9, -0.5), &[
         m("Address 0x3C", &[], Device::I2c { address: 0x3c }),
         m("Address 0x3D", &[], Device::I2c { address: 0x3d }),
+    ], None),
+    spec!(Tft, "Colour display ST7735", "Lights and sound",
+        &[("GND", 0, 0), ("VCC", 1, 0), ("SCK", 2, 0), ("MOSI", 3, 0), ("RES", 4, 0), ("DC", 5, 0), ("CS", 6, 0), ("BLK", 7, 0)],
+        (-2.9, -19.4, 9.9, -0.5), &[
+        m("Black tab", &[], Device::Panel { margin: (0, 0), bgr: false }),
+        m("Green tab", &[], Device::Panel { margin: (2, 1), bgr: true }),
     ], None),
     spec!(Button, "Push button", "Inputs", &[("1", 0, 0), ("2", 2, 0)], (-0.5, -2.4, 2.5, -0.4), &[], None),
     spec!(Potentiometer, "Potentiometer", "Inputs", &[("1", 0, 0), ("W", 1, 0), ("2", 2, 0)], (-0.7, -3.2, 2.7, -0.4), &[],

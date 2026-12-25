@@ -1,0 +1,46 @@
+//! Everything digital between the sketch and the parts of the circuit.
+
+use crate::board::Board;
+use crate::circuit::Circuit;
+use crate::engine::Frame;
+use crate::{i2c, spi};
+
+pub struct Buses {
+    i2c: i2c::Bus,
+    spi: spi::Bus,
+}
+
+impl Buses {
+    pub fn new(circuit: &Circuit, board: &'static Board) -> Self {
+        Self { i2c: i2c::Bus::new(circuit, board), spi: spi::Bus::new(circuit, board) }
+    }
+
+    pub fn set_circuit(&mut self, circuit: &Circuit) {
+        self.i2c.set_circuit(circuit);
+        self.spi.set_circuit(circuit);
+    }
+
+    pub fn restart(&mut self) {
+        self.spi.restart();
+    }
+
+    /// Follows the engine by one step, through the voltages in its frame.
+    pub fn follow(&mut self, frame: &mut Frame, dt: f64) {
+        self.i2c.follow(frame, dt);
+        self.spi.follow(frame);
+    }
+
+    /// Pins that a sketch may use for SPI without the hardware.
+    pub fn wires(&self) -> String {
+        self.spi.wires()
+    }
+
+    /// Whether the request is for a bus, and what goes back to the sketch.
+    pub fn answer(&mut self, request: &str) -> Option<Option<String>> {
+        match request.split_at_checked(2)? {
+            ("I ", rest) => Some(self.i2c.answer(rest)),
+            ("D ", rest) => Some(self.spi.answer(rest)),
+            _ => None,
+        }
+    }
+}

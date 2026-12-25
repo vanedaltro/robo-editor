@@ -7,7 +7,9 @@
 use crate::board::Board;
 use crate::circuit::{Circuit, End, Kind};
 use crate::i2c::Screen;
+use crate::spi::Picture;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// Advances a circuit, and whatever its motors move, through time.
 pub trait Engine: Send {
@@ -80,9 +82,11 @@ impl PartState {
             Kind::DcMotor | Kind::EncoderMotor => format!("{:.0} rpm, {}", self.rpm, current(self.amps)),
             Kind::Brushless => format!("{:.0} rpm", self.rpm),
             Kind::Servo => format!("{:.0}°", self.angle),
-            Kind::Oled | Kind::MotionSensor if self.volts < 2.5 => "no power".into(),
+            Kind::Oled | Kind::MotionSensor | Kind::Tft if self.volts < 2.5 => "no power".into(),
             Kind::Oled if self.level > 0. => format!("on, {:.0}% lit", self.level * 100.),
             Kind::Oled => "dark".into(),
+            Kind::Tft if self.level > 0. => format!("on, {:.0}% bright", self.level * 100.),
+            Kind::Tft => "dark".into(),
             Kind::MotionSensor => if self.level > 0. { "measuring" } else { "asleep" }.into(),
             _ => return None,
         })
@@ -111,6 +115,8 @@ pub struct Frame {
     pub alerts: Vec<(u32, String)>,
     /// What each display shows. The I2C bus fills this in, so engines leave it empty.
     pub screens: HashMap<u32, Screen>,
+    /// The same for colour displays, from the SPI bus.
+    pub pictures: HashMap<u32, Arc<Picture>>,
     /// What the sketch does with each GPIO. The simulator fills this in, so engines leave it empty.
     pub pins: BTreeMap<u8, Activity>,
 }

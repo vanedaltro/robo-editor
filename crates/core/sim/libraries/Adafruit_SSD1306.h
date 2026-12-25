@@ -1,7 +1,8 @@
 // Solder's own SSD1306 driver with the names of Adafruit_SSD1306. It sends real
 // commands over Wire, so it shows nothing unless the display is wired correctly.
 #pragma once
-#include "Adafruit_GFX.h"
+// In brackets, so that the real one is found first if the project has it.
+#include <Adafruit_GFX.h>
 #include "Wire.h"
 
 #define SSD1306_BLACK 0

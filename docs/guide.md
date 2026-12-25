@@ -138,30 +138,48 @@ Your Arduino C++ is compiled for your computer against Solder's own version of t
 
 It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on macOS.
 
-- Works: GPIO, analog, PWM, servos, tones, interrupts, FreeRTOS tasks with queues, semaphores, mutexes and task notifications, encoders, distance sensors, `Serial`, `printf`, and `WebServer` on `localhost:8080` (not on Windows).
+- Works: GPIO, analog, PWM, servos, tones, interrupts, FreeRTOS tasks with queues, semaphores, mutexes, task notifications, event groups and software timers, hardware timers (`timerBegin`), `Ticker`, encoders, distance sensors, `Serial`, `printf`, and `WebServer` on `localhost:8080` (not on Windows).
 - Interrupts and other tasks also run while your sketch polls or waits in an empty loop such as `while (!flag) {}`. On Windows they wait until the sketch calls an Arduino function, so put `yield()` in such a loop. There, a deleted task also runs on until its next such call.
 - Tasks take turns of a few milliseconds, longer when they work a lot with text or exceptions. Priorities and cores are ignored.
-- Not simulated: hardware timers (`timerBegin`), FreeRTOS event groups and software timers, and suspending tasks. Sketches that use them do not compile in the simulator.
+- `Preferences` and `EEPROM` keep their values in the project's `.solder/sim` folder, so they outlast a restart. Delete `sketch.flash` there to start empty.
+- Not simulated: suspending tasks, sleep, Bluetooth, SD cards and file systems. Sketches that use them do not compile in the simulator.
 - Keep times in `unsigned long`, as Arduino's examples do. In the simulator, a sketch that keeps `micros()` in a `uint32_t` goes wrong after 71 minutes, and `millis()` after 49 days. On a board both are right.
-- `Wire` reaches the displays and motion sensors in the circuit.
+- `Wire` and `SPI` reach the displays and motion sensors in the circuit.
 - WiFi always connects.
-- Other libraries are not available, apart from the display and sensor libraries below, so sketches that use them do not compile in the simulator.
+- Most ordinary Arduino libraries work, see below.
 - Memory limits, exact timing, brownouts and electrical noise are not modelled. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
 - When your computer is busy, the simulation runs slower than real time. The sketch's clock slows down with it, so motor speeds stay right.
 - ESP-IDF projects cannot be simulated.
 - You can stop a simulated sketch at a line and step through it: see [Debugging in the simulator](#debugging-in-the-simulator).
 
+### Libraries
+
+The simulator compiles the real source of the libraries that your sketch includes, and of those that they need. Solder finds them where your tools put them:
+
+- **PlatformIO:** the project's `lib` folder, and the downloads of `lib_deps` in `.pio/libdeps`. Solder never downloads a library by itself. If one is missing, it says which, and one Build or `pio pkg install` gets it.
+- **Arduino sketches:** the `libraries` folder of the Arduino IDE and arduino-cli.
+
+The first run takes longer, up to a minute with a big library. After that only what you change is compiled again.
+
+These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. VL53L0X compiles, but there is no such sensor for the circuit yet. FastLED does not compile, because it talks to parts of the chip that Solder does not simulate.
+
+- A library that writes to the pins' registers works, but the circuit only sees the result at its next call of an Arduino function. Very short pulses made that way are lost, and Solder says so once.
+- LED strips are not in the circuit yet. NeoPixel shows its first LED if the pin is the board's own colour LED.
+- `build_flags` in `platformio.ini` are not used.
+- A library runs on your computer with your rights, just like your sketch.
+
 ### Displays and motion sensors
 
-The circuit can hold an SSD1306 OLED display (128x64) and an MPU-6050 motion sensor. Create a "Tilt level" project to see both.
+The circuit can hold an SSD1306 OLED display (128x64), an ST7735 colour display (128x160) and an MPU-6050 motion sensor. Create a "Tilt level" project to see the first and the last.
 
 - **Wiring counts.** A part answers only with power, a shared ground, and SDA and SCL on the pins your sketch uses. A bus scanner finds exactly what is wired correctly.
-- **The display** shows its live picture on the canvas of the desktop app. Select it to choose address 0x3C or 0x3D. The terminal app shows only how much of it is lit; `solder-cli simulate --seconds 5` prints the picture at the end.
+- **The OLED display** shows its live picture on the canvas of the desktop app. Select it to choose address 0x3C or 0x3D. The terminal app shows only how much of it is lit; `solder-cli simulate --seconds 5` prints the picture at the end.
+- **The colour display** uses SPI: SCK and MOSI (often printed SDA on the module), DC, CS and RES. It works on the pins of the SPI hardware and on any others. Modules come with a black or a green tab on their protective film; choose the same one for the part and in `initR`, or the colours are swapped and the picture is shifted, as on a real one. BLK dims the light and may stay unconnected.
 - **The sensor** has values for pitch, roll, turning and shaking that you change while the sketch runs: sliders in the desktop app, `v` and `+` / `-` in the terminal app. Its address is 0x68, or 0x69 with AD0 on 3V3.
 
-Sketches can use `Wire` directly, or these libraries: `Adafruit_SSD1306` with `Adafruit_GFX`, and `Adafruit_MPU6050`. Solder has its own version of their common functions. Anything missing, such as `setFont` or display scrolling, is a compile error in the simulator only.
+Sketches can use `Wire` and `SPI` directly, or libraries. For `Adafruit_SSD1306`, `Adafruit_GFX`, `Adafruit_MPU6050` and `ESP32Servo`, Solder also has its own version of the common functions, so new projects run before anything is downloaded. Anything missing there, such as `setFont` or display scrolling, is a compile error that goes away with the real library.
 
-Not simulated: SPI devices, I2C slave mode, and the MPU-6050's interrupt pin, FIFO and motion processor. The "Tilt level" project builds for the ESP32-C3 with the real libraries, but has not been run on a board yet.
+Not simulated: I2C and SPI slave mode, and the MPU-6050's interrupt pin, FIFO and motion processor. The "Tilt level" project builds for the ESP32-C3 with the real libraries, but has not been run on a board yet.
 
 ### Rust programs
 
@@ -184,7 +202,7 @@ Works: GPIO and its interrupts, delays and time, PWM (LEDC), ADC, UART0, USB ser
 - You see the changes your running program makes, with the time it made them, for C++ and Rust. The circuit solver works out the voltages at every change, so you can watch a capacitor charge.
 - PWM edges are redrawn from duty cycle and frequency.
 - Encoder pulses come in whole numbers every 10 ms, so their frequency jumps a little around the right average.
-- Not shown: traffic to the simulated I2C parts, and the ripple of capacitors and motors with fast PWM (above about 20 kHz, or 3 kHz with transistors, diodes or motor drivers).
+- Not shown: traffic to the simulated I2C and SPI parts, and the ripple of capacitors and motors with fast PWM (above about 20 kHz, or 3 kHz with transistors, diodes or motor drivers).
 
 **On real wires,** a spare ESP32 becomes the instrument. Choose **Second ESP32** in the Scope tab, or run `solder-cli instrument`. Solder installs its measuring program there, which replaces what was on it, and shows the wiring for your board.
 
@@ -439,7 +457,7 @@ On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
-  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` the displays and sensors, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
+  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
 - `crates/app`: the GPUI application. `workspace.rs` holds project state, `session.rs` builds and serial, `language.rs` completion, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
@@ -454,6 +472,8 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - Step debugging has not been tried on a real board. In the simulator, it was tested with a stand-in for the debugger and by reading a crashed sketch with LLDB. A whole session with LLDB or GDB has not been tried yet.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.
 - Looking for I2C parts ran on a real ESP32 without parts on it. No real part has been found with it yet. A scan cannot be stopped halfway in the desktop app.
+- An assistant cannot simulate an Arduino sketch with libraries from your Arduino folder, because it sees nothing outside the project. PlatformIO's downloads do work.
+- The browser demo has no SPI, so the colour display stays dark there.
 - An assistant cannot simulate a Rust project whose `Cargo.toml` uses folders outside the project. Simulate it yourself with Ctrl+R.
 - The terminal app's Scope panel shows the simulation only. Use `solder-cli scope --port` for a second ESP32.
 - The built-in assistant was tested against a stand-in server, not yet with OpenAI. Other programs cannot connect to the open app on Windows.

@@ -19,6 +19,9 @@ use toml::{Table, Value};
 /// Of one file, such as an image that is built in, and of all together.
 const LARGEST: u64 = 16 << 20;
 const MOST: u64 = 128 << 20;
+/// Libraries for displays come with fonts of 40 MB.
+const LARGEST_LIBRARY: u64 = 64 << 20;
+const MOST_LIBRARIES: u64 = 256 << 20;
 
 pub struct Stage {
     dir: PathBuf,
@@ -111,9 +114,31 @@ impl Stage {
             put(&root.join(relative), &bytes)?;
             kept.insert(root.join(relative));
         }
+        if project.kind == Kind::PlatformIo {
+            self.libraries(folder, project, &mut kept)?;
+        }
         prune(&root, &kept, true)?;
         masked.sort();
         Ok((Project { root, ..project.clone() }, masked))
+    }
+}
+
+impl Stage {
+    /// The libraries that PlatformIO downloaded for the project. They lie in a hidden
+    /// folder, which the project's tree leaves out.
+    fn libraries(&self, folder: &Folder, project: &Project, kept: &mut HashSet<PathBuf>) -> Result<()> {
+        let mut total = 0;
+        for relative in crate::libraries::downloaded(project) {
+            let Ok(bytes) = folder.read(&relative, LARGEST_LIBRARY) else { continue };
+            total += bytes.len() as u64;
+            if total > MOST_LIBRARIES {
+                bail!("The project's libraries hold more than {} MB, too much to copy for a simulation. Ask the user to simulate it in Solder.", MOST_LIBRARIES >> 20);
+            }
+            let to = self.code().join(relative);
+            put(&to, &bytes)?;
+            kept.insert(to);
+        }
+        Ok(())
     }
 }
 

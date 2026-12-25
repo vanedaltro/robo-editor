@@ -3,7 +3,7 @@
 
 use crate::board::{Board, Led, Pad};
 use crate::circuit::{Circuit, Device, Kind, Nets, Part, board_pad};
-use crate::i2c;
+use crate::{i2c, spi};
 use crate::pins::{self, Severity};
 use std::collections::BTreeMap;
 
@@ -231,6 +231,37 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
             }
             _ => {}
         }
+        if let Some(legs) = spi::legs(p.kind) {
+            let (v, g) = (net(p, "VCC"), net(p, "GND"));
+            let supply = |n: usize| Some(n) == pads.v3 || Some(n) == pads.v5 || has(n, Kind::Battery);
+            let mut lines = vec![(legs.sck, net(p, legs.sck)), (legs.mosi, net(p, legs.mosi))];
+            for (line, n) in &lines {
+                if Some(*n) == pads.gnd || supply(*n) {
+                    say(p.id, Error, format!("{line} is wired to a supply or ground, so no data gets through."));
+                }
+            }
+            lines.push((legs.select, net(p, legs.select)));
+            // An input that floats works by luck.
+            lines.extend(legs.signals.iter().filter(|s| !s.1).map(|s| (s.0, net(p, s.0))));
+            if Some(v) == pads.gnd && (pads.v3 == Some(g) || pads.v5 == Some(g)) {
+                say(p.id, Error, "VCC and GND are swapped, which destroys this part.".into());
+            } else if wired(v) || wired(g) || lines.iter().any(|l| wired(l.1)) {
+                if !wired(v) || !wired(g) {
+                    say(p.id, Error, "This part has no power, so it does nothing. Wire VCC to 3V3 and GND to GND.".into());
+                } else if pads.gnd != Some(g) {
+                    say(p.id, Error, "This part's GND is not joined to the board's GND, so the two cannot talk.".into());
+                } else if let Some(pin) = gpio_on(v) {
+                    say(p.id, Error, format!("GPIO{pin} powers this part. A pin gives 40 mA at most; use 3V3."));
+                } else if !supply(v) {
+                    say(p.id, Warning, "VCC is not on a supply. Wire it to 3V3.".into());
+                }
+                let loose: Vec<&str> = lines.iter().filter(|l| !wired(l.1)).map(|l| l.0).collect();
+                if !loose.is_empty() {
+                    say(p.id, Error, format!("Not connected: {}. This part needs {} to talk to the board.", loose.join(", "),
+                        if loose.len() == 1 { "it" } else { "them" }));
+                }
+            }
+        }
     }
 
     // The code and the circuit should agree, once there is a circuit.
@@ -385,5 +416,23 @@ mod tests {
         assert!(!text(&c, b).contains("share no ground"));
         wire(&mut c, b, (bat, "+"), (id, "3V3"));
         assert!(text(&c, b).contains("destroys"));
+    }
+
+    #[test]
+    fn a_colour_display_needs_all_its_lines() {
+        let (mut c, b, id) = setup();
+        let d = c.add(Kind::Tft, 40, 40);
+        assert_eq!(text(&c, b), "", "nothing is wired yet");
+        for (pad, leg) in [("GPIO18", "SCK"), ("GPIO23", "MOSI"), ("GPIO5", "CS")] {
+            wire(&mut c, b, (id, pad), (d, leg));
+        }
+        let said = text(&c, b);
+        assert!(said.contains("has no power") && said.contains("Not connected: DC."), "{said}");
+        for (pad, leg) in [("GPIO2", "DC"), ("3V3", "VCC"), ("GND", "GND")] {
+            wire(&mut c, b, (id, pad), (d, leg));
+        }
+        assert_eq!(text(&c, b), "");
+        wire(&mut c, b, (id, "GND"), (d, "MOSI"));
+        assert!(text(&c, b).contains("MOSI is wired to a supply or ground"));
     }
 }

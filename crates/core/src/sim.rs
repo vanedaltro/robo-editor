@@ -5,15 +5,18 @@ mod inside;
 mod record;
 pub(crate) mod tether;
 #[cfg(test)]
+mod core_tests;
+#[cfg(test)]
 mod runtime_tests;
 
-use crate::board::Board;
+use crate::board::{Board, Chip, Led};
 use crate::capture::Capture;
 use crate::circuit::Circuit;
 use crate::diagnostics::strip_ansi;
 use crate::project::{Kind, Project, is_source};
 use crate::engine::{self, Activity, Engine, Frame, Pin};
-use crate::i2c::Bus;
+use crate::bus::Buses;
+use crate::libraries;
 use crate::scope::Point;
 use crate::toolchain::{Missing, Step, find};
 use anyhow::{Context, Result, bail};
@@ -33,17 +36,39 @@ pub use tether::Tether;
 
 pub(crate) const FILES: &[(&str, &str)] = &[
     ("Arduino.h", include_str!("../sim/Arduino.h")),
-    ("ESP32Servo.h", include_str!("../sim/ESP32Servo.h")),
     ("WiFi.h", include_str!("../sim/WiFi.h")),
     ("WebServer.h", include_str!("../sim/WebServer.h")),
     ("Wire.h", include_str!("../sim/Wire.h")),
     ("SPI.h", include_str!("../sim/SPI.h")),
-    ("Adafruit_GFX.h", include_str!("../sim/Adafruit_GFX.h")),
-    ("Adafruit_SSD1306.h", include_str!("../sim/Adafruit_SSD1306.h")),
-    ("Adafruit_Sensor.h", include_str!("../sim/Adafruit_Sensor.h")),
-    ("Adafruit_MPU6050.h", include_str!("../sim/Adafruit_MPU6050.h")),
+    ("Preferences.h", include_str!("../sim/Preferences.h")),
+    ("EEPROM.h", include_str!("../sim/EEPROM.h")),
+    ("Ticker.h", include_str!("../sim/Ticker.h")),
+    ("pgmspace.h", include_str!("../sim/pgmspace.h")),
+    ("esp_err.h", include_str!("../sim/esp_err.h")),
+    ("esp_idf_version.h", include_str!("../sim/esp_idf_version.h")),
+    ("esp_timer.h", include_str!("../sim/esp_timer.h")),
+    ("esp32-hal-rmt.h", include_str!("../sim/esp32-hal-rmt.h")),
+    ("driver/gpio.h", include_str!("../sim/driver/gpio.h")),
+    // What Arduino.h has already. Libraries also ask for the parts by name.
+    ("Print.h", ARDUINO), ("Printable.h", ARDUINO), ("Stream.h", ARDUINO), ("WString.h", ARDUINO), ("HardwareSerial.h", ARDUINO), ("Esp.h", ARDUINO),
+    ("pins_arduino.h", ARDUINO), ("wiring_private.h", ARDUINO), ("esp32-hal.h", ARDUINO), ("esp32-hal-adc.h", ARDUINO), ("esp32-hal-cpu.h", ARDUINO), ("esp32-hal-gpio.h", ARDUINO),
+    ("esp32-hal-ledc.h", ARDUINO), ("esp32-hal-log.h", ARDUINO), ("esp32-hal-periman.h", ARDUINO), ("esp32-hal-timer.h", ARDUINO),
+    ("esp_attr.h", ARDUINO), ("esp_heap_caps.h", ARDUINO), ("esp_log.h", ARDUINO), ("esp_random.h", ARDUINO), ("esp_system.h", ARDUINO), ("sdkconfig.h", ARDUINO),
+    ("freertos/FreeRTOS.h", ARDUINO), ("freertos/event_groups.h", ARDUINO), ("freertos/portmacro.h", ARDUINO), ("freertos/queue.h", ARDUINO),
+    ("freertos/semphr.h", ARDUINO), ("freertos/task.h", ARDUINO), ("freertos/timers.h", ARDUINO),
+    ("soc/gpio_reg.h", ARDUINO), ("soc/gpio_struct.h", ARDUINO), ("soc/soc.h", ARDUINO), ("rom/ets_sys.h", ARDUINO),
+    // Solder's own versions of libraries, which the real ones replace.
+    ("libraries/ESP32Servo.h", include_str!("../sim/libraries/ESP32Servo.h")),
+    ("libraries/Adafruit_GFX.h", include_str!("../sim/libraries/Adafruit_GFX.h")),
+    ("libraries/Adafruit_SSD1306.h", include_str!("../sim/libraries/Adafruit_SSD1306.h")),
+    ("libraries/Adafruit_Sensor.h", include_str!("../sim/libraries/Adafruit_Sensor.h")),
+    ("libraries/Adafruit_MPU6050.h", include_str!("../sim/libraries/Adafruit_MPU6050.h")),
+    ("spi.inc", include_str!("../sim/spi.inc")),
+    ("timers.inc", include_str!("../sim/timers.inc")),
+    ("more.inc", include_str!("../sim/more.inc")),
     ("runtime.cpp", include_str!("../sim/runtime.cpp")),
 ];
+const ARDUINO: &str = "#pragma once\n#include <Arduino.h>\n";
 
 /// The compile command, and the program it produces.
 pub struct Plan {
@@ -62,6 +87,15 @@ pub enum Unavailable {
 
 /// Prepares the simulator's own files and the compile command.
 pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
+    plan_from(project, true)
+}
+
+/// The same with nothing from outside the project, such as the user's Arduino libraries.
+pub fn plan_inside(project: &Project) -> Result<Plan, Unavailable> {
+    plan_from(project, false)
+}
+
+fn plan_from(project: &Project, outside: bool) -> Result<Plan, Unavailable> {
     match project.kind {
         Kind::Rust => return crate::rustsim::plan(project),
         Kind::EspIdf => return Err(Unavailable::Other(
@@ -78,7 +112,7 @@ pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
             "Install it with your package manager, for example: sudo apt install g++"
         },
     }))?;
-    prepare(project, &compiler).map_err(|e| Unavailable::Other(format!("Cannot prepare the simulation: {e:#}")))
+    prepare(project, &compiler, outside).map_err(|e| Unavailable::Other(format!("Cannot prepare the simulation: {e:#}")))
 }
 
 /// What a build leaves behind to run: the path of a program.
@@ -86,26 +120,31 @@ pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
 pub type Program = PathBuf;
 
 /// What the simulator's headers need to know about the board.
-pub(crate) fn board_flags(board: &Board) -> [String; 3] {
+pub(crate) fn board_flags(board: &Board) -> Vec<String> {
     let (sda, scl) = board.default_i2c();
-    let ports = if board.chip == crate::board::Chip::Esp32C3 { 1 } else { 2 };
-    [format!("-DSOLDER_SDA={sda}"), format!("-DSOLDER_SCL={scl}"), format!("-DSOLDER_I2C_PORTS={ports}")]
+    let ports = if board.chip == Chip::Esp32C3 { 1 } else { 2 };
+    let [sck, miso, mosi, ss] = board.default_spi();
+    let pixel = if let Led::Rgb(gpio) = board.led { gpio as i32 } else { -1 };
+    let mut flags = vec![format!("-DCONFIG_IDF_TARGET_{}=1", board.chip.slug().to_uppercase()), format!("-DCONFIG_IDF_TARGET=\"{}\"", board.chip.slug())];
+    let numbers = [("SDA", sda as i32), ("SCL", scl as i32), ("I2C_PORTS", ports), ("SCK", sck as i32), ("MISO", miso as i32), ("MOSI", mosi as i32), ("SS", ss as i32), ("PIXEL", pixel)];
+    flags.extend(numbers.iter().map(|(name, n)| format!("-DSOLDER_{name}={n}")));
+    flags
 }
 
 /// The files that a build looks at, with their paths inside the project.
 fn code(project: &Project) -> Vec<(PathBuf, String)> {
     let relative = |(path, text): (PathBuf, String)| (path.strip_prefix(&project.root).unwrap_or(&path).to_path_buf(), text);
-    let apart = |path: &Path| path.components().next().is_some_and(|c| ["test", "tests", "examples"].iter().any(|t| c.as_os_str() == *t));
+    // PlatformIO's lib folder holds libraries, which are compiled only if they are used.
+    let not = if project.kind == Kind::PlatformIo { &["test", "tests", "examples", "lib"][..] } else { &["test", "tests", "examples"] };
+    let apart = |path: &Path| path.components().next().is_some_and(|c| not.iter().any(|t| c.as_os_str() == *t));
     project.sources().into_iter().map(relative).filter(|(path, _)| is_source(path) && !apart(path)).collect()
 }
 
-fn prepare(project: &Project, compiler: &Path) -> Result<Plan> {
+fn prepare(project: &Project, compiler: &Path, outside: bool) -> Result<Plan> {
     let dir = project.root.join(".solder/sim");
     std::fs::create_dir_all(&dir)?;
     std::fs::write(project.root.join(".solder/.gitignore"), "*\n")?;
-    for (name, text) in FILES {
-        write_if_changed(&dir.join(name), text)?;
-    }
+    write_files(&dir)?;
     let program = dir.join(if cfg!(windows) { "sketch.exe" } else { "sketch" });
     let mut args: Vec<String> = ["-std=gnu++17", "-O1", "-g", "-Wall", "-Wno-unused", "-pthread", "-fdiagnostics-color=never",
         "-DESP32", "-DARDUINO=10819", "-DARDUINO_ARCH_ESP32"].map(Into::into).to_vec();
@@ -114,14 +153,17 @@ fn prepare(project: &Project, compiler: &Path) -> Result<Plan> {
         args.push("-fno-finite-loops".into());
     }
     args.extend(board_flags(project.board));
+    let code = code(project);
+    let found = libraries::find(project, &code, compiler, &args, FILES, outside)?;
     args.push("-I.solder/sim".into());
     for d in ["include", "src"] {
         if project.root.join(d).is_dir() {
             args.push(format!("-I{d}"));
         }
     }
+    args.extend(found.includes);
     let mut sources = 0;
-    for (relative, text) in code(project) {
+    for (relative, text) in code {
         let path = &relative;
         match path.extension().and_then(|e| e.to_str()) {
             Some("cpp" | "cc" | "c") => args.push(relative.to_string_lossy().into_owned()),
@@ -141,12 +183,26 @@ fn prepare(project: &Project, compiler: &Path) -> Result<Plan> {
     // Global variables are created file by file in this order, on Windows in reverse. Those of
     // the runtime come first, because the constructors of the sketch's may already use pins.
     let first = if cfg!(windows) { args.len() } else { args.len() - sources };
-    args.insert(first, ".solder/sim/runtime.cpp".into());
+    let mut before = found.objects;
+    before.insert(if cfg!(windows) { before.len() } else { 0 }, ".solder/sim/runtime.cpp".into());
+    args.splice(first..first, before);
     args.extend(["-o".into(), program.to_string_lossy().into_owned()]);
     if cfg!(windows) {
         args.push("-static".into());
     }
-    Ok(Plan { steps: vec![Step { program: compiler.to_path_buf(), args }], program, dir: project.root.clone(), notes: Vec::new() })
+    let mut steps = found.steps;
+    steps.push(Step { program: compiler.to_path_buf(), args });
+    Ok(Plan { steps, program, dir: project.root.clone(), notes: found.notes })
+}
+
+/// Solder's Arduino core.
+pub(crate) fn write_files(dir: &Path) -> Result<()> {
+    for (name, text) in FILES {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
+        write_if_changed(&path, text)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<()> {
@@ -219,18 +275,18 @@ impl Simulation {
 
     /// Like `start`, for a program that a debugger may stop. The circuit stops with it.
     pub fn debugged(program: PathBuf, circuit: Circuit, board: &'static Board, tether: Option<Tether>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        let bus = Bus::new(&circuit, board);
+        let bus = Buses::new(&circuit, board);
         let mut sim = Self::start_tied(program, engine::builtin(circuit.clone(), board), bus, tether, on_event);
         sim.circuit = Mutex::new(Some((circuit, board)));
         sim
     }
 
     /// The bus follows whichever engine is used, through the voltages in its frames.
-    pub fn start_with(program: PathBuf, world: Box<dyn Engine>, bus: Bus, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+    pub fn start_with(program: PathBuf, world: Box<dyn Engine>, bus: Buses, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
         Self::start_tied(program, world, bus, None, on_event)
     }
 
-    fn start_tied(program: PathBuf, mut world: Box<dyn Engine>, bus: Bus, tether: Option<Tether>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+    fn start_tied(program: PathBuf, mut world: Box<dyn Engine>, bus: Buses, tether: Option<Tether>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let shared: Arc<Mutex<Shared>> = Arc::default();
         let stop: Arc<AtomicBool> = Arc::default();
         let shown = Arc::new(Shown { capture: Arc::new(Mutex::new(Capture::new(MEMORY))), points: Mutex::default() });
@@ -309,7 +365,7 @@ impl Simulation {
     /// The signals at the probes, in nanoseconds since the sketch started. Edges
     /// carry the time the sketch made them; those of the PWM hardware are computed
     /// from its duty cycle and frequency. Voltages come from the circuit solver.
-    /// The simulated I2C bus passes whole messages, so its pins show no traffic.
+    /// The simulated I2C and SPI buses pass whole messages, so their pins show no traffic.
     pub fn recording(&self) -> Arc<Mutex<Capture>> {
         self.shown.capture.clone()
     }
@@ -393,7 +449,8 @@ fn ended(child: &mut Child, held: bool) -> std::io::Result<Option<std::process::
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, tether: Option<&Tether>, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
+fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, tether: Option<&Tether>, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
+    bus.lock().unwrap().restart();
     // The parts have power before the sketch starts, or its first words on the bus go unheard.
     bus.lock().unwrap().follow(&mut world.step(&BTreeMap::new(), TICK.as_secs_f64()).0, TICK.as_secs_f64());
     recorder.choose(world);
@@ -414,9 +471,12 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
         let reports = recorder.reports.clone();
         // The sketch waits for each answer, so they do not queue behind a tick.
         let answer = move |request: &str| {
-            let Some(text) = bus.lock().unwrap().answer(request) else { return };
-            let mut input = input.lock().unwrap();
-            let _ = input.write_all(format!("\x01R {text}\n").as_bytes()).and_then(|_| input.flush());
+            let Some(answer) = bus.lock().unwrap().answer(request) else { return false };
+            if let Some(text) = answer {
+                let mut input = input.lock().unwrap();
+                let _ = input.write_all(format!("\x01R {text}\n").as_bytes()).and_then(|_| input.flush());
+            }
+            true
         };
         move || read(output, &pins, &reports, answer, &*on_event)
     });
@@ -427,6 +487,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
         std::thread::sleep(Duration::from_millis(1));
     }
     let mut known = 0;
+    let mut wires = String::new();
     let mut last: BTreeMap<u8, i64> = BTreeMap::new();
     let mut echoes: BTreeMap<u8, (u8, u32)> = BTreeMap::new();
     // What the sketch reads from each pin.
@@ -460,6 +521,11 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
             for l in s.input.drain(..) {
                 out += &format!("{l}\n");
             }
+        }
+        let now = bus.lock().unwrap().wires();
+        if now != wires {
+            out += &format!("\x01C {now}\n");
+            wires = now;
         }
         if recorder.choose(world) {
             out += &format!("\x01S {}\n", recorder.order());
@@ -584,7 +650,7 @@ fn crash(status: std::process::ExitStatus) -> String {
 const LONGEST_LINE: u64 = 1 << 18;
 
 /// Returns the reason the program gave for ending, if any.
-fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Report>>, answer: impl Fn(&str), on_event: &impl Fn(Event)) -> Option<String> {
+fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Report>>, answer: impl Fn(&str) -> bool, on_event: &impl Fn(Event)) -> Option<String> {
     let mut reason = None;
     let mut reader = BufReader::new(output);
     let mut raw = Vec::new();
@@ -597,8 +663,7 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
             }
             continue;
         };
-        if let Some(request) = control.strip_prefix("I ") {
-            answer(request);
+        if answer(control) {
             continue;
         }
         if let Some(report) = control.strip_prefix("G ") {
@@ -678,7 +743,8 @@ pub(crate) mod tests {
         let p = create(dir.path(), "sketch", Template::Blink, by_id("esp32-devkit-v1").unwrap()).unwrap();
         std::fs::write(p.root.join("src/main.cpp"), source).unwrap();
         let plan = plan(&p).unwrap_or_else(|_| panic!("no compiler"));
-        let out = Command::new(&plan.steps[0].program).args(&plan.steps[0].args).current_dir(&p.root).output().unwrap();
+        let step = plan.steps.last().unwrap();
+        let out = Command::new(&step.program).args(&step.args).current_dir(&p.root).output().unwrap();
         assert!(!out.status.success(), "it compiled");
         String::from_utf8_lossy(&out.stderr).into_owned()
     }
@@ -703,16 +769,17 @@ pub(crate) mod tests {
         let board = p.board;
         let plan = plan(p).unwrap_or_else(|_| panic!("no compiler"));
         change(&p.root.join(".solder/sim"));
-        let step = &plan.steps[0];
-        let out = Command::new(&step.program).args(&step.args).current_dir(&plan.dir).output().unwrap();
-        let log = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "{log}");
         // The sketches that `sketch::tests` compares are careless on purpose.
         let careless = std::fs::read_to_string(p.root.join("src/main.cpp")).is_ok_and(|s| s.contains("-Weverything"));
-        assert!(careless || !log.contains("warning"), "{log}");
+        for step in &plan.steps {
+            let out = Command::new(&step.program).args(&step.args).current_dir(&plan.dir).output().unwrap();
+            let log = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{log}");
+            assert!(careless || !log.contains("warning"), "{log}");
+        }
         let circuit = Circuit::load(&p.root, board).unwrap();
         let (tx, rx) = channel();
-        let sim = Simulation::start_with(plan.program, make(circuit.clone(), board), Bus::new(&circuit, board), move |e| drop(tx.send(e)));
+        let sim = Simulation::start_with(plan.program, make(circuit.clone(), board), Buses::new(&circuit, board), move |e| drop(tx.send(e)));
         Rig { _dir: dir, sim, rx, circuit, _turn: turn }
     }
 
@@ -745,7 +812,7 @@ pub(crate) mod tests {
     fn a_line_without_an_end_is_passed_on_in_pieces() {
         let said = Mutex::new(Vec::new());
         let text = "x".repeat(3 * LONGEST_LINE as usize) + "end\nnext\n";
-        read(text.as_bytes(), &Mutex::default(), &Mutex::default(), |_| {}, &|e| if let Event::Line(l) = e { said.lock().unwrap().push(l.len()) });
+        read(text.as_bytes(), &Mutex::default(), &Mutex::default(), |_| false, &|e| if let Event::Line(l) = e { said.lock().unwrap().push(l.len()) });
         let n = LONGEST_LINE as usize;
         assert_eq!(*said.lock().unwrap(), [n, n, n, 3, 4]);
     }
@@ -979,7 +1046,7 @@ void loop() { delay(10); }
             "#include <Adafruit_SSD1306.h>\nAdafruit_SSD1306 d(128, 64);\nvoid setup() {{ {call} }}\nvoid loop() {{}}\n"));
         assert!(sketch("d.startscrollright(0, 7);").contains("does not simulate the display's scrolling"));
         assert!(sketch("d.setFont(0);").contains("only the built-in font"));
-        assert!(sketch("timerBegin(1000000);").contains("does not simulate hardware timers"));
+        assert!(sketch("*portModeRegister(0) = 1;").contains("Use pinMode()"));
         assert!(sketch("Wire.begin(8);").contains("I2C master only"));
         assert!(refusal("#include <Adafruit_MPU6050.h>\nAdafruit_MPU6050 m;\nvoid setup() { m.setMotionInterrupt(true); }\nvoid loop() {}\n")
             .contains("setMotionInterrupt"));

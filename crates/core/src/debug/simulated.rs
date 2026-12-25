@@ -61,21 +61,28 @@ const MISSING: Missing = Missing {
 /// Turns the simulator's build into one to step through: the sketch without optimisation, so
 /// that each line is there and each value can be read. The simulator's own code stays as it
 /// is and gets no line numbers, so that debuggers step over it.
-fn for_debugging(mut steps: Vec<Step>, program: &Path) -> (Vec<Step>, PathBuf) {
+pub(crate) fn for_debugging(mut steps: Vec<Step>, program: &Path) -> (Vec<Step>, PathBuf) {
     const RUNTIME: &str = ".solder/sim/runtime.cpp";
     const OBJECT: &str = ".solder/sim/runtime-debug.o";
     let name = program.file_stem().unwrap_or_default().to_string_lossy();
     let debug = program.with_file_name(format!("{name}-debug{}", std::env::consts::EXE_SUFFIX));
+    // Libraries stay as they are: their objects are kept for the usual build too.
     let mut runtime = None;
-    for s in &mut steps {
-        let flags = s.args.iter().take_while(|a| a.starts_with('-') && *a != "-o" && *a != "-c").filter(|a| *a != "-g");
-        if let Some(own) = s.args.iter().position(|a| a == RUNTIME) {
-            let args = flags.cloned().chain(["-c", RUNTIME, "-o", OBJECT].map(Into::into)).collect();
-            runtime = Some(Step { program: s.program.clone(), args });
-            s.args[own] = OBJECT.into();
+    for s in steps.iter_mut().filter(|s| s.args.iter().any(|a| a == RUNTIME)) {
+        // The flags come first. Some name a folder in the next argument.
+        let (mut flags, mut rest) = (Vec::new(), s.args.iter());
+        while let Some(a) = rest.next().filter(|a| a.starts_with('-') && *a != "-o") {
+            flags.extend((a != "-g").then(|| a.clone()));
+            if a == "-isystem" || a == "-idirafter" {
+                flags.extend(rest.next().cloned());
+            }
         }
+        flags.extend(["-c", RUNTIME, "-o", OBJECT].map(String::from));
+        runtime = Some(Step { program: s.program.clone(), args: flags });
         for a in &mut s.args {
-            if a == "-O1" {
+            if a == RUNTIME {
+                *a = OBJECT.into();
+            } else if a == "-O1" {
                 *a = "-O0".into();
             } else if Path::new(a) == program {
                 *a = debug.to_string_lossy().into_owned();

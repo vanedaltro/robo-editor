@@ -8,7 +8,7 @@ use crate::project::{Kind, Project};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, atomic::{AtomicBool, AtomicI32, Ordering}};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, AtomicI32, Ordering}};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -38,7 +38,21 @@ pub struct Step {
 impl Step {
     pub fn display(&self) -> String {
         let name = self.program.file_name().unwrap_or_default().to_string_lossy();
-        format!("{name} {}", self.args.join(" "))
+        // A library has dozens of these, all with the same long line of options.
+        if self.is_part() && let Some(source) = self.args.iter().position(|a| a == "-c").and_then(|i| self.args.get(i + 1)) {
+            return format!("{name} -c {source}");
+        }
+        // Nor does anyone read the names of a hundred compiled files.
+        let parts = self.args.iter().filter(|a| a.ends_with(".o")).count();
+        let shown: Vec<&str> = self.args.iter().filter(|a| parts < 5 || !a.ends_with(".o")).map(String::as_str).collect();
+        format!("{name} {}", shown.join(" "))
+    }
+}
+
+impl Step {
+    /// Compiles one file of several, so it can run beside others like it.
+    fn is_part(&self) -> bool {
+        matches!(&self.args[..], [.., o, to] if o == "-o" && to.ends_with(".o"))
     }
 }
 
@@ -364,16 +378,33 @@ pub fn run_with(more: Vec<(String, String)>, steps: Vec<Step>, dir: PathBuf, on_
     let stop = cancelled.clone();
     let thread = std::thread::spawn(move || {
         let on_event = Arc::new(on_event);
-        for step in steps {
+        let run = |step: &Step| {
             on_event(Event::Line(format!("$ {}", step.display())));
-            match run_step(&step, &more, &dir, &stop, &on_event) {
-                Ok(true) if !stop.load(Ordering::SeqCst) => {}
-                Ok(_) if stop.load(Ordering::SeqCst) => return on_event(Event::Finished(None)),
-                Ok(_) => return on_event(Event::Finished(Some(false))),
-                Err(e) => {
-                    on_event(Event::Line(format!("Could not run {}: {e}", step.program.display())));
-                    return on_event(Event::Finished(Some(false)));
+            run_step(step, &more, &dir, &stop, &on_event).unwrap_or_else(|e| {
+                on_event(Event::Line(format!("Could not run {}: {e}", step.program.display())));
+                false
+            })
+        };
+        // A few at once, so that the computer stays usable meanwhile.
+        let jobs = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 3);
+        for group in steps.chunk_by(|a, b| a.is_part() && b.is_part()) {
+            let (next, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
+            let work = || while !failed.load(Ordering::SeqCst) && let Some(step) = group.get(next.fetch_add(1, Ordering::SeqCst)) {
+                if !run(step) {
+                    failed.store(true, Ordering::SeqCst);
                 }
+            };
+            std::thread::scope(|s| {
+                for _ in 1..jobs.min(group.len()) {
+                    s.spawn(work);
+                }
+                work();
+            });
+            if stop.load(Ordering::SeqCst) {
+                return on_event(Event::Finished(None));
+            }
+            if failed.load(Ordering::SeqCst) {
+                return on_event(Event::Finished(Some(false)));
             }
         }
         on_event(Event::Finished(Some(true)));
@@ -469,6 +500,21 @@ mod tests {
         }
         assert!(!ev.contains(&Event::Line("never".into())));
         assert_eq!(ev.last(), Some(&Event::Finished(Some(false))));
+    }
+
+    /// Files of a library are compiled side by side, and what comes after waits for all.
+    #[test]
+    fn parts_run_together_and_the_rest_afterwards() {
+        let part = |script: &str| { let mut s = sh(script); s.args.extend(["-o".into(), "x.o".into()]); s };
+        let lines = |steps| collect(steps).iter().filter_map(|e| match e { Event::Line(l) if !l.starts_with("$ ") => Some(l.clone()), _ => None }).collect::<Vec<_>>();
+        let mut said = lines(vec![part("echo a"), part("sleep 0.2; echo b"), part("echo c"), part("echo d"), sh("echo last")]);
+        assert_eq!(said.pop().as_deref(), Some("last"));
+        said.sort();
+        assert_eq!(said, ["a", "b", "c", "d"]);
+        assert!(!lines(vec![part("exit 1"), part("true"), sh("echo last")]).contains(&"last".to_string()));
+        let mut long = part("");
+        long.args = ["-w", "-c", "Servo.cpp", "-o", "x.o"].map(String::from).to_vec();
+        assert_eq!(long.display(), "sh -c Servo.cpp");
     }
 
     #[test]

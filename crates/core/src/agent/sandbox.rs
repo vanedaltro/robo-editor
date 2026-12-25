@@ -217,6 +217,10 @@ pub fn compile(plan: &Plan, stage: &Stage, kind: Kind, used: &[PathBuf]) -> Resu
             // Apple's compiler then builds for Mac OS X 10.4, without thread_local.
             set.push(("MACOSX_DEPLOYMENT_TARGET", "11.0".into()));
         }
+        if !rust {
+            // Compiled libraries, which only the compiler writes and Solder at most deletes.
+            results += &format!(" (subpath {})", quoted(&plan.dir.join(crate::libraries::OBJECTS)));
+        }
         if rust {
             results = after(&s.args, "--target-dir").map(|t| format!("(subpath {})", quoted(Path::new(t)))).unwrap_or_default();
             if let Some(at) = s.args.iter().position(|a| a == "build") {

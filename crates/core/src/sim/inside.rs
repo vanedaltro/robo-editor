@@ -6,6 +6,7 @@ use super::record::State;
 use super::*;
 use crate::clock::Instant;
 use crate::diagnostics::Diagnostic;
+use crate::i2c::Bus;
 use crate::pins::Severity;
 use crate::sketch::Vm;
 

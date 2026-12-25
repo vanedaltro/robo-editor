@@ -219,7 +219,7 @@ type Prepared = std::result::Result<(PathBuf, String, Vec<String>), String>;
 /// Compiles a copy of the project, apart from the user's files.
 fn prepare(s: &Session, stage: &Stage, context: &Context) -> Result<Prepared> {
     let (copy, masked) = stage.fill(&s.folder, &s.project)?;
-    let plan = match sim::plan(&copy) {
+    let plan = match sim::plan_inside(&copy) {
         Ok(p) => p,
         Err(Unavailable::Missing(m)) => bail!("{} is not installed, so ask the user. {}", m.tool, m.install),
         Err(Unavailable::Other(why)) => bail!(why),
@@ -241,10 +241,12 @@ fn prepare(s: &Session, stage: &Stage, context: &Context) -> Result<Prepared> {
     // Not where the plan says: Cargo would look for settings there.
     let dir = if copy.kind == crate::project::Kind::Rust { stage.dir() } else { &plan.dir };
     let built = compile(sandbox::compile(&plan, stage, copy.kind, &used)?, dir, &copy.root, context)?;
-    if !built.ok {
-        return Ok(Err(built.report));
-    }
     let mut notes = plan.notes;
+    if !built.ok {
+        // They may say why, such as a library that is not there.
+        notes.push(built.report);
+        return Ok(Err(notes.join("\n")));
+    }
     if !masked.is_empty() {
         notes.push(format!("Values in {} are placeholders here, because they are private.", masked.join(", ")));
     }
@@ -381,6 +383,10 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
         if let Some(screen) = last.screens.get(&p.id).filter(|s| s.share_lit() > 0.) {
             parts.push("  Its picture, 2x4 pixels in each character:".into());
             parts.extend(screen.braille().into_iter().map(|l| format!("  {l}")));
+        }
+        if let Some(picture) = last.pictures.get(&p.id) {
+            parts.push(format!("  Its colours: {}. Its picture, 2x4 pixels in each character, without the most common colour:", picture.palette()));
+            parts.extend(picture.braille().into_iter().map(|l| format!("  {l}")));
         }
     }
     out.push(format!("Parts at the end:\n{}", listed(&parts, "  no part has a reading")));

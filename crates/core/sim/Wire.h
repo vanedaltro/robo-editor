@@ -66,13 +66,15 @@ class TwoWire : public Stream {
   int available() override { return rx.size() - next; }
   int read() override { return next < rx.size() ? rx[next++] : -1; }
   int peek() override { return next < rx.size() ? rx[next] : -1; }
-  size_t readBytes(uint8_t *to, size_t n) {
+  size_t readBytes(char *to, size_t n) override { return readBytes((uint8_t *)to, n); }
+  size_t readBytes(uint8_t *to, size_t n) override {
     size_t i = 0;
     while (i < n && available()) to[i++] = read();
     return i;
   }
-  void flush() {}
+  void flush() override {}
   using Print::write;
+  size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t *data, size_t n) override {
     size_t room = std::min(n, limit - std::min(limit, tx.size()));
     tx.insert(tx.end(), data, data + room);

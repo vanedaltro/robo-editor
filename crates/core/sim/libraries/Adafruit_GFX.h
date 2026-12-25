@@ -4,9 +4,6 @@
 #pragma once
 #include "Arduino.h"
 
-#define SOLDER_NOT_SIMULATED(name, why) \
-  template <class... A> void name(A...) { static_assert(sizeof...(A) > 99, why); }
-
 // 5x7 letters from space to ~, one row per byte with the left column in bit 4,
 // then the degree sign and a box for characters that are not here.
 static const uint8_t solderFont[][7] = {
@@ -136,6 +133,7 @@ class Adafruit_GFX : public Print {
       }
   }
   using Print::write;
+  size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t *data, size_t n) override {
     for (size_t i = 0; i < n; i++) {
       if (data[i] == '\r') continue;
