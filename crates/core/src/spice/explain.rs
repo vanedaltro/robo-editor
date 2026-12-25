@@ -21,6 +21,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("unknown parameter", "{name} has a value that ngspice cannot read. Write a number such as 4.7k, or an expression in braces"),
     ("too small, set to", "{name} has almost no resistance, so ngspice uses a tiny one. A wire does the same"),
     ("couldn't be loaded", "ngspice cannot load the compiled Verilog-A model. Its version and the one of openvaf may not fit together"),
+    ("error: memory required", "The result would not fit in the memory of this computer. Make the time step larger or the end time shorter"),
     ("no such device", "The analysis names a part that is not in the circuit"),
 ];
 
@@ -61,6 +62,12 @@ pub fn problems(log: &[String], lines: &[Line], worked: bool) -> Vec<Problem> {
         };
         if low.contains("or its substitute") || low.contains("from line") {
             place = log.get(i + 1).and_then(|t| repeated(t)).or(place);
+        }
+        // Some versions of ngspice count the lines in another way.
+        if let Some((_, word)) = low.split_once("undefined parameter [") {
+            let word = word.split(']').next().unwrap_or_default();
+            let uses = |l: &&Line| l.text.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == word);
+            place = place.filter(uses).or_else(|| lines.iter().find(uses)).or(place);
         }
         if let Some((_, text)) = low.split_once("unknown subckt:") {
             place = repeated(text).or(place);
@@ -129,6 +136,10 @@ pub fn problems(log: &[String], lines: &[Line], worked: bool) -> Vec<Problem> {
             })
         });
     }
+    // Its two outputs arrive in any order. A loop or a loose net is the reason why nothing settles.
+    if out.iter().any(|p| p.severity == Severity::Error && p.detail.as_ref().is_some_and(|d| d.to_lowercase().contains("singular matrix"))) {
+        out.retain(|p| p.message != CONVERGENCE);
+    }
     // ngspice says both about a model that is missing, and the first is the better one.
     let missing: Vec<Option<usize>> = out.iter().filter(|p| p.message.contains("uses a model that is not there")).map(|p| p.line).collect();
     out.retain(|p| !(p.message.contains("has no model that fits") && missing.contains(&p.line)));
@@ -163,12 +174,20 @@ mod tests {
         assert!(p.len() == 1 && p[0].message.contains("not there"), "{p:?}");
         let p = told("Error in netlist line no. 4, new internal line no. 3:\nUndefined parameter [foo]\n", false);
         assert!(p[0].message.contains(".param foo=1") && p[0].line == Some(10), "{p:?}");
+        let p = told("Error in netlist line no. 5, new internal line no. 4:\nUndefined parameter [foo]\n", false);
+        assert_eq!(p[0].line, Some(10), "{p:?}");
+        let p = told("Error: memory required (447.03 GB), made of", false);
+        assert!(p.len() == 1 && p[0].message.contains("time step larger"), "{p:?}");
         let p = told("Warning: Model issue on line 5 :\n  .model m d(foo=1) ...\nunrecognized parameter (foo) - ignored", true);
         assert_eq!((p[0].severity, p[0].line), (Severity::Warning, Some(30)));
         let p = told("Warning: singular matrix:  check node a\nWarning: singular matrix:  check node a", true);
         assert!(p.len() == 1 && p[0].message.contains("net a"));
         assert!(told("doAnalyses: TRAN:  Timestep too small; time = 1e-6", false)[0].message.contains("rise and fall"));
         assert!(told("doAnalyses: OP:  Timestep too small; cause unrecorded.\nDC solution failed -", false)[0].message.contains("parallel"));
+        for log in ["DC solution failed -\nWarning: singular matrix:  check node v1#branch", "Warning: singular matrix:  check node v1#branch\nDC solution failed -"] {
+            let p = told(log, false);
+            assert!(p.iter().all(|p| p.message.contains("loop of sources") && p.name.as_deref() == Some("V1")), "{p:?}");
+        }
         assert!(told("Fatal error: something new", false)[0].message.contains("something new"));
         assert_eq!(told("all is well", true), []);
         let own = "Error: Library /ucrt64/lib/ngspice/spice2poly.cm couldn't be loaded!";

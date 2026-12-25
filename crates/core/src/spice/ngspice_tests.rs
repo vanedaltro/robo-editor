@@ -129,7 +129,7 @@ fn a_circuit_cannot_start_programs() {
 #[test]
 fn stops_quickly_and_leaves_nothing_behind() {
     let Some(s) = ngspice() else { return };
-    let text = "t\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nC1 b 0 1u\n.tran 1n 10 0 1n\n";
+    let text = "t\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nC1 b 0 1u\n.tran 1m 10 0 1n\n";
     let (tx, rx) = mpsc::channel();
     let running = start(Arc::new(s), Job::new(text, "."), move |e| drop(tx.send(e)));
     std::thread::sleep(Duration::from_millis(300));

@@ -349,7 +349,8 @@ fn one(program: &Path, folder: &Path, i: usize, run: &Run, currents: bool, compi
     }
     let aborted = log.iter().any(|l| l.contains("simulation(s) aborted"));
     let mut problems = explain::problems(&log, &run.deck.lines, !plots.is_empty() && !aborted);
-    problems.extend(damaged);
+    // When ngspice says why it stopped, half a file is no news.
+    problems.extend(damaged.filter(|_| !problems.iter().any(|p| p.severity == crate::pins::Severity::Error)));
     for p in &mut problems {
         if p.line.is_none() && p.name.is_none() {
             p.line = run.line;

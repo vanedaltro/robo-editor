@@ -683,6 +683,8 @@ fn a_thousand_parts_in_a_moment() {
         }
     }
     let library = Library::of(&s);
+    // One picture of the screen. Without optimisation it takes several times as long.
+    let most = if cfg!(debug_assertions) { 50 } else { 16 };
     // Other tests and programs run beside this one, so the best of many counts.
     let best = |f: &dyn Fn()| {
         let start = std::time::Instant::now();
@@ -691,7 +693,7 @@ fn a_thousand_parts_in_a_moment() {
             let at = std::time::Instant::now();
             f();
             best = best.min(at.elapsed());
-            if i > 10 && best.as_millis() < 16 || start.elapsed().as_secs() > 5 {
+            if i > 10 && best.as_millis() < most || start.elapsed().as_secs() > 5 {
                 break;
             }
         }
@@ -704,7 +706,7 @@ fn a_thousand_parts_in_a_moment() {
     let moving = best(&|| edit::change(&mut s.sheets[0].clone(), &library, &mut next.clone(), &one, Change::Shift(pt(1, 1))));
     let checks = best(&|| drop(check(&s)));
     println!("1000 parts and 2000 wires: netlist {all:?}, of it nets {nets:?}; moving a part {moving:?}; netlist and checks {checks:?} ");
-    assert!(all.as_millis() < 16, "{all:?}");
+    assert!(all.as_millis() < most, "{all:?}");
 }
 
 #[test]
