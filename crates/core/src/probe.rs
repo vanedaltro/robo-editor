@@ -1571,7 +1571,8 @@ mod tests {
             }
             true
         });
-        let (probe, events) = connect(a);
+        // A computer that stands still for a moment is no unplugged instrument.
+        let (probe, events) = connect_with(a, Timing { hello: Duration::from_secs(20), silence: Duration::from_secs(20), ..QUICK });
         next(&events);
         let id = probe.arm(analog_request());
         assert_eq!(next(&events), Event::Armed(id));

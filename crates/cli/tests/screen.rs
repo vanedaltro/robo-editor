@@ -138,6 +138,9 @@ impl Drop for Terminal {
     }
 }
 
+/// For the test that measures a speed and the one that opens many editors at once.
+static ALONE: Mutex<()> = Mutex::new(());
+
 const BACK: &str = "\x1b[?1049l";
 
 #[test]
@@ -199,6 +202,7 @@ fn a_lost_connection_keeps_the_unsaved_text() {
 /// does at that moment differs.
 #[test]
 fn it_ends_when_its_terminal_is_gone() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     std::thread::scope(|s| {
         for wait in [0, 0, 7, 20, 150, 400] {
             s.spawn(move || {
@@ -239,6 +243,7 @@ fn colours_follow_the_terminal_and_the_user() {
 
 #[test]
 fn ten_thousand_lines_stay_quick() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut t = Terminal::open((120, 40), &[], |robot| {
         let text: String = (0..10_000).map(|n| format!("int value_{n} = {n}; // line {n}\n")).collect();
         std::fs::write(robot.join("src/main.cpp"), text).unwrap();
