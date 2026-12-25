@@ -105,7 +105,7 @@ impl Workspace {
                 ))
                 .child(pause)
                 .child(
-                    tool("reset", IconName::RotateCcw, "Restart the board").disabled(s.link.is_none() || self.debug.active()).on_click(
+                    tool("reset", IconName::RotateCcw, "Restart the board").disabled(s.link.is_none() || self.debug.active() && !self.debug.simulated).on_click(
                         cx.listener(|this, _, _, _| {
                             if let Some(l) = &this.session.link {
                                 l.reset();

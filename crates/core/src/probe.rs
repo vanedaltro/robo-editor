@@ -10,7 +10,7 @@
 use crate::web::serialport;
 use crate::board::{self, Board, Chip};
 use crate::project::Project;
-use crate::serial::SIMULATOR;
+use crate::serial::is_real;
 use crate::toolchain::{self, Action, Missing, Step};
 use anyhow::{Context, Result, bail};
 use std::fs;
@@ -147,7 +147,7 @@ impl Install {
     /// `port` is the one the user picked. `robot_port` is the one Solder uses for
     /// the robot, which is refused.
     pub fn new(dir: &Path, board: &'static Board, port: &str, robot_port: Option<&str>) -> Result<Self> {
-        if port.trim().is_empty() || port == SIMULATOR {
+        if port.trim().is_empty() || !is_real(port) {
             bail!("Choose the port of the second ESP32 first.");
         }
         if robot_port.is_some_and(|r| same_port(r, port)) {
@@ -1724,7 +1724,7 @@ mod tests {
     fn installing_needs_a_port_that_is_not_the_robot() {
         let dir = tempfile::tempdir().unwrap();
         let (at, b) = (dir.path().join(".solder/probe"), by_id("esp32-c3-supermini").unwrap());
-        for (port, robot) in [("", None), (SIMULATOR, None), ("/dev/cu.usb1", Some("/dev/tty.usb1")), ("COM3", Some("com3"))] {
+        for (port, robot) in [("", None), (crate::serial::SIMULATOR, None), ("/dev/cu.usb1", Some("/dev/tty.usb1")), ("COM3", Some("com3"))] {
             assert!(Install::new(&at, b, port, robot).is_err(), "{port:?}");
             assert!(!at.exists());
         }

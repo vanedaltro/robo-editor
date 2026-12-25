@@ -2,9 +2,11 @@
 
 use crate::batch;
 use anyhow::{Context as _, Result, bail};
-use solder_core::debug::{self, Breakpoint, Command, Event, PROBES, Session, Snapshot, Unavailable};
+use solder_core::circuit::Circuit;
+use solder_core::debug::{self, Breakpoint, Command, Event, Frame, PROBES, Session, Snapshot, Unavailable, simulated};
 use solder_core::pins;
 use solder_core::project::Project;
+use solder_core::sim::{self, Simulation};
 use std::io::{BufRead as _, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -16,6 +18,8 @@ const HELP: &str = "\
   p speed * 2        read a value            w speed  show it at every stop
   l  values here     bt  call stack          up / down  another function on the stack
   threads  tasks     t 2  switch task        q  end";
+/// Only a simulation shares this terminal with the sketch.
+const MORE_HELP: &str = "  > kp=2  send a line to the sketch";
 
 #[derive(Debug, PartialEq)]
 enum Typed {
@@ -23,6 +27,8 @@ enum Typed {
     Break(String),
     Delete(u64),
     Watch(String),
+    /// A line for the sketch.
+    Send(String),
     /// Up (1) or down (-1) the call stack.
     Move(i64),
     Task(u32),
@@ -36,6 +42,9 @@ enum Typed {
 fn parse(line: &str) -> Typed {
     let (word, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
     let rest = rest.trim();
+    if let Some(text) = line.trim().strip_prefix('>') {
+        return Typed::Send(text.trim().into());
+    }
     match (word, rest) {
         ("c" | "continue", "") => Typed::Do(Command::Continue),
         ("pause", "") => Typed::Do(Command::Pause),
@@ -55,6 +64,13 @@ fn parse(line: &str) -> Typed {
         ("t" | "thread" | "task", n) => n.parse().map_or(Typed::Help, Typed::Task),
         _ => Typed::Help,
     }
+}
+
+/// The next function up or down the call stack. Levels can have gaps, where functions of the
+/// simulator are left out.
+fn neighbour(s: &Snapshot, by: i64) -> Option<&Frame> {
+    let now = s.frames.iter().position(|f| f.level == s.frame)?;
+    s.frames.get(usize::try_from(now as i64 + by).ok()?)
 }
 
 /// `file:line`, or just a line of the project's main file.
@@ -91,12 +107,37 @@ fn show(s: &Snapshot, root: &Path) {
 
 enum Input {
     Debugger(Event),
+    Simulation(sim::Event),
     Typed(String),
     /// Nothing more will be typed.
     End,
 }
 
-pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<bool> {
+/// What to build and how to start afterwards.
+enum Plan {
+    Board(debug::Plan),
+    Simulated(simulated::Plan, Circuit),
+}
+
+fn plan(project: &Project, probe: Option<&str>, simulate: bool) -> Result<Plan> {
+    let found = if simulate {
+        let circuit = Circuit::load(&project.root, project.board)?;
+        simulated::plan(project).map(|p| Plan::Simulated(p, circuit))
+    } else {
+        debug::plan(project, &pins::analyze(&project.sources(), project.board), probe).map(Plan::Board)
+    };
+    match found {
+        Ok(plan) => Ok(plan),
+        Err(Unavailable::Missing(m)) => bail!("{} is not installed. {}", m.tool, m.install),
+        Err(Unavailable::Other(why)) => bail!(why),
+        Err(Unavailable::ChooseProbe(why)) => {
+            let known: Vec<String> = PROBES.iter().map(|p| format!("  --probe {:<11} {}", p.id, p.name)).collect();
+            bail!("{why}\n\nName your probe to go on, or debug without a board with --simulate:\n{}", known.join("\n"));
+        }
+    }
+}
+
+pub fn run(project: &Project, breaks: &[String], probe: Option<&str>, simulate: bool) -> Result<bool> {
     let mut wanted = Vec::new();
     for (ix, b) in breaks.iter().enumerate() {
         let (path, line) = place(b, project)?;
@@ -106,20 +147,15 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<
         let known: Vec<&str> = PROBES.iter().map(|p| p.id).collect();
         bail!("no probe called {p}. Choose one of: {}. For another, set debug_tool in platformio.ini", known.join(", "));
     }
-    let report = pins::analyze(&project.sources(), project.board);
-    let plan = match debug::plan(project, &report, probe) {
-        Ok(plan) => plan,
-        Err(Unavailable::Missing(m)) => bail!("{} is not installed. {}", m.tool, m.install),
-        Err(Unavailable::Other(why)) => bail!(why),
-        Err(Unavailable::ChooseProbe(why)) => {
-            let known: Vec<String> = PROBES.iter().map(|p| format!("  --probe {:<11} {}", p.id, p.name)).collect();
-            bail!("{why}\n\nName your probe to go on:\n{}", known.join("\n"));
-        }
+    let plan = plan(project, probe, simulate)?;
+    let (notes, build, root) = match &plan {
+        Plan::Board(p) => (&p.notes, &p.build, &p.root),
+        Plan::Simulated(p, _) => (&p.notes, &p.build, &p.root),
     };
-    for n in &plan.notes {
+    for n in notes {
         eprintln!("{n}");
     }
-    if !batch::run_steps(plan.build.clone(), &plan.root)? {
+    if !batch::run_steps(build.clone(), root)? {
         return Ok(false);
     }
 
@@ -127,9 +163,22 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<
     let interrupted = debug::catch_interrupts();
     let (tx, rx) = mpsc::channel();
     let events = tx.clone();
-    let session = Session::start(&plan.debugger, &plan.root, wanted.clone(), Vec::new(), move |e| {
-        drop(events.send(Input::Debugger(e)));
-    })?;
+    let on_event = move |e| drop(events.send(Input::Debugger(e)));
+    let (session, simulation) = match plan {
+        Plan::Board(p) => (Session::start(&p.debugger, &p.root, wanted.clone(), Vec::new(), on_event)?, None),
+        Plan::Simulated(p, circuit) => {
+            let (session, tether) = Session::simulated(&p, wanted.clone(), Vec::new(), on_event);
+            let tx = tx.clone();
+            let simulation = Simulation::debugged(p.program, circuit.clone(), project.board, Some(tether), move |e| {
+                // Only what is shown, because there are a hundred frames a second.
+                if !matches!(&e, sim::Event::Frame(f) if f.alerts.is_empty()) {
+                    drop(tx.send(Input::Simulation(e)));
+                }
+            });
+            (session, Some((simulation, circuit)))
+        }
+    };
+    let (mut warned, mut failed, mut told) = (Vec::new(), None, false);
     let mut next_id = wanted.len() as u64 + 1;
     let mut watches = Vec::new();
     let mut last = Snapshot::default();
@@ -149,12 +198,13 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<
         let _ = tx.send(Input::End);
     });
     loop {
+        // Looked at first: a sketch that prints without end leaves no quiet moment.
+        if !told && interrupted() {
+            told = true;
+            session.stop();
+        }
         let input = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(input) => input,
-            Err(mpsc::RecvTimeoutError::Timeout) if interrupted() => {
-                session.stop();
-                continue;
-            }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(true),
         };
@@ -171,7 +221,8 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<
             }
             Input::Debugger(Event::Ready) => {
                 ready = true;
-                eprintln!("Connected to the board. Type h for help, q to end.");
+                let what = if simulation.is_some() { "The debugger holds the simulation." } else { "Connected to the board." };
+                eprintln!("{what} Type h for help, q to end.");
             }
             Input::Debugger(Event::Running) => {
                 eprintln!("Running.");
@@ -197,7 +248,20 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<
                 stops_due = stops_due.saturating_sub(1);
                 println!("{why}");
             }
-            Input::Debugger(Event::Ended(None)) => return Ok(true),
+            Input::Simulation(sim::Event::Line(l)) => println!("{l}"),
+            Input::Simulation(sim::Event::Frame(f)) => {
+                for (part, message) in f.alerts {
+                    if !warned.contains(&part) {
+                        let kind = simulation.as_ref().and_then(|(_, c)| c.part(part));
+                        eprintln!("{}: {message}", kind.map_or("Circuit", |p| p.kind.spec().name));
+                        warned.push(part);
+                    }
+                }
+            }
+            Input::Simulation(sim::Event::Ended(why)) => failed = Some(why),
+            Input::Simulation(_) => {}
+            // The simulation says why before the debugger ends.
+            Input::Debugger(Event::Ended(None)) => return failed.map_or(Ok(true), |why| bail!(why)),
             Input::Debugger(Event::Ended(Some(why))) => bail!(why),
             Input::Typed(line) => waiting.push_back(parse(&line)),
             Input::End => typed_all = true,
@@ -205,7 +269,7 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<
         while let Some(typed) = waiting.pop_front() {
             let any_time = match typed {
                 Typed::Quit => by_hand,
-                Typed::Break(_) | Typed::Delete(_) | Typed::Watch(_) | Typed::Help | Typed::Do(Command::Pause) => true,
+                Typed::Break(_) | Typed::Delete(_) | Typed::Watch(_) | Typed::Send(_) | Typed::Help | Typed::Do(Command::Pause) => true,
                 _ => false,
             };
             if stops_due > 0 && !any_time {
@@ -240,9 +304,12 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<
                     stops_due += (stops_due == 0) as usize;
                     session.send(Command::Watch(watches.clone()));
                 }
+                Typed::Send(text) => match &simulation {
+                    Some((s, _)) => s.send(&text),
+                    None => println!("Only a simulated sketch can be sent a line here. For a board, use solder-cli monitor."),
+                },
                 Typed::Move(by) => {
-                    let level = last.frame as i64 + by;
-                    match last.frames.iter().find(|f| f.level as i64 == level) {
+                    match neighbour(&last, by) {
                         Some(f) => {
                             stops_due += 1;
                             session.send(Command::Select { thread: last.thread, frame: f.level });
@@ -278,7 +345,7 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>) -> Result<
                     session.stop();
                     waiting.clear();
                 }
-                Typed::Help => println!("{HELP}"),
+                Typed::Help => println!("{HELP}{}", simulation.as_ref().map_or(String::new(), |_| format!("\n{MORE_HELP}"))),
             }
         }
         if typed_all && waiting.is_empty() && stops_due == 0 {
@@ -300,9 +367,17 @@ mod tests {
         assert_eq!(parse("p a + b"), Typed::Do(Command::Evaluate("a + b".into())));
         assert_eq!(parse("b src/main.cpp:3"), Typed::Break("src/main.cpp:3".into()));
         assert_eq!(parse("d 2"), Typed::Delete(2));
+        assert_eq!([parse("> kp=2"), parse(">go on")], [Typed::Send("kp=2".into()), Typed::Send("go on".into())]);
         for wrong in ["", "b", "d x", "c 3", "what"] {
             assert_eq!(parse(wrong), Typed::Help, "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn up_and_down_skip_what_the_stack_leaves_out() {
+        let frame = |level| Frame { level, function: String::new(), path: None, line: None };
+        let s = Snapshot { frame: 4, frames: vec![frame(3), frame(4), frame(7)], ..Snapshot::default() };
+        assert_eq!([1, -1, 2, -2].map(|by| neighbour(&s, by).map(|f| f.level)), [Some(7), Some(3), None, None]);
     }
 
     #[test]

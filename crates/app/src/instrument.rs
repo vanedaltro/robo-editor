@@ -18,7 +18,7 @@ use solder_core::capture::{Channels, Ns};
 use solder_core::live::{self, Pins};
 use solder_core::probe::{self, Capture, Divider, Event, Install, Mode, Probe, Range, Request, Samples, Trigger, same_port};
 use solder_core::scope::from_probe;
-use solder_core::serial::{Port, SIMULATOR};
+use solder_core::serial::{self, Port};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -171,9 +171,9 @@ fn owns(chosen: Option<&str>, known: &[String], port: &str) -> bool {
 
 /// Why `port` cannot be the instrument.
 fn refuse_instrument(port: &str, robot: Option<&str>) -> Option<String> {
-    let robot = robot.filter(|r| *r != SIMULATOR)?;
+    let robot = robot.filter(|r| serial::is_real(r))?;
     same_port(robot, port).then(|| format!(
-        "{port} is set as your robot board. If it really is the second ESP32, choose the robot's own port in the menu at the top first, or Simulated motor if the robot is not connected."))
+        "{port} is set as your robot board. If it really is the second ESP32, choose the robot's own port in the menu at the top first, or Simulated ESP32 if the robot is not connected."))
 }
 
 /// Why `port` cannot be the robot.
@@ -379,7 +379,7 @@ impl Workspace {
         if self.busy() {
             return self.notify_error("Wait until the current job has finished.", window, cx);
         }
-        let robot = self.session.port.clone().filter(|p| p != SIMULATOR);
+        let robot = self.session.port.clone().filter(|p| serial::is_real(p));
         let s = &self.scope.second;
         let port = s.port.clone().unwrap_or_default();
         let install = match Install::new(&root.join(".solder/probe"), s.board, &port, robot.as_deref()) {
@@ -611,7 +611,7 @@ mod tests {
         assert!(refuse_instrument("/dev/cu.usb1", Some("/dev/cu.usb1")).is_some());
         assert!(refuse_instrument("/dev/tty.usb1", Some("/dev/cu.usb1")).is_some(), "the same port under its other name");
         assert!(refuse_instrument("/dev/cu.usb2", Some("/dev/cu.usb1")).is_none());
-        assert!(refuse_instrument("/dev/cu.usb1", Some(SIMULATOR)).is_none());
+        assert!(refuse_instrument("/dev/cu.usb1", Some(serial::SIMULATOR)).is_none());
         assert!(refuse_instrument("/dev/cu.usb1", None).is_none());
     }
 

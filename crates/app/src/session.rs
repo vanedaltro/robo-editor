@@ -1,6 +1,6 @@
 //! Builds, uploads and the serial connection.
 
-use crate::debugger::State;
+use crate::debugger::{State, StopDebugging};
 use crate::live::Origin;
 use crate::instrument::refuse_robot;
 use crate::log::{Log, Tone};
@@ -12,12 +12,12 @@ use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
 use gpui_component::notification::Notification;
 use solder_core::clock::Instant;
-use solder_core::debug::{self, Plan};
+use solder_core::debug::{self, Plan, simulated};
 use solder_core::diagnostics::{self, Usage};
 use solder_core::live;
 use solder_core::pins::Severity;
 use solder_core::project::Kind;
-use solder_core::serial::{self, Link, Port, SIMULATOR};
+use solder_core::serial::{self, Link, Port, SIMULATED_BOARD, SIMULATOR};
 use solder_core::setup;
 use solder_core::sim::{self, Simulation};
 use solder_core::telemetry::Telemetry;
@@ -39,6 +39,8 @@ pub enum Task {
     Simulate(sim::Program),
     /// Compiles for the debugger, then starts it.
     Debug(Box<Plan>),
+    /// The same for the program of the simulator.
+    DebugSimulated(Box<simulated::Plan>),
     /// Installs PlatformIO, then does what the user asked for.
     Install(Next),
     /// Puts the measuring firmware on the second ESP32.
@@ -59,7 +61,7 @@ impl Task {
         match self {
             Task::Tool(a) => a.label(),
             Task::Simulate(_) => "Simulation build",
-            Task::Debug(_) => "Debug build",
+            Task::Debug(_) | Task::DebugSimulated(_) => "Debug build",
             Task::Install(_) => "Installation",
             Task::Probe => "Measuring firmware installation",
         }
@@ -141,7 +143,35 @@ pub struct Session {
     pub input: Entity<InputState>,
     pub telemetry: Telemetry,
     pub paused: bool,
-    opened_at: Instant,
+    pub clock: Clock,
+}
+
+/// The time on the plot. It leaves out what a debugger took from the simulation.
+pub struct Clock {
+    began: Instant,
+    stood: Duration,
+    /// Since when the simulation stands still.
+    held: Option<Instant>,
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self { began: Instant::now(), stood: Duration::ZERO, held: None }
+    }
+
+    /// The simulation stops, or goes on.
+    pub fn hold(&mut self, still: bool, at: Instant) {
+        if still {
+            self.held.get_or_insert(at);
+        } else if let Some(since) = self.held.take() {
+            self.stood += at.saturating_duration_since(since);
+        }
+    }
+
+    fn seconds(&self, at: Instant) -> f64 {
+        let at = self.held.map_or(at, |h| h.min(at));
+        at.saturating_duration_since(self.began).saturating_sub(self.stood).as_secs_f64()
+    }
 }
 
 
@@ -166,7 +196,7 @@ impl Session {
             input,
             telemetry: Telemetry::new(POINTS),
             paused: false,
-            opened_at: Instant::now(),
+            clock: Clock::new(),
         }
     }
 
@@ -206,6 +236,7 @@ impl Session {
         }
         match self.port.as_deref() {
             Some(SIMULATOR) => "Simulated motor".into(),
+            Some(SIMULATED_BOARD) => "Simulated ESP32".into(),
             Some(p) => p.trim_start_matches("/dev/").into(),
             None => "No board".into(),
         }
@@ -228,6 +259,8 @@ const FRAME: Duration = Duration::from_millis(16);
 impl Workspace {
     /// Stops any job and closes the port, for example before leaving a project.
     pub fn end_sessions(&mut self) {
+        // First, because a simulation cannot end while a debugger holds it.
+        self.debug.forget();
         let s = &mut self.session;
         s.epoch += 1;
         s.link_epoch += 1;
@@ -240,7 +273,6 @@ impl Workspace {
         s.monitor.clear();
         s.telemetry.clear();
         self.plugged.resume = false;
-        self.debug.forget();
         self.bench.idle();
         self.live.clear();
         self.scope.second.close();
@@ -274,7 +306,7 @@ impl Workspace {
         match self.session.job.as_ref().map(|j| &j.task) {
             Some(Task::Probe) => Some("The measuring firmware is still being installed."),
             Some(t) if t.writes() => Some("The upload is still running."),
-            _ => (self.debug.state == State::Starting).then_some("The debugger is still writing the program to the board."),
+            _ => (self.debug.state == State::Starting && !self.debug.simulated).then_some("The debugger is still writing the program to the board."),
         }
     }
 
@@ -306,12 +338,12 @@ impl Workspace {
         if action == Action::Upload && self.debugger_holds_board(window, cx) {
             return;
         }
-        let port = self.session.port.clone().filter(|p| p != SIMULATOR);
+        let port = self.session.port.clone().filter(|p| serial::is_real(p));
         if action == Action::Upload && port.is_none() {
-            let why = if self.session.port.is_some() {
-                "The simulated motor only plays data. Choose a real board to upload."
-            } else {
-                self.plugged.no_board()
+            let why = match self.session.port.as_deref() {
+                Some(SIMULATED_BOARD) => "The simulated ESP32 runs on this computer: press Simulate. To upload, choose a real board.",
+                Some(_) => "The simulated motor only plays data. Choose a real board to upload.",
+                None => self.plugged.no_board(),
             };
             return self.notify_error(why, window, cx);
         }
@@ -494,6 +526,7 @@ impl Workspace {
         match (job.task, result) {
             (Task::Simulate(program), Some(true)) => self.launch(program, window, cx),
             (Task::Debug(plan), Some(true)) => self.launch_debugger(*plan, window, cx),
+            (Task::DebugSimulated(plan), Some(true)) => self.launch_simulated_debugger(*plan, window, cx),
             (Task::Install(Next::Tool(action)), Some(true)) => self.start(action, window, cx),
             (Task::Install(Next::Debug), Some(true)) => self.prepare_debug(None, window, cx),
             (Task::Install(Next::Probe), Some(true)) => self.install_probe(window, cx),
@@ -533,7 +566,7 @@ impl Workspace {
         let was_open = self.session.link.is_some();
         self.disconnect(cx);
         self.session.port = Some(port);
-        if was_open {
+        if was_open && self.session.port.as_deref() != Some(SIMULATED_BOARD) {
             self.connect(window, cx);
         }
         cx.notify();
@@ -561,6 +594,9 @@ impl Workspace {
         if self.asks_board(window, cx) {
             return;
         }
+        if self.session.port.as_deref() == Some(SIMULATED_BOARD) {
+            return self.simulate(&Simulate, window, cx);
+        }
         if self.session.port.as_deref() != Some(SIMULATOR) && self.debugger_holds_board(window, cx) {
             return;
         }
@@ -569,7 +605,7 @@ impl Workspace {
         }
         if self.session.port.is_none() {
             return self.notify_error(
-                format!("{} The port menu also has a simulated motor.", self.plugged.no_board()), window, cx);
+                format!("{} The port menu also has a simulated ESP32 and a simulated motor.", self.plugged.no_board()), window, cx);
         }
         if !matches!(self.bottom, BottomTab::Monitor | BottomTab::Plotter) {
             self.bottom = BottomTab::Monitor;
@@ -597,7 +633,7 @@ impl Workspace {
         let epoch = s.link_epoch;
         s.telemetry.clear();
         s.paused = false;
-        s.opened_at = Instant::now();
+        s.clock = Clock::new();
         s.link_state = LinkState::Opening;
         let (tx, mut rx) = unbounded();
         // Stamped on arrival, so batching does not distort the plot.
@@ -629,6 +665,9 @@ impl Workspace {
     }
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
+        if self.debug.simulated && self.debug.active() && self.session.simulation().is_some() {
+            self.debugging_over(cx);
+        }
         if let Some(link) = self.session.link.take() {
             if matches!(link, Connection::Simulation(_)) {
                 self.simulation_over();
@@ -666,7 +705,8 @@ impl Workspace {
         if s.paused {
             return;
         }
-        let time = at.saturating_duration_since(s.opened_at).as_secs_f64();
+        // Lines and stops arrive on two ways, so one can be a moment early.
+        let time = s.clock.seconds(at).max(s.telemetry.latest_time());
         s.telemetry.push_line(time, &line);
         let hint = diagnostics::explain(&line);
         s.monitor.push(line, if hint.is_some() { Tone::Error } else { Tone::Plain });
@@ -679,7 +719,8 @@ impl Workspace {
 
     pub fn simulate(&mut self, _: &Simulate, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.simulation().is_some() {
-            return self.disconnect(cx);
+            // The debugger lets go of the sketch first, which can take a moment.
+            return if self.debug.simulated && self.debug.active() { self.stop_debugging(&StopDebugging, window, cx) } else { self.disconnect(cx) };
         }
         let Some(project) = self.project.clone() else { return };
         if self.asks_board(window, cx) || self.busy() || !self.save_all(window, cx) {
@@ -718,6 +759,19 @@ impl Workspace {
         }
     }
 
+    /// Runs the debug build for a debugger.
+    pub fn launch_tied(&mut self, program: PathBuf, tether: sim::Tether, window: &mut Window, cx: &mut Context<Self>) {
+        self.disconnect(cx);
+        self.bench.idle();
+        let (circuit, board) = (self.bench.circuit.clone(), self.board());
+        self.attach(window, cx, move |send| {
+            Connection::Simulation(Simulation::debugged(program, circuit, board, Some(tether), move |e| send(Instant::now(), Incoming::Simulation(e))))
+        });
+        self.session.link_state = LinkState::Open;
+        self.session.monitor.begin("Simulation started.");
+        self.connect_probes(cx);
+    }
+
     fn launch(&mut self, program: sim::Program, window: &mut Window, cx: &mut Context<Self>) {
         self.disconnect(cx);
         self.bench.idle();
@@ -745,6 +799,7 @@ impl Workspace {
 
     /// The simulated pins are gone at once, while the recording stays to look at.
     fn simulation_over(&mut self) {
+        self.live.hold(false, Instant::now());
         self.live.forget(Origin::Simulation);
         self.freeze_probes();
     }
@@ -838,6 +893,18 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plot_leaves_out_the_time_at_a_breakpoint() {
+        let mut c = Clock::new();
+        let [one, two, five, six] = [1, 2, 5, 6].map(|s| c.began + Duration::from_secs(s));
+        c.hold(true, two);
+        // The same stop again, and a line that was still on its way.
+        c.hold(true, five);
+        assert_eq!([one, five].map(|t| c.seconds(t)), [1., 2.]);
+        c.hold(false, five);
+        assert_eq!(c.seconds(six), 3.);
+    }
 
     #[test]
     fn a_stopped_upload_or_installation_says_what_the_board_may_hold() {

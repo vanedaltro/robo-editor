@@ -24,9 +24,11 @@ impl Workspace {
             )
         } else {
             v_flex()
+                .relative()
                 .size_full()
                 .child(self.render_channels(cx))
                 .child(self.render_plot(cx))
+                .children(self.render_standstill(cx))
                 .into_any_element()
         };
         h_flex()

@@ -1,13 +1,19 @@
-//! Step debugging on a real board: GDB, started and connected by PlatformIO.
+//! Step debugging, on a real board or in the simulator.
 //!
-//! [`plan`] works out how to debug a project, [`Session`] runs the debugger.
+//! On a board, [`plan`] works out how to debug a project with GDB, which PlatformIO starts
+//! and connects. In the simulator, [`simulated::plan`] does it with a debugger for this
+//! computer. Either way a [`Session`] runs the debugger.
 
+mod dap;
 pub mod mi;
 mod plan;
+pub mod simulated;
 
 pub use plan::{BUILTIN, PROBES, Plan, Probe, Unavailable, hardware_breakpoints, plan, plan_with, remember_probe};
 
 use crate::diagnostics::strip_ansi;
+use crate::sim::Tether;
+use crate::sim::tether::Program;
 use crate::toolchain::{Step, kill_tree, read_lines};
 use mi::{Kind, Record, Value, quote};
 use std::collections::{HashMap, VecDeque};
@@ -110,6 +116,10 @@ enum Input {
     Command(Command),
     Stop,
     Gone,
+    /// From the debug adapter with this number. `None` when it has ended.
+    Adapter(u32, Option<serde_json::Value>),
+    /// From the simulation.
+    Program(Program),
 }
 
 /// A running debugger. Dropping it ends the debugger and waits until the probe is free.
@@ -188,6 +198,23 @@ impl Session {
         };
         let thread = std::thread::spawn(move || worker.run());
         Ok(Self { inputs, hurry, thread: Some(thread) })
+    }
+
+    /// Debugs programs that a simulation runs: the one that gets the tether. The
+    /// simulation and the session end together.
+    pub fn simulated(
+        plan: &simulated::Plan,
+        breakpoints: Vec<Breakpoint>,
+        watches: Vec<String>,
+        on_event: impl Fn(Event) + Send + 'static,
+    ) -> (Self, Tether) {
+        let (inputs, rx) = channel();
+        let hurry = Arc::new(AtomicBool::new(false));
+        let tell = inputs.clone();
+        let (tether, handle) = Tether::new(move |p| drop(tell.send(Input::Program(p))));
+        let worker = dap::Worker::new(plan, inputs.clone(), rx, hurry.clone(), handle, breakpoints, watches, Box::new(on_event));
+        let thread = std::thread::spawn(move || worker.run());
+        (Self { inputs, hurry, thread: Some(thread) }, tether)
     }
 
     pub fn send(&self, command: Command) {
@@ -306,7 +333,8 @@ impl Worker {
             Ok(Input::Command(c)) => self.queue.push_back(c),
             Ok(Input::Stop) => self.stopping = true,
             Ok(Input::Gone) => self.gone = true,
-            Err(_) => {}
+            // Only for simulated programs.
+            Ok(Input::Adapter(..) | Input::Program(_)) | Err(_) => {}
         }
         None
     }

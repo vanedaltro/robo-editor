@@ -61,6 +61,8 @@ pub struct LivePins {
     moved: HashMap<(Origin, u8), Instant>,
     /// `None` picks the best source there is.
     pub choice: Option<Origin>,
+    /// Since when the simulation stands still. Its pins do not age until it goes on.
+    held: Option<Instant>,
     /// The next tick draws once more, so the last state stays right.
     settled: bool,
     /// Copies of the helper's own file that go once the sketch is saved without it.
@@ -80,6 +82,31 @@ impl LivePins {
         self.settled = false;
     }
 
+    /// The simulation stops, or goes on as if no time had passed.
+    pub fn hold(&mut self, still: bool, now: Instant) {
+        match self.held {
+            None if still => self.held = Some(now),
+            Some(since) if !still => {
+                let gap = now.saturating_duration_since(since);
+                let moved = self.moved.iter_mut().filter(|(k, _)| k.0 == Origin::Simulation).map(|(_, t)| t);
+                self.reports.get_mut(&Origin::Simulation).map(|r| &mut r.at).into_iter().chain(moved).for_each(|t| *t += gap);
+                self.held = None;
+            }
+            _ => {}
+        }
+        self.settled = false;
+    }
+
+    /// The time by which the source ages.
+    fn time(&self, origin: Origin, now: Instant) -> Instant {
+        self.held.filter(|_| origin == Origin::Simulation).unwrap_or(now)
+    }
+
+    /// Whether these are pins of a program that stands still.
+    pub fn stands(&self, origin: Origin) -> bool {
+        origin == Origin::Simulation && self.held.is_some()
+    }
+
     /// The source is gone, or its numbers mean something else now.
     pub fn forget(&mut self, origin: Origin) {
         self.reports.remove(&origin);
@@ -89,11 +116,12 @@ impl LivePins {
 
     pub fn clear(&mut self) {
         ORIGINS.into_iter().for_each(|o| self.forget(o));
+        self.held = None;
         self.unneeded.clear();
     }
 
     fn age(&self, origin: Origin, now: Instant) -> Option<Age> {
-        let old = now.saturating_duration_since(self.reports.get(&origin)?.at);
+        let old = self.time(origin, now).saturating_duration_since(self.reports.get(&origin)?.at);
         Some(match () {
             _ if old <= FRESH => Age::Fresh,
             _ if old < GONE => Age::Fading(1. - (old - FRESH).as_secs_f32() / (GONE - FRESH).as_secs_f32()),
@@ -111,12 +139,12 @@ impl LivePins {
     }
 
     pub fn blinks(&self, origin: Origin, gpio: u8, now: Instant) -> bool {
-        self.moved.get(&(origin, gpio)).is_some_and(|t| now.saturating_duration_since(*t) < BLINK)
+        self.moved.get(&(origin, gpio)).is_some_and(|t| self.time(origin, now).saturating_duration_since(*t) < BLINK)
     }
 
     /// Whether time alone changes the drawing.
     fn ages(&mut self, now: Instant) -> bool {
-        let moving = ORIGINS.iter().any(|o| self.age(*o, now).is_some_and(|a| a != Age::Stale));
+        let moving = ORIGINS.iter().any(|o| !self.stands(*o) && self.age(*o, now).is_some_and(|a| a != Age::Stale));
         let last = !moving && !self.settled;
         self.settled = !moving;
         moving || last
@@ -378,6 +406,22 @@ mod tests {
         assert!(l.ages(t + Duration::from_millis(2900)));
         assert!(l.ages(t + GONE), "the change to stale is drawn");
         assert!(!l.ages(t + GONE * 2), "and then nothing moves");
+    }
+
+    #[test]
+    fn pins_of_a_paused_simulation_do_not_age() {
+        let (mut l, t) = (LivePins::default(), Instant::now());
+        l.take(Origin::Simulation, pins(true, true), t);
+        l.take(Origin::Robot, pins(true, false), t);
+        l.hold(true, t);
+        assert!(l.stands(Origin::Simulation) && l.blinks(Origin::Simulation, 4, t + GONE * 2));
+        l.choice = Some(Origin::Robot);
+        assert_eq!(l.shown(t + GONE * 2).unwrap().2, Age::Stale, "only the simulation stands still");
+        l.choice = Some(Origin::Simulation);
+        assert_eq!(l.shown(t + GONE * 2).unwrap().2, Age::Fresh);
+        l.hold(false, t + GONE * 2);
+        assert_eq!(l.shown(t + GONE * 2 + FRESH).unwrap().2, Age::Fresh);
+        assert!(!l.blinks(Origin::Simulation, 4, t + GONE * 2 + FRESH));
     }
 
     #[test]

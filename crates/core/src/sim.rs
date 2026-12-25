@@ -3,6 +3,7 @@
 #[cfg(any(target_family = "wasm", test))]
 mod inside;
 mod record;
+pub(crate) mod tether;
 #[cfg(test)]
 mod runtime_tests;
 
@@ -28,6 +29,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+pub use tether::Tether;
 
 pub(crate) const FILES: &[(&str, &str)] = &[
     ("Arduino.h", include_str!("../sim/Arduino.h")),
@@ -212,14 +214,23 @@ const MEMORY: usize = 1 << 18;
 
 impl Simulation {
     pub fn start(program: PathBuf, circuit: Circuit, board: &'static Board, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self::debugged(program, circuit, board, None, on_event)
+    }
+
+    /// Like `start`, for a program that a debugger may stop. The circuit stops with it.
+    pub fn debugged(program: PathBuf, circuit: Circuit, board: &'static Board, tether: Option<Tether>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let bus = Bus::new(&circuit, board);
-        let mut sim = Self::start_with(program, engine::builtin(circuit.clone(), board), bus, on_event);
+        let mut sim = Self::start_tied(program, engine::builtin(circuit.clone(), board), bus, tether, on_event);
         sim.circuit = Mutex::new(Some((circuit, board)));
         sim
     }
 
     /// The bus follows whichever engine is used, through the voltages in its frames.
-    pub fn start_with(program: PathBuf, mut world: Box<dyn Engine>, bus: Bus, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+    pub fn start_with(program: PathBuf, world: Box<dyn Engine>, bus: Bus, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self::start_tied(program, world, bus, None, on_event)
+    }
+
+    fn start_tied(program: PathBuf, mut world: Box<dyn Engine>, bus: Bus, tether: Option<Tether>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let shared: Arc<Mutex<Shared>> = Arc::default();
         let stop: Arc<AtomicBool> = Arc::default();
         let shown = Arc::new(Shown { capture: Arc::new(Mutex::new(Capture::new(MEMORY))), points: Mutex::default() });
@@ -230,7 +241,7 @@ impl Simulation {
             let mut recorder = Recorder::new(shown.clone());
             move || {
                 while !stop.load(Ordering::SeqCst) {
-                    match run(&program, &mut *world, &bus, &mut recorder, &shared, &stop, &on_event) {
+                    match run(&program, &mut *world, &bus, &mut recorder, &shared, &stop, tether.as_ref(), &on_event) {
                         Ok(Exit::Restart) => on_event(Event::Line("Simulated board restarted.".into())),
                         Ok(Exit::Stopped) => return,
                         Ok(Exit::Ended(why)) => return on_event(Event::Ended(why)),
@@ -369,13 +380,19 @@ impl Pins {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
+fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, tether: Option<&Tether>, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
     // The parts have power before the sketch starts, or its first words on the bus go unheard.
     bus.lock().unwrap().follow(&mut world.step(&BTreeMap::new(), TICK.as_secs_f64()).0, TICK.as_secs_f64());
     recorder.choose(world);
     recorder.restart();
-    let mut child = Guard(
-        crate::toolchain::command(program).env("SOLDER_WATCH", recorder.order()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
+    let mut command = crate::toolchain::command(program);
+    command.env("SOLDER_WATCH", recorder.order()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if tether.is_some() {
+        command.env("SOLDER_DEBUG", "1").stderr(Stdio::piped());
+    }
+    let mut child = Guard(command.spawn()?);
+    // Declared after the child, so that the debugger lets go before the child is killed.
+    let mut leash = tether.map(|t| t.hold(&mut child.0));
     let input = Arc::new(Mutex::new(child.0.stdin.take().expect("piped")));
     let output = child.0.stdout.take().expect("piped");
     let pins: Arc<Mutex<Pins>> = Arc::default();
@@ -401,13 +418,17 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
     let mut echoes: BTreeMap<u8, (u8, u32)> = BTreeMap::new();
     // What the sketch reads from each pin.
     let mut levels: BTreeMap<u8, bool> = BTreeMap::new();
+    if let Some(l) = &leash {
+        while !l.ready() && !stop.load(Ordering::SeqCst) && child.0.try_wait()?.is_none() {}
+    }
+    let (mut late, shared_pins) = (Vec::new(), pins.clone());
     let (mut next, mut ticks, mut paused) = (Instant::now(), 0u32, Duration::ZERO);
     loop {
-        if stop.load(Ordering::SeqCst) {
+        if stop.load(Ordering::SeqCst) || leash.as_ref().is_some_and(|l| l.cut()) {
             return Ok(Exit::Stopped);
         }
         if let Some(status) = child.0.try_wait()? {
-            let reason = reader.join().ok().flatten();
+            let reason = leash.as_ref().and_then(|l| l.crash()).or(reader.join().ok().flatten());
             return Ok(if status.code() == Some(42) { Exit::Restart } else { Exit::Ended(reason.unwrap_or_else(|| crash(status))) });
         }
         let mut out = String::new();
@@ -458,7 +479,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
                 out += &format!("\x01A {g} {mv}\n");
             }
         }
-        for (a, b, n) in sensed.encoders {
+        for (a, b, n) in late.drain(..).chain(sensed.encoders) {
             moved.extend([a, b]);
             out += &format!("\x01E {a} {b} {n}\n");
         }
@@ -502,6 +523,21 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
         match next.checked_duration_since(now) {
             Some(rest) => std::thread::sleep(rest),
             None => next = now, // Fell behind, so slow down instead of rushing.
+        }
+        let Some(l) = &mut leash else { continue };
+        l.sent();
+        while !l.caught_up() && !l.cut() && !stop.load(Ordering::SeqCst) && !shared.lock().unwrap().restart && child.0.try_wait()?.is_none() {
+            if !l.stopped() {
+                continue;
+            }
+            // Shows what the last lines did to the pins, though no time passes: a microsecond.
+            let pins = shared_pins.lock().unwrap();
+            let (mut frame, sensed) = world.step(&pins.held, 1e-6);
+            bus.lock().unwrap().follow(&mut frame, 1e-6);
+            late.extend(sensed.encoders);
+            frame.pins = frame.gpio.keys().map(|g| (*g, pins.activity(*g, levels.get(g) == Some(&true)))).collect();
+            drop(pins);
+            on_event(Event::Frame(frame));
         }
     }
 }

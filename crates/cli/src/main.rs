@@ -91,7 +91,7 @@ enum Command {
         #[arg(long)]
         seconds: Option<f64>,
     },
-    /// Run on the board, stop at breakpoints, step and read values
+    /// Run on the board or in the simulation, stop at breakpoints, step and read values
     Debug {
         #[arg(default_value = ".")]
         folder: PathBuf,
@@ -101,6 +101,9 @@ enum Command {
         /// The debug probe, for chips without a built-in one, such as esp-prog
         #[arg(long)]
         probe: Option<String>,
+        /// Debug on a simulated ESP32 wired as in circuit.json, without a board. The circuit stops with the code
+        #[arg(long, conflicts_with = "probe")]
+        simulate: bool,
     },
     /// Show signals and read messages on them, from the simulation or a second ESP32
     Scope(scope::Options),
@@ -176,7 +179,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Upload { folder, port } => batch::build(&open(folder)?, Action::Upload, Some(find_port(port)?)),
         Command::Monitor { port, baud } => batch::monitor(&find_port(port)?, baud),
         Command::Simulate { folder, seconds } => batch::simulate(&open(folder)?, seconds),
-        Command::Debug { folder, breaks, probe } => debug::run(&open(folder)?, &breaks, probe.as_deref()),
+        Command::Debug { folder, breaks, probe, simulate } => debug::run(&open(folder)?, &breaks, probe.as_deref(), simulate),
         Command::Scope(o) => scope::run(&o),
         Command::Instrument(o) => instrument::run(&o),
         Command::Pins(o) => live::run(&o),

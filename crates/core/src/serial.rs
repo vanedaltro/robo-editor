@@ -10,6 +10,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 pub const SIMULATOR: &str = "simulator";
+/// Stands for the board in the simulator where a port can be chosen. It cannot be opened.
+pub const SIMULATED_BOARD: &str = "simulated-esp32";
+
+/// Whether this names a port of the computer.
+pub fn is_real(port: &str) -> bool {
+    port != SIMULATOR && port != SIMULATED_BOARD
+}
+
 pub const BAUD_RATES: &[u32] = &[9600, 57600, 74880, 115200, 230400, 460800, 921600];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

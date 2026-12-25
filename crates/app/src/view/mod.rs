@@ -31,7 +31,7 @@ use gpui_kit_assets::IconName;
 use solder_core::board::BOARDS;
 use solder_core::debug::Command;
 use solder_core::pins::Severity;
-use solder_core::serial::SIMULATOR;
+use solder_core::serial::{SIMULATED_BOARD, SIMULATOR};
 use solder_core::toolchain::Action;
 use std::path::PathBuf;
 
@@ -167,6 +167,7 @@ impl Workspace {
                         .iter()
                         .fold(menu, |m, p| m.item(item(p.1.clone(), p.0.clone())))
                         .separator()
+                        .item(item("Simulated ESP32 (no hardware)".into(), SIMULATED_BOARD.into()))
                         .item(item("Simulated motor (no hardware)".into(), SIMULATOR.into()))
                 }
             });
@@ -221,7 +222,7 @@ impl Workspace {
                         .icon(IconName::Bug)
                         .label("Debug")
                         .disabled(uploading)
-                        .tooltip_with_action("Run on the board and stop at breakpoints", &Debug, None)
+                        .tooltip_with_action(if self.debugs_simulation() { "Run on the simulated circuit and stop at breakpoints" } else { "Run on the board and stop at breakpoints" }, &Debug, None)
                         .on_click(cx.listener(|this, _, window, cx| this.debug(&Debug, window, cx)))
                 } else {
                     Button::new("stop-debugging")
@@ -230,7 +231,7 @@ impl Workspace {
                         .icon(IconName::Square)
                         .label("Stop debugging")
                         .disabled(debugging == State::Ending)
-                        .tooltip_with_action("End the debugger and restart the board", &StopDebugging, None)
+                        .tooltip_with_action(if self.debug.simulated { "End the debugger and the simulation" } else { "End the debugger and restart the board" }, &StopDebugging, None)
                         .on_click(cx.listener(|this, _, window, cx| this.stop_debugging(&StopDebugging, window, cx)))
                 })),
         };

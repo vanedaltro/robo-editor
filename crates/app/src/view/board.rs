@@ -102,6 +102,7 @@ impl Workspace {
         let source = choice.or(shown.map(|s| s.0));
         let theme = cx.theme();
         let (text, color): (SharedString, Hsla) = match (shown.map(|s| s.2), source) {
+            (Some(_), Some(o)) if self.live.stands(o) => ("paused with the program".into(), theme.warning),
             (Some(Age::Fresh), _) => ("now".into(), theme.success),
             (Some(Age::Fading(_)), _) => ("no new reports".into(), theme.warning),
             (Some(Age::Stale), Some(Origin::Instrument)) => ("stale: from the last capture".into(), theme.muted_foreground),

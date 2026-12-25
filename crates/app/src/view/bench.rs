@@ -695,6 +695,7 @@ impl Workspace {
             .relative()
             .size_full()
             .child(stage)
+            .children(self.render_standstill(cx))
             .child(tools)
             .children(unreadable)
             .children(inspector)

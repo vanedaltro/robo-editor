@@ -4,7 +4,7 @@ use crate::log::Tone;
 use crate::session::{Connection, Next, Task};
 use crate::workspace::{BottomTab, Tab, Workspace};
 use futures::StreamExt as _;
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     App, AppContext as _, AssetSource, Context, Entity, Hsla, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
     Styled as _, Subscription, Window, actions,
@@ -15,9 +15,11 @@ use gpui_component::input::{
     LineDecorationProvider,
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
+use solder_core::clock::Instant;
 use solder_core::disk;
-use solder_core::debug::{self, Breakpoint, Command, Event, PROBES, Plan, Session, Snapshot, Unavailable};
+use solder_core::debug::{self, Breakpoint, Command, Event, PROBES, Plan, Session, Snapshot, Unavailable, simulated};
 use solder_core::project::is_source;
+use solder_core::serial::SIMULATED_BOARD;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -101,8 +103,16 @@ fn line_before(line: u32, now: &str, then: &str) -> u32 {
     at.min(then.len() - 1) as u32
 }
 
+/// What a debug build is for.
+enum Planned {
+    Board(Plan),
+    Simulated(simulated::Plan),
+}
+
 pub struct Debugger {
     pub state: State,
+    /// This session is, or the last one was, with the simulation and not with a board.
+    pub simulated: bool,
     pub marks: Rc<RefCell<Marks>>,
     pub snapshot: Snapshot,
     pub watches: Vec<String>,
@@ -126,6 +136,7 @@ impl Debugger {
         });
         Self {
             state: State::Off,
+            simulated: false,
             marks: Rc::default(),
             snapshot: Snapshot::default(),
             watches: Vec::new(),
@@ -140,6 +151,11 @@ impl Debugger {
 
     pub fn active(&self) -> bool {
         self.state != State::Off
+    }
+
+    /// Whether the circuit stands still because the program does.
+    pub fn holds_simulation(&self) -> bool {
+        self.simulated && self.state == State::Stopped
     }
 
     pub fn send(&self, command: Command) {
@@ -313,6 +329,11 @@ impl Workspace {
         }
     }
 
+    /// Whether Debug means the simulated board, as the port menu shows it.
+    pub fn debugs_simulation(&self) -> bool {
+        self.session.port.as_deref() == Some(SIMULATED_BOARD) || self.session.simulation().is_some()
+    }
+
     /// Works out what debugging needs, away from the UI thread.
     pub fn prepare_debug(&mut self, probe: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else { return };
@@ -326,16 +347,23 @@ impl Workspace {
         self.show_diagnostics(cx);
         self.session.output.clear();
         self.debug.state = State::Preparing;
-        self.language.with(|c| c.build_starts());
+        let in_simulator = probe.is_none() && self.debugs_simulation();
+        self.debug.simulated = in_simulator;
+        if !in_simulator {
+            self.language.with(|c| c.build_starts());
+        }
         self.debug.epoch += 1;
         let epoch = self.debug.epoch;
         let report = self.facts.borrow().report.clone();
         let own = self.rest.kept.clone();
         let work = cx.background_executor().spawn(async move {
+            if in_simulator {
+                return simulated::plan(&project).map(Planned::Simulated);
+            }
             if let Some(id) = probe {
                 debug::remember_probe(&project.root, id).map_err(|e| Unavailable::Other(format!("{e:#}")))?;
             }
-            debug::plan_with(&own, &project, &report, probe)
+            debug::plan_with(&own, &project, &report, probe).map(Planned::Board)
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -349,7 +377,12 @@ impl Workspace {
                     this.language.with(|c| c.build_finished(false));
                 }
                 match plan {
-                    Ok(plan) => this.build_for_debug(plan, window, cx),
+                    Ok(Planned::Board(plan)) => this.build_for_debug(plan, window, cx),
+                    Ok(Planned::Simulated(plan)) => {
+                        plan.notes.iter().for_each(|n| this.session.output.push(n.clone(), Tone::Hint));
+                        let (steps, root) = (plan.build.clone(), plan.root.clone());
+                        this.run_job(Task::DebugSimulated(Box::new(plan)), steps, root, window, cx);
+                    }
                     Err(Unavailable::Missing(m)) => this.missing_tool(m, Next::Debug, window, cx),
                     Err(Unavailable::ChooseProbe(why)) => this.ask_for_probe(why, window, cx),
                     Err(Unavailable::Other(why)) => this.session.output.push(why, Tone::Error),
@@ -371,10 +404,18 @@ impl Workspace {
                     let _ = weak.update(cx, |this, cx| this.prepare_debug(Some(p.id), window, cx));
                 })
             });
+            let weak = weak.clone();
+            let without = Button::new("no-probe").outline().label("None: debug in the simulation").on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                let _ = weak.update(cx, |this, cx| {
+                    this.select_port(SIMULATED_BOARD.into(), window, cx);
+                    this.prepare_debug(None, window, cx);
+                });
+            });
             dialog
                 .title("Which debug probe do you have?")
                 .child(v_flex().gap_3().children(why.split("\n\n").map(|p| p.to_string())))
-                .child(v_flex().gap_2().pt_3().children(choices))
+                .child(v_flex().gap_2().pt_3().children(choices).child(without))
                 .child("Solder remembers this in solder.json. For another probe, set debug_tool in platformio.ini.")
         });
     }
@@ -402,10 +443,9 @@ impl Workspace {
         let d = &mut self.debug;
         d.epoch += 1;
         d.snapshot = Snapshot::default();
-        let epoch = d.epoch;
-        let (tx, mut rx) = unbounded();
+        let (tx, rx) = unbounded();
         let session = Session::start_with(&self.rest.kept, &plan.debugger, &plan.root, d.breakpoints(), d.watches.clone(), move |e| {
-            drop(tx.unbounded_send(e));
+            drop(tx.unbounded_send((Instant::now(), e)));
         });
         match session {
             Ok(s) => {
@@ -417,6 +457,31 @@ impl Workspace {
                 return output.push(format!("Could not start the debugger: {e}"), Tone::Error);
             }
         }
+        self.follow_debugger(rx, window, cx);
+    }
+
+    /// The build for the simulator is done: run it with a debugger attached.
+    pub fn launch_simulated_debugger(&mut self, plan: simulated::Plan, window: &mut Window, cx: &mut Context<Self>) {
+        let output = &mut self.session.output;
+        output.push(format!("$ {}", plan.adapter.display()), Tone::Command);
+        output.push("Starting the simulation and connecting the debugger.", Tone::Hint);
+        let d = &mut self.debug;
+        d.epoch += 1;
+        d.snapshot = Snapshot::default();
+        let (tx, rx) = unbounded();
+        let (session, tether) = Session::simulated(&plan, d.breakpoints(), d.watches.clone(), move |e| {
+            drop(tx.unbounded_send((Instant::now(), e)));
+        });
+        // Ends an older simulation, which must not take the new session with it.
+        self.launch_tied(plan.program, tether, window, cx);
+        self.debug.session = Some(session);
+        self.debug.state = State::Starting;
+        self.follow_debugger(rx, window, cx);
+    }
+
+    /// Takes what the session reports, with the time of each event.
+    fn follow_debugger(&mut self, mut rx: UnboundedReceiver<(Instant, Event)>, window: &mut Window, cx: &mut Context<Self>) {
+        let epoch = self.debug.epoch;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             while let Some(first) = rx.next().await {
@@ -425,8 +490,8 @@ impl Workspace {
                     if this.debug.epoch != epoch {
                         return false;
                     }
-                    for e in batch {
-                        this.on_debug(e, window, cx);
+                    for (at, e) in batch {
+                        this.on_debug(at, e, window, cx);
                     }
                     cx.notify();
                     true
@@ -442,7 +507,12 @@ impl Workspace {
 
     // ---- The session ----
 
-    fn on_debug(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_debug(&mut self, at: Instant, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.debug.simulated && let Event::Running | Event::Stopped(_) = event {
+            let still = event != Event::Running;
+            self.live.hold(still, at);
+            self.session.clock.hold(still, at);
+        }
         match event {
             Event::Output(line) => {
                 let hint = debug::explain(&line);
@@ -452,7 +522,10 @@ impl Workspace {
                     self.session.output.push(h, Tone::Hint);
                 }
             }
-            Event::Ready => self.session.output.push("Connected to the board.", Tone::Success),
+            Event::Ready => {
+                let text = if self.debug.simulated { "The debugger holds the simulation." } else { "Connected to the board." };
+                self.session.output.push(text, Tone::Success);
+            }
             Event::Running => {
                 if self.debug.state != State::Ending {
                     self.debug.state = State::Running;
@@ -495,20 +568,30 @@ impl Workspace {
             }
             Event::Ended(why) => {
                 let wanted = self.debug.state == State::Ending;
-                self.debug.end();
-                self.language.with(|c| c.build_finished(false));
-                self.redraw_editors(cx);
+                self.debugging_over(cx);
+                // A simulation that ended by itself still says why.
+                if self.debug.simulated && (wanted || why.is_some()) {
+                    self.disconnect_simulation(cx);
+                }
                 match why {
                     Some(why) => {
                         self.session.output.push(why.clone(), Tone::Error);
                         self.bottom = BottomTab::Output;
                         self.notify_error(why, window, cx);
                     }
+                    None if self.debug.simulated => self.session.output.push("Debugging ended, and the simulation with it.", Tone::Success),
                     None if wanted => self.session.output.push("Debugging ended. The board runs your code from the start.", Tone::Success),
                     None => self.session.output.push("Debugging ended.", Tone::Success),
                 }
             }
         }
+    }
+
+    /// Ends the session and what shows it.
+    pub fn debugging_over(&mut self, cx: &mut Context<Self>) {
+        self.debug.end();
+        self.language.with(|c| c.build_finished(false));
+        self.redraw_editors(cx);
     }
 
     /// Opens the selected frame's file, if it is the user's.
@@ -548,7 +631,7 @@ impl Workspace {
     pub fn stop_debugging(&mut self, _: &StopDebugging, _: &mut Window, cx: &mut Context<Self>) {
         match self.debug.state {
             State::Off => {
-                if matches!(self.session.job.as_ref().map(|j| &j.task), Some(Task::Debug(_))) {
+                if matches!(self.session.job.as_ref().map(|j| &j.task), Some(Task::Debug(_) | Task::DebugSimulated(_))) {
                     self.cancel_job(cx);
                 }
             }
@@ -569,7 +652,7 @@ impl Workspace {
     /// Explains why the serial port cannot be opened now, if so. Opening it
     /// toggles the lines that restart the board, under the debugger's feet.
     pub fn debugger_holds_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let held = self.debug.active();
+        let held = self.debug.active() && !self.debug.simulated;
         if held {
             self.notify_error("The debugger is using the board. Stop debugging first. To see Serial output while you debug, press Connect before Debug.", window, cx);
         }

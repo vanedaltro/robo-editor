@@ -400,6 +400,7 @@ impl Workspace {
             return match self.session.simulation() {
                 None if bank.held.is_none() => ("Start the simulation to see these signals.".into(), Tone::Plain),
                 None => ("The simulation has ended. This is what it recorded.".into(), Tone::Plain),
+                Some(_) if self.debug.holds_simulation() => ("Paused with the program. The signals go on without a gap.".into(), Tone::Plain),
                 Some(_) => (status_text(bank.picture.status, &waits, bank.single, bank.fire.on.is_none()), Tone::Plain),
             };
         }

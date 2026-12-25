@@ -17,7 +17,7 @@ use solder_core::clock::Instant;
 use solder_core::identify::{self, Changes, ChipInfo, Scan};
 use solder_core::probe::same_port;
 use solder_core::project;
-use solder_core::serial::{self, Port, SIMULATOR};
+use solder_core::serial::{self, Port};
 use solder_core::toolchain::{self, Action};
 use solder_core::{edit, i2c};
 use std::time::Duration;
@@ -317,7 +317,7 @@ impl Workspace {
         let writes = |t: &Task| matches!(t, Task::Tool(Action::Upload) | Task::Probe | Task::Debug(_));
         self.plugged.running.is_some()
             || self.session.job.as_ref().is_some_and(|j| writes(&j.task))
-            || matches!(self.debug.state, State::Starting | State::Ending)
+            || !self.debug.simulated && matches!(self.debug.state, State::Starting | State::Ending)
     }
 
     fn on_ports(&mut self, ports: Vec<Port>, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,7 +337,7 @@ impl Workspace {
         second.ports_changed(&p.cards.iter().map(|c| c.port.clone()).collect::<Vec<_>>());
         let before = s.port.clone();
         let idle = s.link.is_none() && s.job.is_none() && !touching && !self.debug.active();
-        if idle && s.port.as_ref().is_some_and(|x| x != SIMULATOR && p.card(x).is_none() && !ports.iter().any(|n| n.name == *x)) {
+        if idle && s.port.as_ref().is_some_and(|x| serial::is_real(x) && p.card(x).is_none() && !ports.iter().any(|n| n.name == *x)) {
             s.port = None;
         }
         if let Some(port) = p.choose(s.port.is_some(), idle) {
@@ -426,7 +426,7 @@ impl Workspace {
     /// Why the chosen board cannot be asked now.
     pub fn cannot_ask(&self) -> Option<String> {
         let port = self.session.port.as_deref().unwrap_or_default();
-        refusal(short(port), self.plugged.running.is_some(), self.session.job.is_some(), self.debug.active(), self.scope.second.owns(port))
+        refusal(short(port), self.plugged.running.is_some(), self.session.job.is_some(), self.debug.active() && !self.debug.simulated, self.scope.second.owns(port))
     }
 
     pub fn read_chip(&mut self, window: &mut Window, cx: &mut Context<Self>) {

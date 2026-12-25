@@ -23,6 +23,11 @@
 //   K count: the A lines from here on come from a circuit that knows this many M lines
 // Anything else is serial text.
 //
+// With SOLDER_DEBUG in the environment, a debugger may stop this whole program. Then a
+// \x01 on stderr says that it is ready to be debugged, and one more that the sketch needs
+// the next T line. The physics wait for it, so they never run ahead of a program that stands
+// still or goes in small steps.
+//
 // Who runs when:
 // - One task at a time is `holder` and runs the sketch's code. It passes this on when
 //   it waits, or after a millisecond when others want to run.
@@ -55,6 +60,9 @@
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
+#endif
+#ifdef __linux__
+#include <sys/prctl.h>
 #endif
 #ifdef __APPLE__
 #include <mach-o/getsect.h>
@@ -179,12 +187,61 @@ static int64_t worked() {
   return c.tv_sec * 1000000000ll + c.tv_nsec;
 #endif
 }
-static int64_t wall() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count(); }
 static int64_t raise(std::atomic<int64_t> &a, int64_t to) {
   int64_t old = a;
   while (old < to && !a.compare_exchange_weak(old, to)) {}
   return std::max(old, to);
 }
+static int64_t uptime() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count(); }
+
+// Whether a debugger may stop this program. It then sets `solderHalted` before it lets the
+// program go on. When anyone last looked at the clock before a stop, how long all stops
+// took together, and when the last one ended.
+extern "C" {
+std::atomic<int> solderHalted{0};
+}
+static bool debugged = false;
+static std::atomic<int64_t> awake{0}, stood{0}, woke{-1000000000};
+// Time as it passes for this program: without the stops. `hardware` looks every
+// millisecond, so not even that much of a stop is counted.
+static int64_t wall() {
+  if (!debugged) return uptime();
+  for (;;) {
+    int64_t gone = stood, now = uptime();
+    int stop = 1;
+    // All threads wake at once. One of them counts, and the others wait for it.
+    if (solderHalted.compare_exchange_strong(stop, 2)) {
+      now = uptime();
+      stood += std::max<int64_t>(0, now - awake);
+      awake = now, woke = now - stood;
+      solderHalted = 0;
+    } else if (!stop && gone == stood) {
+      raise(awake, now);
+      return now - gone;
+    }
+  }
+}
+// To Solder, in a way that no task can hold up.
+static void beep() {
+  if (!debugged) return;
+#ifdef _WIN32
+  fputc(1, stderr);
+#else
+  (void)!write(2, "\x01", 1);
+#endif
+}
+// When the sketch has used up most of the last step, for `beep`.
+static std::atomic<int64_t> hungry{INT64_MAX};
+// Names a thread for the debugger. Threads of this file all have the same.
+#define INTERNAL "solder-runtime"
+static void name(const char *text) {
+#if defined(__APPLE__)
+  if (debugged) pthread_setname_np(text);
+#elif defined(__linux__)
+  if (debugged) pthread_setname_np(pthread_self(), std::string(text, 0, strnlen(text, 15)).c_str());
+#endif
+}
+
 // Any thread may ask. While another one raises `lost`, this can be a little early.
 static int64_t rough() {
   int64_t now = wall(), limit = granted, gone = lost;
@@ -479,6 +536,8 @@ static void say(const char *data, size_t n, int64_t now) {
 
 static void report(int64_t now, bool force = false) {
   int64_t us = now / 1000;
+  // After each step in the debugger, the circuit should show what the line did.
+  force |= debugged && wall() - woke < 2000000;
   if (!force && us - lastReport < 2000 && text.size() < 16384) return;
   lastReport = us;
   gather(now);
@@ -865,8 +924,10 @@ static void hardware() {
   uint64_t last = 0;
   int64_t since = 0;
   bool noticed = false;
+  name(INTERNAL);
   for (;;) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (debugged && rough() >= hungry) hungry = INT64_MAX, beep();
 #ifndef _WIN32
     beat++;
 #endif
@@ -1168,7 +1229,10 @@ int solderBus(int sda, int scl, int address, const std::vector<uint8_t> &data, s
   chip.unlock();
   {
     std::unique_lock<std::mutex> l(answerLock);
-    if (answered.wait_for(l, std::chrono::seconds(10), [&] { return answer.compare(0, expect.size(), expect) == 0; }))
+    auto here = [&] { return answer.compare(0, expect.size(), expect) == 0; };
+    // In pieces, because a debugger may stop this program longer than that.
+    for (int64_t from = wall(); !here() && wall() - from < 10000000000;) answered.wait_for(l, std::chrono::milliseconds(100), here);
+    if (here())
       sscanf(answer.c_str() + expect.size(), "%d %n", &result, &used);
     for (size_t i = expect.size() + used; used && i + 1 < answer.size(); i += 2)
       back.push_back(std::stoi(answer.substr(i, 2), nullptr, 16));
@@ -1229,10 +1293,11 @@ void detachInterrupt(int pin) {
   handlers &= ~(1ull << pin), raised &= ~(1ull << pin);
 }
 
-BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *, uint32_t, void *arg, UBaseType_t, TaskHandle_t *h, BaseType_t) {
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *title, uint32_t, void *arg, UBaseType_t, TaskHandle_t *h, BaseType_t) {
   // Kept forever, so that a handle to a task that is over stays harmless.
   Task *t = new Task;
   if (h) *h = t;
+  std::string called = title && *title ? title : "task";
   std::thread([=] {
     current = t;
 #ifndef _WIN32
@@ -1240,6 +1305,7 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *, uint32_t, vo
 #endif
     // The sketch's global variables may start tasks. They run together with setup().
     while (!begun) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    name(called.c_str());
     waiting++;
     chip.lock();
     take(t);
@@ -1416,6 +1482,12 @@ String Stream::readNumber(bool point) {
 }
 
 int main() {
+  debugged = getenv("SOLDER_DEBUG") != nullptr;
+#ifdef __linux__
+  // Otherwise only a debugger that started this program may stop it.
+  if (debugged) prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);
+#endif
+  name("loopTask");
 #ifndef _WIN32
   findCode();
   struct sigaction stop = {};
@@ -1435,6 +1507,8 @@ int main() {
   if (const char *order = getenv("SOLDER_WATCH")) watch(order);
   chip.unlock();
   std::thread([] {
+    name(INTERNAL);
+    beep();
     std::string line;
     for (int c; (c = getchar()) != EOF;) {
       if (c != '\n') {
@@ -1451,12 +1525,18 @@ int main() {
       long long us, paused = 0;
       int64_t end = 0;
       if (sscanf(line.c_str(), "\x01T %lld %lld", &us, &paused) >= 1) end = extended(us, paused), line = "\x01T " + std::to_string(end / 1000);
-      std::lock_guard<std::mutex> l(mailLock);
-      mail.push_back(line);
-      mailed = true;
-      line.clear();
-      // Only now, so that the clock never passes edges that are still unknown.
-      if (end) granted = end, delivered.notify_all();
+      {
+        std::lock_guard<std::mutex> l(mailLock);
+        mail.push_back(line);
+        mailed = true;
+        line.clear();
+        // Only now, so that the clock never passes edges that are still unknown.
+        if (end) granted = end, delivered.notify_all();
+      }
+      if (!end || !debugged) continue;
+      int64_t from = begun ? end - us * 1500 : 0;
+      if (rough() >= from) beep();
+      else hungry = from;
     }
     // Solder closed the link, so this process must not linger.
     std::_Exit(0);

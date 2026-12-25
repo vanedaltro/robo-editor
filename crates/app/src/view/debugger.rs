@@ -7,11 +7,22 @@ use gpui_component::scroll::ScrollableElement as _;
 use solder_core::debug::Frame;
 
 impl Workspace {
+    /// Says on a drawing that it stands still with the program.
+    pub(super) fn render_standstill(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme();
+        self.debug.holds_simulation().then(|| {
+            h_flex().absolute().top(px(10.)).left_0().w_full().justify_center().child(
+                div().px_2().py_0p5().rounded(theme.radius).bg(theme.popover).border_1().border_color(theme.warning)
+                    .text_xs().text_color(theme.warning).child("Paused with the program"))
+        })
+    }
+
     pub(super) fn debug_status(&self) -> &str {
         match self.debug.state {
             State::Off => "Not debugging",
             State::Preparing => "Preparing to debug",
             State::Starting => "Connecting the debugger",
+            State::Running if self.debug.simulated => "Debugging, the simulation runs",
             State::Running => "Debugging, the program runs",
             State::Stopped => &self.debug.snapshot.reason,
             State::Ending => "Ending the debugger",
@@ -66,7 +77,7 @@ impl Workspace {
     pub(super) fn render_debugger(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let marks = self.debug.marks.borrow().breakpoints.clone();
         if !self.debug.active() && marks.is_empty() && self.debug.watches.is_empty() {
-            return empty("Click beside a line number to set a breakpoint, then press Debug. The program stops there and shows its values. An ESP32-S3 or C3 needs only its USB cable; the classic ESP32 needs a debug probe.", cx);
+            return empty("Click beside a line number to set a breakpoint, then press Debug. The program stops there and shows its values. An ESP32-S3 or C3 needs only its USB cable; the classic ESP32 needs a debug probe. Without a board, choose Simulated ESP32 in the port menu.", cx);
         }
         let halted = self.debug.state == State::Stopped;
         let s = &self.debug.snapshot;

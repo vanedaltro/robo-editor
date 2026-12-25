@@ -11,6 +11,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [What is on this board](#what-is-on-this-board)
 - [Completion, definitions and live mistakes](#completion-definitions-and-live-mistakes)
 - [Debugging on the board](#debugging-on-the-board)
+- [Debugging in the simulator](#debugging-in-the-simulator)
 - [Assistants](#assistants)
 - [In the browser](#in-the-browser)
 - [Shortcuts](#shortcuts)
@@ -118,7 +119,7 @@ The same tools work in scripts and CI:
 | `solder-cli instrument --board esp32-devkit-v1 --port PORT` | Turn a second ESP32 into the instrument. Replaces the program on it, after asking |
 | `solder-cli pins` | Live pins of the simulation. `--port` for a board with the helper, `--probe` for a second ESP32 |
 | `solder-cli identify` | What a connected board is, and what is on its I2C pins |
-| `solder-cli debug --break src/main.cpp:12` | Debug on the board with typed commands |
+| `solder-cli debug --break src/main.cpp:12` | Debug on the board with typed commands. `--simulate` does it in the simulator, without a board |
 | `solder-cli ask "Why does the motor not turn?"` | Ask the built-in assistant |
 | `solder-cli mcp` | Serve the project to another program's assistant |
 | `solder-cli mcp --app` | The same, through the open desktop app, which asks you before each change |
@@ -148,6 +149,7 @@ It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on ma
 - Memory limits, exact timing, brownouts and electrical noise are not modelled. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
 - When your computer is busy, the simulation runs slower than real time. The sketch's clock slows down with it, so motor speeds stay right.
 - ESP-IDF projects cannot be simulated.
+- You can stop a simulated sketch at a line and step through it: see [Debugging in the simulator](#debugging-in-the-simulator).
 
 ### Displays and motion sensors
 
@@ -289,6 +291,37 @@ Commands can also be piped in from a script.
 - If Solder crashes or is killed, the debugger ends too and the probe is free again. On Windows it may stay behind; end it in the Task Manager.
 - For ESP-IDF, Arduino CLI and Rust projects, Solder tells you what to use instead.
 
+## Debugging in the simulator
+
+You can also debug without a board or a probe. When the sketch stops, the circuit and the motors stop with it. When it goes on, it is as if no time had passed: motors keep their speed, `millis()` does not jump and no encoder pulse is lost.
+
+**In the desktop app,** choose **Simulated ESP32** in the port menu, set a breakpoint and press **Debug**. The Debug tab and the keys are the same as for a board. Without a breakpoint, the sketch stops at the start of `setup()`.
+
+**In a terminal:**
+
+```sh
+solder-cli debug my-robot --simulate --break src/main.cpp:12
+```
+
+The commands are the same too. `> kp=2` also sends a line to the sketch.
+
+It needs a debugger for your computer:
+
+| System | Debugger |
+| --- | --- |
+| macOS | LLDB, which comes with the Xcode command line tools |
+| Linux | GDB 14 or newer (`sudo apt install gdb`), or else LLDB (`sudo apt install lldb`) |
+| Windows | GDB 14 or newer from MSYS2 |
+
+- macOS may ask for your password before one program may debug another. `sudo DevToolsSecurity -enable` allows it for good.
+- While the sketch is stopped, the circuit, live pins, plot and scope say that they are paused. A step that switches a pin shows at once on the circuit.
+- Changes to the circuit or its knobs while paused take effect when the sketch goes on.
+- Up to one step of the circuit, a hundredth of a second, may still pass when the sketch stops.
+- Steps stay in your code and go over the simulator's own functions. The call stack shows only which of them your code has called.
+- There is no limit on the number of breakpoints. The debug build has no optimisation, so every value can be read, but the sketch runs slower than usual.
+- When the sketch crashes, for example on a bad pointer, Solder stops at the line. **Continue** then ends the simulation.
+- It works with Arduino sketches, not with Rust programs.
+
 ## Assistants
 
 A language model can work on a project with 16 tools: read and edit files, check pins and wiring, build, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), simulate with button presses and serial input, read pin states, and capture and decode signals. Over MCP, building for the board is offered only if you allow it.
@@ -406,7 +439,7 @@ On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
-  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` the displays and sensors, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers and `debug.rs` the debugger.
+  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` the displays and sensors, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
 - `crates/app`: the GPUI application. `workspace.rs` holds project state, `session.rs` builds and serial, `language.rs` completion, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
@@ -418,7 +451,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 ## Limits
 
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
-- Step debugging has not been tried on a real board.
+- Step debugging has not been tried on a real board. In the simulator, it was tested with a stand-in for the debugger and by reading a crashed sketch with LLDB. A whole session with LLDB or GDB has not been tried yet.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.
 - Looking for I2C parts ran on a real ESP32 without parts on it. No real part has been found with it yet. A scan cannot be stopped halfway in the desktop app.
 - An assistant cannot simulate a Rust project whose `Cargo.toml` uses folders outside the project. Simulate it yourself with Ctrl+R.
