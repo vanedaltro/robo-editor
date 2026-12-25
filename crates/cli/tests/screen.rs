@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const SOLDER: &str = env!("CARGO_BIN_EXE_solder-cli");
@@ -138,13 +138,14 @@ impl Drop for Terminal {
     }
 }
 
-/// For the test that measures a speed and the one that opens many editors at once.
-static ALONE: Mutex<()> = Mutex::new(());
+/// The test that measures a speed holds it alone, and all others share it.
+static QUIET: RwLock<()> = RwLock::new(());
 
 const BACK: &str = "\x1b[?1049l";
 
 #[test]
 fn a_key_sends_little_and_waiting_sends_nothing() {
+    let _shared = QUIET.read().unwrap_or_else(|e| e.into_inner());
     let mut t = Terminal::open((120, 40), &[], |_| {});
     std::thread::sleep(Duration::from_secs(2));
     t.quiet();
@@ -171,6 +172,7 @@ fn a_key_sends_little_and_waiting_sends_nothing() {
 
 #[test]
 fn a_crash_gives_the_terminal_back_and_keeps_the_text() {
+    let _shared = QUIET.read().unwrap_or_else(|e| e.into_inner());
     if !cfg!(debug_assertions) {
         return;
     }
@@ -188,6 +190,7 @@ fn a_crash_gives_the_terminal_back_and_keeps_the_text() {
 
 #[test]
 fn a_lost_connection_keeps_the_unsaved_text() {
+    let _shared = QUIET.read().unwrap_or_else(|e| e.into_inner());
     let mut t = Terminal::open((80, 24), &[], |_| {});
     t.send("precious ");
     t.quiet();
@@ -202,7 +205,7 @@ fn a_lost_connection_keeps_the_unsaved_text() {
 /// does at that moment differs.
 #[test]
 fn it_ends_when_its_terminal_is_gone() {
-    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _shared = QUIET.read().unwrap_or_else(|e| e.into_inner());
     std::thread::scope(|s| {
         for wait in [0, 0, 7, 20, 150, 400] {
             s.spawn(move || {
@@ -227,6 +230,7 @@ fn it_ends_when_its_terminal_is_gone() {
 
 #[test]
 fn colours_follow_the_terminal_and_the_user() {
+    let _shared = QUIET.read().unwrap_or_else(|e| e.into_inner());
     let first = |env: &[(&str, &str)]| {
         let mut t = Terminal::open((80, 24), env, |_| {});
         // A list over the text, so most kinds of cells are drawn.
@@ -243,7 +247,7 @@ fn colours_follow_the_terminal_and_the_user() {
 
 #[test]
 fn ten_thousand_lines_stay_quick() {
-    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _alone = QUIET.write().unwrap_or_else(|e| e.into_inner());
     let mut t = Terminal::open((120, 40), &[], |robot| {
         let text: String = (0..10_000).map(|n| format!("int value_{n} = {n}; // line {n}\n")).collect();
         std::fs::write(robot.join("src/main.cpp"), text).unwrap();
@@ -263,6 +267,7 @@ fn ten_thousand_lines_stay_quick() {
 
 #[test]
 fn a_new_size_of_the_window_is_followed() {
+    let _shared = QUIET.read().unwrap_or_else(|e| e.into_inner());
     let mut t = Terminal::open((80, 24), &[], |_| {});
     for (columns, rows) in [(140u16, 50u16), (30, 8), (100, 30)] {
         let window = libc::winsize { ws_col: columns, ws_row: rows, ws_xpixel: 0, ws_ypixel: 0 };

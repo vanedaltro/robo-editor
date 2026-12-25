@@ -189,10 +189,6 @@ void loop() {
 
 #[test]
 fn a_rust_program_sees_its_circuit_at_once_and_time_that_never_goes_back() {
-    undisturbed(measure_a_rust_program);
-}
-
-fn measure_a_rust_program() {
     let dir = tempfile::tempdir().unwrap();
     let p = create(dir.path(), "robot", Template::RustBlink, by_id("esp32-c3-supermini").unwrap()).unwrap();
     std::fs::write(p.root.join("src/main.rs"), r#"
@@ -211,7 +207,10 @@ fn main() -> ! {
         Delay::new().delay_micros(10);
         pin.set_low();
         let asked = Instant::now();
-        while echo.is_low() && asked.elapsed() < Duration::from_millis(30) {}
+        while echo.is_low() {
+            // None came. By now each look may take a while, which is not the width of one.
+            if asked.elapsed() > Duration::from_millis(30) { return 0; }
+        }
         let rose = Instant::now();
         while echo.is_high() {}
         rose.elapsed().as_micros()
@@ -248,7 +247,7 @@ fn main() -> ! {
     // Not each one, because a busy computer lets the program look too late at times.
     let widths: Vec<f64> = (0..21).map(|_| {
         let l = r.line("a distance", |l| l.starts_with("echo"));
-        assert!(field(&l, "other") < 1000., "another pin made the sensor measure: {l}");
+        assert!(field(&l, "other") == 0., "another pin made the sensor measure: {l}");
         field(&l, "echo")
     }).collect();
     assert!(widths.iter().filter(|w| (**w - 5800.).abs() < 300.).count() >= 5, "{widths:?}");
