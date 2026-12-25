@@ -539,7 +539,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
         }
         let Some(l) = &mut leash else { continue };
         l.sent();
-        while !l.caught_up() && !l.cut() && !stop.load(Ordering::SeqCst) && !shared.lock().unwrap().restart && ended(&mut child.0, leash.is_some())?.is_none() {
+        while !l.caught_up() && !l.cut() && !stop.load(Ordering::SeqCst) && !shared.lock().unwrap().restart && ended(&mut child.0, true)?.is_none() {
             if !l.stopped() {
                 continue;
             }
