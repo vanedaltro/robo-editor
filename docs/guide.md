@@ -469,7 +469,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 ## Limits
 
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
-- Step debugging has not been tried on a real board. In the simulator, it was tested with a stand-in for the debugger and by reading a crashed sketch with LLDB. A whole session with LLDB or GDB has not been tried yet.
+- Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.
 - Looking for I2C parts ran on a real ESP32 without parts on it. No real part has been found with it yet. A scan cannot be stopped halfway in the desktop app.
 - An assistant cannot simulate an Arduino sketch with libraries from your Arduino folder, because it sees nothing outside the project. PlatformIO's downloads do work.
