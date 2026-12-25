@@ -1,6 +1,7 @@
 //! Solder in the terminal: an editor for ESP32 projects, and the same checks,
 //! builds and simulation as plain commands for scripts.
 
+mod actions;
 mod ai;
 mod app;
 mod batch;
@@ -12,8 +13,14 @@ mod knobs;
 mod instrument;
 mod language;
 mod live;
+mod marks;
 mod panel;
+mod picker;
+mod projects;
 mod scope;
+mod search;
+mod stepping;
+mod terminal;
 mod traces;
 mod view;
 #[cfg(test)]

@@ -31,6 +31,7 @@ pub mod mcp;
 pub mod pins;
 pub mod probe;
 pub mod project;
+pub mod recent;
 mod rustsim;
 pub mod scope;
 pub mod serial;

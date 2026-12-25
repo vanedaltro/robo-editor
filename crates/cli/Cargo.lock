@@ -1091,6 +1091,7 @@ dependencies = [
  "clap",
  "crossterm",
  "libc",
+ "serde_json",
  "serialport",
  "solder-core",
  "tempfile",

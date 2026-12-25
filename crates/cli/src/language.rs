@@ -1,16 +1,23 @@
 //! Completion, definitions and live mistakes from the project's language server.
 
-use crate::app::{App, Tone};
+use crate::actions;
+use crate::app::{App, Tone, View};
 use crate::batch::Problem;
+use crate::picker::{Item, Pick};
 use crate::view;
 use anyhow::Result;
 use solder_core::diagnostics::Diagnostic;
-use solder_core::lsp::{Client, Completion, Event, Pending, Position, Target};
+use solder_core::lsp::{Client, Completion, Event, Hover, Pending, Position, Target};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use termite::Session;
+
+/// How long the cursor rests on a name before it is explained in the status line.
+const REST: Duration = Duration::from_millis(500);
+/// Columns of an explanation in its popup.
+const LINE: usize = 72;
 
 /// How long to keep asking while the server is still reading the file.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -19,6 +26,8 @@ enum Answer {
     Event(Event),
     Completed(Position, Result<Vec<Completion>>),
     Defined(Result<Vec<Target>>),
+    /// Whether the user asked, or the cursor only rested there.
+    Hovered(Position, bool, Result<Option<Hover>>),
 }
 
 #[derive(Default)]
@@ -34,11 +43,67 @@ pub struct Language {
     /// Dropping the question cancels it.
     question: Option<(Pending, Instant)>,
     again: Option<Instant>,
+    /// Where the cursor is and since when, and the question about that name.
+    rests: (PathBuf, Position, Option<Instant>),
+    resting: Option<Pending>,
+    hint: Option<String>,
+}
+
+/// The declaration in an explanation, on one line.
+fn brief(markdown: &str) -> Option<String> {
+    let blocks = || markdown.split("```").skip(1).step_by(2).map(|b| b.split_once('\n').map_or("", |b| b.1));
+    // Rust's server names the module in a first block.
+    let code = blocks().take(2).last().map(str::to_string);
+    let text = code.or_else(|| markdown.lines().find(|l| !l.trim().is_empty()).map(|l| l.replace('`', "")))?;
+    // Comments above the declaration would hide it.
+    let lines = text.lines().map(str::trim).filter(|l| !l.starts_with("//"));
+    let line = lines.collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+/// An explanation as plain lines that fit the popup.
+fn plain(markdown: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in markdown.lines().map(str::trim_end) {
+        let l = l.trim_start_matches('#');
+        if l.starts_with("```") || l == "---" || l.trim().is_empty() {
+            // One empty line at most between two parts.
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        let mut row = String::new();
+        for word in l.replace('`', "").split_inclusive(' ') {
+            if row.chars().count() + word.trim_end().chars().count() > LINE && !row.trim().is_empty() {
+                out.push(std::mem::take(&mut row));
+            }
+            row.push_str(word);
+        }
+        out.push(row);
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    out
 }
 
 impl Language {
     pub fn sync(&self, path: &Path, text: &str) {
         self.client.iter().for_each(|c| c.sync(path, text));
+    }
+
+    pub fn running(&self) -> bool {
+        self.client.is_some()
+    }
+
+    pub fn close(&self, path: &Path) {
+        self.client.iter().for_each(|c| c.close(path));
+    }
+
+    /// What is known about the name at this place, if the cursor rested there.
+    pub fn hint(&self, line: u32, column: u32) -> Option<&str> {
+        self.hint.as_deref().filter(|_| self.rests.1 == Position { line, column })
     }
 
     pub fn saved(&self, path: &Path) {
@@ -63,6 +128,7 @@ impl Language {
 
 impl App {
     pub fn start_language(&mut self) {
+        self.language = Language::default();
         let (tx, rx) = channel();
         let events = tx.clone();
         self.language.client = Some(Client::start(self.project.clone(), move |e| drop(events.send(Answer::Event(e)))));
@@ -80,7 +146,24 @@ impl App {
             match answer {
                 Answer::Event(e) => self.on_language(e),
                 // The user went on to something else meanwhile, such as the circuit or a question.
-                Answer::Completed(..) | Answer::Defined(_) if !self.editing(session) => self.language.question = None,
+                Answer::Completed(..) | Answer::Defined(_) | Answer::Hovered(_, true, _) if !self.editing(session) => self.language.question = None,
+                Answer::Hovered(at, false, found) => {
+                    self.language.resting = None;
+                    if at == self.language.rests.1 {
+                        self.language.hint = found.ok().flatten().and_then(|h| brief(&h.text));
+                    }
+                }
+                Answer::Hovered(_, true, found) => {
+                    self.language.question = None;
+                    match found {
+                        Ok(Some(h)) => {
+                            let lines = plain(&h.text).into_iter().map(|l| Item::new(l, "", Pick::Nothing)).collect();
+                            self.pick("Explained; Esc closes", lines, session)?;
+                        }
+                        Ok(None) => self.say("Nothing is known about this place. Put the cursor on a name.", Tone::Hint),
+                        Err(e) => self.say(format!("No explanation yet: {e:#}. Try again in a moment."), Tone::Hint),
+                    }
+                }
                 Answer::Completed(at, Ok(offers)) => {
                     self.language.question = None;
                     if at != self.caret(session) {
@@ -118,13 +201,43 @@ impl App {
             self.language.again = None;
             if self.editing(session) && self.language.asked == self.caret(session) {
                 let since = self.language.question.as_ref().map(|q| q.1);
-                self.ask_language(view::COMPLETE, session);
+                self.ask_language(actions::COMPLETE, session);
                 if let (Some(q), Some(since)) = (&mut self.language.question, since) {
                     q.1 = since;
                 }
             }
         }
+        self.rest(session);
         Ok(changed)
+    }
+
+    /// Asks about the name where the cursor has come to rest.
+    fn rest(&mut self, session: &Session) {
+        let Some(b) = self.buffers.get(self.active).filter(|_| self.editing(session)) else { return };
+        let (path, at) = (b.path.clone(), self.caret(session));
+        let l = &mut self.language;
+        if l.rests.0 != path || l.rests.1 != at {
+            (l.rests, l.resting, l.hint) = ((path, at, Some(Instant::now())), None, None);
+            return;
+        }
+        // Not while typing: the answer would be about older text.
+        if self.changed_at.is_some() || l.off.is_some() || l.rests.2.is_none_or(|t| t.elapsed() < REST) {
+            return;
+        }
+        l.rests.2 = None;
+        let (Some(client), Some((tx, _))) = (&l.client, &l.channel) else { return };
+        if client.handles(&path) {
+            let tx = tx.clone();
+            l.resting = Some(client.hover(&path, at, move |r| drop(tx.send(Answer::Hovered(at, false, r)))));
+        }
+    }
+
+    /// What a server says about the name under the caret.
+    #[cfg(test)]
+    pub fn answer_hover(&mut self, text: &str, asked: bool, session: &Session) {
+        let at = self.caret(session);
+        let (tx, _) = self.language.channel.get_or_insert_with(channel);
+        tx.send(Answer::Hovered(at, asked, Ok(Some(Hover { text: text.into(), span: None })))).unwrap();
     }
 
     /// What a slow server answers to a question asked at the caret.
@@ -157,10 +270,10 @@ impl App {
     /// Whether the code has the user's attention.
     fn editing(&self, session: &Session) -> bool {
         let key = self.buffers.get(self.active).map(|b| b.key);
-        !self.sheet.open && self.prompt.is_none() && key.is_some() && session.focused_key() == key
+        self.view == View::Code && self.prompt.is_none() && key.is_some() && session.focused_key() == key
     }
 
-    fn caret(&self, session: &Session) -> Position {
+    pub fn caret(&self, session: &Session) -> Position {
         let Some(e) = self.buffers.get(self.active).and_then(|b| session.widget_value(b.key).ok()) else { return Position::default() };
         let before = &e.value()[..e.cursor()];
         let start = before.rfind('\n').map_or(0, |i| i + 1);
@@ -180,8 +293,10 @@ impl App {
             return self.say("Completion and definitions work in the project's code files.", Tone::Hint);
         }
         let tx = tx.clone();
-        let question = if action == view::DEFINITION {
+        let question = if action == actions::DEFINITION {
             client.definition(&path, at, move |r| drop(tx.send(Answer::Defined(r))))
+        } else if action == actions::HOVER {
+            client.hover(&path, at, move |r| drop(tx.send(Answer::Hovered(at, true, r))))
         } else {
             client.completion(&path, at, move |r| drop(tx.send(Answer::Completed(at, r))))
         };
@@ -195,5 +310,22 @@ impl App {
             return self.focus_editor(session);
         };
         self.replace(&chosen.span, &chosen.insert, session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_explanation_becomes_one_line_or_plain_lines() {
+        let cpp = "### function `pinMode`\n\n---\n\u{2192} `void`\n\n---\n```cpp\n// In main.cpp\nvoid pinMode(uint8_t pin,\n             uint8_t mode)\n```";
+        assert_eq!(brief(cpp).unwrap(), "void pinMode(uint8_t pin, uint8_t mode)");
+        assert_eq!(brief("```rust\ncore::time\n```\n```rust\npub struct Duration\n```\nText").unwrap(), "pub struct Duration");
+        assert_eq!(brief("only `words`").unwrap(), "only words");
+        assert_eq!(brief(""), None);
+        let long = format!("# Title\n\n\n{}", "word ".repeat(40));
+        let lines = plain(&long);
+        assert!(lines[1].is_empty() && !lines[2].is_empty() && lines.iter().all(|l| l.trim_end().chars().count() <= LINE), "{lines:?}");
     }
 }
