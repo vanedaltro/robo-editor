@@ -24,7 +24,7 @@ fn stand_in() {
     let say = |m: Json| super::send(&mut std::io::stdout().lock(), &m).unwrap();
     let mut input = BufReader::new(std::io::stdin());
     let mut stops: VecDeque<Json> = std::fs::read_to_string("stops.json").ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let (mut pid, mut now, mut marked) = (0, Json::Null, false);
+    let (mut pid, mut now) = (0, Json::Null);
     let mut asked = std::fs::OpenOptions::new().append(true).create(true).open("asked").unwrap();
     let signal = |pid: i32, s| unsafe { libc::kill(pid, s) };
     while let Some(m) = receive(&mut input) {
@@ -47,9 +47,6 @@ fn stand_in() {
                 answer = Ok(json!({"breakpoints": found.collect::<Vec<_>>()}));
             }
             "continue" | "next" | "stepIn" | "stepOut" => {
-                if std::mem::take(&mut marked) {
-                    signal(pid, libc::SIGUSR2);
-                }
                 signal(pid, libc::SIGCONT);
                 if let Some(stop) = stops.pop_front() {
                     std::thread::sleep(Duration::from_millis(stop["after"].as_u64().unwrap_or(1)));
@@ -82,7 +79,11 @@ fn stand_in() {
             "variables" if args["variablesReference"] == 7 => answer = Ok(json!({"variables": [
                 {"name": "n", "value": "2", "variablesReference": 0}, {"name": "at", "value": "Point @ 0x16f", "variablesReference": 9}]})),
             "variables" => answer = Ok(json!({"variables": [{"name": "x", "value": "1"}, {"name": "y", "value": "2"}]})),
-            "evaluate" if text(args, "expression") == HALTED => marked = std::path::Path::new("mark").exists(),
+            "evaluate" if text(args, "expression") == HALTED => if std::path::Path::new("mark").exists() {
+                // Not emptied first, because the sketch has it in its memory.
+                let mut halted = std::fs::OpenOptions::new().write(true).open("halted").unwrap();
+                std::io::Write::write_all(&mut halted, &1i32.to_ne_bytes()).unwrap();
+            },
             "evaluate" if text(args, "expression") == "bad" => answer = Err("Ran expression as 'C++14'.\nerror: <user expression 1>:1:1: use of undeclared identifier 'bad'\n    1 | bad\n"),
             "evaluate" => answer = Ok(json!({"result": "7"})),
             "disconnect" => drop(signal(pid, libc::SIGKILL)),
@@ -145,11 +146,16 @@ impl Rig {
         let pins: String = template.lines().filter(|l| l.starts_with("const int ")).map(|l| format!("{l}\n")).collect();
         std::fs::write(main, format!("#include <Arduino.h>\n{pins}{source}")).unwrap();
         let plan = sim::plan(&p).unwrap_or_else(|_| panic!("no compiler"));
-        // The stand-in cannot write to the memory of the program, so it sends this signal.
+        // A debugger writes to the memory of the stopped program. The stand-in cannot, so the
+        // sketch has this number in a file that both share. A signal would come too late: it
+        // is handled after the program goes on, when another thread may have seen the clock.
+        let halted = p.root.join("halted");
+        std::fs::write(&halted, 0i32.to_ne_bytes()).unwrap();
         let runtime = p.root.join(".solder/sim/runtime.cpp");
-        let (code, main) = (std::fs::read_to_string(&runtime).unwrap(), "  name(\"loopTask\");\n");
-        assert!(code.contains(main));
-        std::fs::write(&runtime, code.replace(main, "  signal(SIGUSR2, [](int) { solderHalted = 1; });\n")).unwrap();
+        let (code, own) = (std::fs::read_to_string(&runtime).unwrap(), "std::atomic<int> solderHalted{0};\n");
+        assert!(code.contains(own));
+        let shared = format!("}}\n#include <fcntl.h>\n#include <sys/mman.h>\nstatic std::atomic<int> &solderHalted =\n  *(std::atomic<int> *)mmap(nullptr, 4, PROT_READ | PROT_WRITE, MAP_SHARED, open({halted:?}, O_RDWR), 0);\nextern \"C\" {{\n");
+        std::fs::write(&runtime, code.replace(own, &shared)).unwrap();
         for s in &plan.steps {
             let out = std::process::Command::new(&s.program).args(&s.args).current_dir(&plan.dir).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

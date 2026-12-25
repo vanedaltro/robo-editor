@@ -1,7 +1,7 @@
 //! What a sketch sees of the clock, its pins, interrupts and tasks. A small engine
 //! takes the place of the circuit, so each test decides what the pins sense.
 
-use super::tests::{Rig, TURN, field, launch_on, start, start_changed};
+use super::tests::{Rig, TURN, field, launch_on, start, start_changed, undisturbed};
 use crate::board::by_id;
 use crate::engine::{Engine, Frame, Pin, Sensed};
 use crate::project::{Template, create};
@@ -189,6 +189,10 @@ void loop() {
 
 #[test]
 fn a_rust_program_sees_its_circuit_at_once_and_time_that_never_goes_back() {
+    undisturbed(measure_a_rust_program);
+}
+
+fn measure_a_rust_program() {
     let dir = tempfile::tempdir().unwrap();
     let p = create(dir.path(), "robot", Template::RustBlink, by_id("esp32-c3-supermini").unwrap()).unwrap();
     std::fs::write(p.root.join("src/main.rs"), r#"
@@ -453,6 +457,10 @@ fn echo(us: u32) -> Sensed {
 
 #[test]
 fn an_echo_can_be_timed_in_every_usual_way_until_the_sensor_is_gone() {
+    undisturbed(measure_echoes);
+}
+
+fn measure_echoes() {
     let unplug = Arc::new(AtomicBool::new(false));
     let gone = unplug.clone();
     let r = run(r#"

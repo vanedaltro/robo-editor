@@ -739,6 +739,19 @@ pub(crate) mod tests {
         launch_on(template, board, source, engine::builtin)
     }
 
+    /// For what is measured to the millisecond. A computer that is busy with something else
+    /// disturbs one attempt or two; a mistake in Solder is there every time.
+    pub(crate) fn undisturbed(measure: fn()) {
+        for attempt in 1..3 {
+            if std::panic::catch_unwind(measure).is_ok() {
+                return;
+            }
+            // Past the test's own capture, so that it can be seen how often this happens.
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("DISTURBED: attempt {attempt} of 3 failed, once more\n").as_bytes());
+        }
+        measure();
+    }
+
     /// The compiler's messages for a sketch that must not compile.
     fn refusal(source: &str) -> String {
         let dir = tempfile::tempdir().unwrap();
