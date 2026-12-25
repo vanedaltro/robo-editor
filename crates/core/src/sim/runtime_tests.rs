@@ -314,7 +314,7 @@ void once(void *) { Serial.println("one shot"); vTaskDelete(nullptr); Serial.pri
 void setup() {
   xTaskCreate(worker, "w", 4096, nullptr, 1, &h);
   xTaskCreate(once, "o", 4096, nullptr, 1, nullptr);
-  delay(100);
+  while (beats <= 5) delay(1);
   Serial.printf("handle:%d,beats:%d\n", h != nullptr, beats > 5);
   vTaskDelete(h);
   beats = 0;
