@@ -22,19 +22,21 @@ struct Shot {
     pixels: Vec<u32>,
     dots: Vec<String>,
     ink: Color,
+    /// One colour only, so dots lose nothing.
+    plain: bool,
 }
 
 impl Shot {
     fn of_screen(name: String, s: &Screen) -> Self {
         let pixels = (0..Screen::HEIGHT).flat_map(|y| (0..Screen::WIDTH).map(move |x| if s.lit(x, y) { 0xbfe8ff } else { 0 }));
-        Self { name, width: Screen::WIDTH, pixels: pixels.collect(), dots: s.braille(), ink: color(0xbfe8ff) }
+        Self { name, width: Screen::WIDTH, pixels: pixels.collect(), dots: s.braille(), ink: color(0xbfe8ff), plain: true }
     }
 
     fn of_picture(name: String, p: &Picture) -> Self {
         // A glass without its light is dark, whatever the pixels are.
         let light = p.brightness.clamp(0., 1.);
         let pixels = p.pixels.iter().map(|c| part(rgb(*c), light)).collect();
-        Self { name, width: p.width.max(1), pixels, dots: p.braille(), ink: SILK }
+        Self { name, width: p.width.max(1), pixels, dots: p.braille(), ink: SILK, plain: false }
     }
 
     fn height(&self) -> usize {
@@ -181,7 +183,8 @@ impl CustomWidget for Screens {
             }
             buf.set_stringn(x, area.y + above as i32, &s.name, room.columns as usize, ink(COPPER));
             let top = area.y + above as i32 + 1;
-            if self.dots {
+            // Small text cannot be read when it shrinks.
+            if self.dots || s.plain && s.cells(room).0 < s.width {
                 for (row, line) in s.dots.iter().take(room.rows as usize).enumerate() {
                     buf.set_stringn(x, top + row as i32, line, room.columns as usize, ink(s.ink));
                 }

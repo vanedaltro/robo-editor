@@ -1,0 +1,57 @@
+# Desktop and terminal compared
+
+What each app can do, checked in the code and in the terminal app's tests in December 2026. "Command" is `solder-cli` outside the editor. Size is a guess at the work that is left: small is hours, medium a day or two, large more.
+
+| Feature | Desktop | Terminal editor | Command | Gap |
+| --- | --- | --- | --- | --- |
+| Edit, save, highlight, find in a file | Yes | Yes | | |
+| Replace in a file | Yes, in the find bar | Only in all files at once | | Small |
+| Files over 2,500 lines | With colours | Without colours, since termite needs seconds for each key otherwise | | Belongs in termite |
+| Several cursors | No | No | | Neither editor component has them |
+| Search in all files | No | Ctrl+L, now also replace | | The desktop is behind |
+| All commands by name | No, menus | Ctrl+P, new | | The desktop is behind |
+| Several open files | Tabs | F4 and Ctrl+O; Ctrl+W closes, new | | |
+| Completion, definition | Yes | Yes | | |
+| Explain a name | Hover | Hint in the status line, Alt+H for all of it, new | | |
+| Mistakes beside the text | Underlined | At the end of the line and in the margin, new | `check` | |
+| Ask about a mistake | Button | Command list, new | `ask` | |
+| Mouse | Yes | Files, tabs, margin, circuit, lists | | |
+| Circuit editing, undo | Yes | Yes | | |
+| Build, clean, upload, cancel | Yes | Yes; clean is new | `build`, `upload` | |
+| Install PlatformIO | Offers it | Says which command does it | `install-platformio` | Small, useful |
+| Flash and memory use | Gauges | In the build output | `build` | Small |
+| Port, monitor speed | Menus | Lists, new | `--port`, `--baud` | |
+| Hold, clear or copy the monitor | Yes | No | | Small, useful |
+| Export plot or scope | CSV, VCD | No | `scope --csv`, `--vcd` | Small |
+| Choose the plot's curves | Yes | No | | Small |
+| New project, recent ones, folder | Welcome page | Command list, new | `new` | |
+| Change the board | Menu | Command list, new | | |
+| Debug on a board | Yes | Ctrl+D, new. Not tried on a board, as on the desktop | `debug` | |
+| Debug in the simulator | Yes | Ctrl+D, new | `debug --simulate` | |
+| Assistant | Panel | Ask panel, new | `ask`, `undo` | |
+| Hand the scope's signals to the assistant | Yes | No; it can record its own | | Small |
+| Set up key, model and address | Panel | No | `key`, `assistant` | Small. The commands do it |
+| Let other assistants in (MCP) | Yes, asks | No | `mcp`, which leaves asking to the client | Medium, useful |
+| Tuning sliders | Yes | Yes | | |
+| Displays | On the canvas | Alt+D, new | `simulate --seconds` | |
+| Live pins, simulated or with the helper | Yes | On the circuit, and as a table with Alt+D, new | `pins` | |
+| Add the live-pins helper | Button | No | `pins --add-helper` | Small |
+| Live pins of a second ESP32 | Yes | No | `pins --probe` | Medium |
+| Scope of the simulation | Yes | Yes | `scope` | |
+| Scope of a second ESP32 | Yes | No | `scope --port` | Medium, the most useful gap left |
+| Cursors, decoding, single runs | Yes | Single runs only | `scope --decode` | Medium |
+| Set up the second ESP32 | Yes | No | `instrument` | Rarely needed; the command does it |
+| What is on this board | Yes | No | `identify` | Medium. The command does it, but does not add parts to the circuit |
+
+## The basics
+
+| | Now | Before |
+| --- | --- | --- |
+| One key in a file of 10,000 lines | 0.05 to 0.1 s in a debug build | 2 to 10 s |
+| Bytes for one typed letter | 130 to 200 | not measured |
+| Bytes while nothing happens | None | 200 a second |
+| Bytes with a simulated motor running, 120x40 | About 11,000 a second | not measured |
+| 256 colours, none (`NO_COLOR`), `TERM=dumb` | Follows the terminal | Always full colour |
+| Copy | Reaches your own clipboard, if the terminal allows it (OSC 52) | Stayed inside Solder |
+| After a crash | The terminal is restored, the reason shown, unsaved text kept in `.solder/rescued` | Reason and text lost |
+| After a lost connection | Unsaved text kept in `.solder/rescued` | Text lost |
