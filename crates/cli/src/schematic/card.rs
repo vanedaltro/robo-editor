@@ -155,6 +155,17 @@ pub const HELP: &[(&str, &str)] = &[
     ("F6", "Drawing, code, curves in turn"),
     ("Ctrl+S", "Save"),
     ("F2", "Back to the code"),
+    ("In the curves", ""),
+    ("Left Right", "Cursor; with Shift, ten steps"),
+    ("Up Down", "Choose a curve"),
+    ("b", "Leave a second cursor here, or take it away"),
+    ("+ - 0", "Nearer, further, show all"),
+    ("PgUp PgDn", "Earlier, later"),
+    ("Tab", "Next analysis"),
+    ("s a d", "Choose, add an expression, remove"),
+    ("m x", "Measurements, logarithmic axis"),
+    ("e", "Write the points to a CSV file"),
+    ("Enter", "Show the net in the drawing"),
 ];
 
 pub const NEW_ANALYSES: &[(&str, &str)] = &[

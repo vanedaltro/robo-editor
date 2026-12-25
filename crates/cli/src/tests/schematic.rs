@@ -477,7 +477,18 @@ fn curves_have_cursors_zoom_measurements_and_a_file() {
     assert!(screen.contains("low-corner"), "{screen}");
     b.shoot("bode");
     b.keys("m");
-    // The mouse sets the cursor, and the wheel zooms.
+    // The mouse sets both cursors, and the wheel zooms.
+    let mut shift = Modifiers::NONE;
+    shift.shift = true;
+    let left = PointerKind::Down(PointerButton::Left);
+    for (column, pointer, modifiers) in [(30, left, Modifiers::NONE), (50, left, shift)] {
+        b.input(InteractionInput::Pointer { column, row: 32, pointer, modifiers });
+    }
+    let far = b.screen();
+    assert!(far.contains("B-A "), "{far}");
+    b.input(InteractionInput::Pointer { column: 40, row: 32, pointer: PointerKind::Wheel { x: 0, y: -1 }, modifiers: Modifiers::NONE });
+    assert_ne!(far, b.screen());
+    b.keys("0");
     b.keys("a");
     b.type_text("db(v(nothing))");
     b.key(KeySymbol::Enter);
@@ -491,8 +502,10 @@ fn curves_have_cursors_zoom_measurements_and_a_file() {
     b.key(KeySymbol::Enter);
     let csv = std::fs::read_to_string(b.app.project.root.join("amplifier-ac.csv")).unwrap();
     assert!(csv.starts_with("frequency,") && csv.lines().next().unwrap().ends_with("db(v(out)/v(in))") && csv.lines().count() > 100, "{}", &csv[..200]);
-    // Off again, from the drawing and with the list.
+    b.keys("?");
+    assert!(b.screen().contains("Measurements, logarithmic axis"), "{}", b.screen());
     b.key(KeySymbol::Escape);
+    // Off again, from the drawing.
     b.go("out");
     b.keys("C");
     assert!(b.app.status.as_ref().is_some_and(|s| s.0.contains("off the curves")), "{:?}", b.app.status);

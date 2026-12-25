@@ -17,6 +17,10 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Ask about a mistake | Button | Command list, new | `ask` | |
 | Mouse | Yes | Files, tabs, margin, circuit, lists | | |
 | Circuit editing, undo | Yes | Yes | | |
+| Schematics (`*.schem`) | Being built at the same time; not compared yet | Alt+C, new: drawing, wiring, sheets, undo, mistakes in place | `spice check`, `netlist`, `import` | |
+| SPICE code beside the drawing | Not compared yet | New, values can be changed in it | `spice netlist` | |
+| Simulate a schematic | Not compared yet | F5, new | `spice run` | |
+| Curves of a simulation | Not compared yet | New: cursors, Bode, measurements, CSV | `spice run --plot`, `--measure`, `--csv` | |
 | Build, clean, upload, cancel | Yes | Yes; clean is new | `build`, `upload` | |
 | Install PlatformIO | Offers it | Says which command does it | `install-platformio` | Small, useful |
 | Flash and memory use | Gauges | In the build output | `build` | Small |

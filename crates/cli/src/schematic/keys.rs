@@ -875,7 +875,7 @@ impl App {
             return vec![("type", "Change values"), ("Tab", "Next value"), ("^Z", "Undo"), ("Esc", back), ("^S", "Save"), ("F5", "Simulate")];
         }
         if self.desk.pane == Pane::Curves {
-            return vec![("←→", "Cursor"), ("b", "Second one"), ("+-0", "Zoom"), ("Tab", "Analysis"), ("s", "Choose"), ("a", "Add"), ("d", "Remove"), ("m", "Measure"), ("x", "Log"), ("e", "CSV"), ("Esc", "Drawing")];
+            return vec![("?", "Keys"), ("←→", "Cursor"), ("b", "Second one"), ("+-0", "Zoom"), ("Tab", "Analysis"), ("s", "Choose"), ("a", "Add"), ("d", "Remove"), ("m", "Measure"), ("x", "Log"), ("e", "CSV"), ("Esc", "Drawing")];
         }
         match (&doc.card, &doc.tool) {
             (Some(Card::Add { .. }), _) => vec![("type", "10k, npn .."), ("↑↓", "Choose"), ("Enter", "Take"), ("Esc", "Close")],

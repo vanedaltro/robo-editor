@@ -1,5 +1,6 @@
 //! The curves of a simulation: which ones, over what, the cursors and the measurements.
 
+use super::card::{Card, HELP};
 use super::graph::{Curve, Shown};
 use super::simulate::word;
 use super::{Doc, Pane};
@@ -300,6 +301,12 @@ impl App {
             KeySymbol::Character('e') => return self.ask(Prompt::ExportCurves, session),
             KeySymbol::Character('c') => return self.toggle_curves(session),
             KeySymbol::Enter => self.show_curve_in_drawing(),
+            KeySymbol::Character('?') => {
+                self.go_to_pane(Pane::Drawing, session)?;
+                if let Some(doc) = self.desk.doc() {
+                    doc.card = Some(Card::Help(HELP.iter().position(|h| h.1.is_empty()).unwrap_or(0)));
+                }
+            }
             _ => {}
         }
         Ok(())
