@@ -21,4 +21,4 @@ jobs:
         run: DevToolsSecurity -status || true
       - run: cargo test --locked -p solder-core --features assistant --test debug_simulated -- --nocapture --test-threads 1
       - if: always()
-        run: cargo test --locked -p solder-core --features assistant --lib debug::
+        run: 'cargo test --locked -p solder-core --features assistant --lib debug::'
