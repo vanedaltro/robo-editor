@@ -56,12 +56,34 @@ impl Missing {
     }
 }
 
+/// A program that opens no window. On Windows each one would get a black console window
+/// of its own, unless this program already has one to share, as in a terminal.
+pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        unsafe extern "system" {
+            safe fn GetConsoleWindow() -> *mut std::ffi::c_void;
+        }
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if GetConsoleWindow().is_null() {
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
+    }
+    c
+}
+
 /// Looks on the PATH, then in `extra`: folders in the home, or full paths.
 pub(crate) fn find(names: &[&str], extra: &[&str]) -> Option<PathBuf> {
     let home = std::env::home_dir();
     let dirs = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>());
     let extra = extra.iter().filter_map(|e| Some(home.as_ref()?.join(e)));
-    dirs.into_iter().flatten().chain(extra).find_map(|dir| {
+    // An app opened from the Finder gets a short PATH, without the folders that a terminal adds.
+    let usual: &[&str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin", "/usr/local/bin", ".cargo/bin"] } else { &[] };
+    let usual = usual.iter().filter_map(|e| Some(home.as_ref()?.join(e)));
+    dirs.into_iter().flatten().chain(extra).chain(usual).find_map(|dir| {
         names.iter().find_map(|n| {
             [n.to_string(), format!("{n}.exe")].iter().map(|n| dir.join(n)).find(|p| p.is_file())
         })
@@ -190,7 +212,7 @@ pub(crate) fn kill_tree(pid: u32) {
 
 #[cfg(not(unix))]
 pub(crate) fn kill_tree(pid: u32) {
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
+    let _ = command("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
 }
 
 /// Asks every 20 ms until the answer is yes. Returns whether it came in time.
@@ -363,7 +385,7 @@ fn run_step(step: &Step, more: &[(String, String)], dir: &Path, cancelled: &Atom
     if cancelled.load(Ordering::SeqCst) {
         return Ok(false);
     }
-    let mut cmd = Command::new(&step.program);
+    let mut cmd = command(&step.program);
     cmd.args(&step.args)
         .envs(more.iter().map(|(k, v)| (k, v)))
         .current_dir(dir)

@@ -1,0 +1,152 @@
+# Builds the downloads. A tag such as v0.1.0 also puts them on a release page.
+name: Downloads
+on:
+  push:
+    tags: ["v*"]
+    branches: [downloads]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu there is, so that the programs also start on other older systems.
+          - { name: linux-x64, os: ubuntu-22.04 }
+          - { name: linux-arm64, os: ubuntu-22.04-arm }
+          - { name: macos, os: macos-15 }
+          - { name: windows-x64, os: windows-2022 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The programs need no other Microsoft files.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Ctarget-feature=+crt-static
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers xvfb imagemagick x11-utils
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            crates/cli/target
+          key: downloads-${{ matrix.name }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: downloads-${{ matrix.name }}-
+      - name: Version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          case "$GITHUB_REF" in
+            refs/tags/*) [ "$GITHUB_REF" = "refs/tags/v$version" ] || { echo "The tag does not fit version $version of Cargo.toml."; exit 1; } ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build
+        if: runner.os != 'macOS'
+        run: |
+          cargo build --release --locked -p solder
+          cargo build --release --locked --manifest-path crates/cli/Cargo.toml --target-dir target
+      - name: Build for both processors
+        if: runner.os == 'macOS'
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p solder --target $t
+            cargo build --release --locked --manifest-path crates/cli/Cargo.toml --target-dir target --target $t
+          done
+      - name: Pack for Linux
+        if: runner.os == 'Linux'
+        run: packaging/linux/package.sh ${{ steps.version.outputs.version }} target/release out
+      - name: Pack for Mac
+        if: runner.os == 'macOS'
+        run: packaging/macos/package.sh ${{ steps.version.outputs.version }} out target/aarch64-apple-darwin/release target/x86_64-apple-darwin/release
+      - name: Pack for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"; $root = "$pwd"
+          New-Item -ItemType Directory -Force out, "zip/solder-$v" | Out-Null
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$v" "/DBin=$root\target\release" "/DOut=$root\out" packaging\windows\solder.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target\release\solder.exe, target\release\solder-cli.exe, LICENSE "zip/solder-$v"
+          Compress-Archive "zip/solder-$v" "out/solder-$v-windows-x64.zip"
+
+      # Installs the download as a person would, and opens it.
+      - name: Try it on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./out/*.deb
+          packaging/try.sh solder-cli "$RUNNER_TEMP"
+          xvfb-run -s "-screen 0 1440x900x24" sh -c '
+            solder "$1/robot" > shot.log 2>&1 & app=$!
+            sleep 25; import -window root shot.png; kill $app' - "$RUNNER_TEMP"
+          cat shot.log
+      - name: Try it on a Mac
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -quiet -mountpoint "$RUNNER_TEMP/image" out/*.dmg
+          cp -R "$RUNNER_TEMP/image/Solder.app" /Applications
+          file /Applications/Solder.app/Contents/MacOS/*
+          packaging/try.sh /Applications/Solder.app/Contents/MacOS/solder-cli "$RUNNER_TEMP"
+          open -a Solder --args "$RUNNER_TEMP/robot"
+          sleep 20
+          screencapture -x shot.png
+          pgrep -x solder
+      - name: Try it on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process -Wait (Get-ChildItem out\*-setup.exe) -ArgumentList /VERYSILENT, /SUPPRESSMSGBOXES, /CURRENTUSER, /TASKS=path
+          $dir = "$env:LOCALAPPDATA\Programs\Solder"; Get-ChildItem $dir
+          [Environment]::GetEnvironmentVariable("Path", "User")
+          bash packaging/try.sh "$dir\solder-cli.exe" "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = Start-Process "$dir\solder.exe" -ArgumentList "$env:RUNNER_TEMP\robot" -PassThru
+          Start-Sleep 25
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $shot.Save("$pwd\shot.png")
+          if ($app.HasExited) { Write-Error "Solder closed by itself with $($app.ExitCode)"; exit 1 }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-${{ matrix.name }}
+          path: shot.*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: solder-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: solder-*
+          merge-multiple: true
+          path: out
+      - run: |
+          (cd out && sha256sum * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" out/* --title "Solder ${GITHUB_REF_NAME#v}" --notes-file packaging/notes.md --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

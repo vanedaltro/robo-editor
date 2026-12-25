@@ -127,7 +127,7 @@ impl Config {
 }
 
 fn read_config(pio: &Path, root: &Path, more: &[(String, String)]) -> Result<Config> {
-    let out = Command::new(pio)
+    let out = crate::toolchain::command(pio)
         .args(["project", "config", "--json-output"])
         .envs(more.iter().map(|(k, v)| (k, v)))
         .current_dir(root)

@@ -1,0 +1,49 @@
+# Runs every test on the three systems.
+name: Tests
+on:
+  push:
+    branches: [main, downloads]
+    paths: [crates/**, Cargo.lock, Cargo.toml, rust-toolchain.toml, .github/workflows/tests.yml]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: ${{ matrix.suite }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+        suite: [core, desktop, terminal]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            crates/cli/target
+          key: tests-${{ matrix.suite }}-${{ matrix.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: tests-${{ matrix.suite }}-${{ matrix.os }}-
+      - if: matrix.suite == 'core'
+        run: cargo test --locked -p solder-core --features assistant --no-fail-fast
+      - if: matrix.suite == 'desktop'
+        run: cargo test --locked -p solder --no-fail-fast
+      - if: matrix.suite == 'terminal'
+        working-directory: crates/cli
+        run: cargo test --locked --no-fail-fast

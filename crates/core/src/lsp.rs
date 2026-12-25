@@ -514,7 +514,7 @@ const NO_DOWNLOADS: (&str, &str) = ("RUSTUP_AUTO_INSTALL", "0");
 /// because rustup chooses the toolchain by folder. The error names a toolchain
 /// that is missing, if that is the reason.
 fn version(program: &Path, root: &Path) -> std::result::Result<Option<u32>, Option<String>> {
-    let mut child = Command::new(program).arg("--version").current_dir(root).env(NO_DOWNLOADS.0, NO_DOWNLOADS.1)
+    let mut child = crate::toolchain::command(program).arg("--version").current_dir(root).env(NO_DOWNLOADS.0, NO_DOWNLOADS.1)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| None)?;
     let read = |from: Option<&mut dyn Read>| {
         let mut text = Vec::new();
@@ -602,7 +602,7 @@ fn supervise(inner: &Arc<Inner>) {
 /// Runs a server until it ends. An error means that it could not be set up.
 fn serve(inner: &Arc<Inner>, tool: &Tool) -> Result<()> {
     let project = &inner.project;
-    let mut cmd = Command::new(&tool.program);
+    let mut cmd = crate::toolchain::command(&tool.program);
     let mut options = json!({});
     let real = if tool.name == "clangd" {
         let flags = {

@@ -141,7 +141,7 @@ impl Session {
         watches: Vec<String>,
         on_event: impl Fn(Event) + Send + 'static,
     ) -> std::io::Result<Self> {
-        let mut cmd = std::process::Command::new(&debugger.program);
+        let mut cmd = crate::toolchain::command(&debugger.program);
         cmd.args(&debugger.args)
             .envs(more.iter().map(|(k, v)| (k, v)))
             .current_dir(root)

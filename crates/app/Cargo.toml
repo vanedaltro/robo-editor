@@ -33,3 +33,7 @@ tree-sitter-cpp = "0.23"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Document", "Element", "HtmlAnchorElement", "HtmlElement", "Navigator", "Url", "Window"] }
+
+# Puts the icon into solder.exe.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

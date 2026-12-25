@@ -21,7 +21,7 @@ const SYSTEM: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 /// a placeholder that opens an installer instead of running.
 fn can_make_venv(python: &Path) -> bool {
     let run = |program: &Path, args: &[&str]| {
-        Command::new(program)
+        crate::toolchain::command(program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

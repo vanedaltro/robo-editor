@@ -264,7 +264,7 @@ pub fn from_platformio(project: &Project, pio: Option<&Path>, variables: &[(Stri
     if let Some(theirs) = std::env::var("PLATFORMIO_EXTRA_SCRIPTS").ok().filter(|s| !s.is_empty()) {
         extra = format!("{theirs}\n{extra}");
     }
-    let mut cmd = Command::new(pio);
+    let mut cmd = crate::toolchain::command(pio);
     cmd.arg("run").args(env.iter().flat_map(|e| ["-e", e.as_str()])).args(["-t", "compiledb"])
         .envs(variables.iter().map(|(k, v)| (k, v))).current_dir(&project.root).env("PLATFORMIO_EXTRA_SCRIPTS", extra)
         // The script counts as a changed setting, and PlatformIO then empties the

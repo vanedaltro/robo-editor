@@ -361,7 +361,7 @@ impl Compiler {
             .ok_or(Unavailable::Missing(Missing { tool: "Rust", install: "Install it from rustup.rs" }))?;
         let ask = |program: &Path, args: &[&str]| -> Option<String> {
             // Not in the project: rustup would act on its rust-toolchain.toml.
-            let out = Command::new(program).args(args).env("RUSTUP_AUTO_INSTALL", "0").current_dir(outside()).output().ok()?;
+            let out = crate::toolchain::command(program).args(args).env("RUSTUP_AUTO_INSTALL", "0").current_dir(outside()).output().ok()?;
             out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
         };
         let about = |text: &str| -> Option<((u32, u32), String)> {

@@ -371,7 +371,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
     recorder.choose(world);
     recorder.restart();
     let mut child = Guard(
-        Command::new(program).env("SOLDER_WATCH", recorder.order()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
+        crate::toolchain::command(program).env("SOLDER_WATCH", recorder.order()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
     let input = Arc::new(Mutex::new(child.0.stdin.take().expect("piped")));
     let output = child.0.stdout.take().expect("piped");
     let pins: Arc<Mutex<Pins>> = Arc::default();

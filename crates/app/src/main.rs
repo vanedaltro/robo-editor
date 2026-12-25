@@ -2,6 +2,8 @@
 
 // The browser demo has everything in it, but no way to some of it.
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
+// Without this, Windows opens a console behind the window. Debug builds keep it for messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assist;
 #[cfg_attr(target_family = "wasm", path = "web/assistant.rs")]
