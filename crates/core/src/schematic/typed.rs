@@ -130,9 +130,11 @@ fn named<'a>(words: &[&str], library: &'a Library) -> Vec<(&'a Symbol, Option<St
         let takes = |s: &&Symbol| matches!(s.field("value").map(|f| &f.kind), Some(FieldKind::Model(kinds)) if kinds.contains(&m.kind));
         let mut all: Vec<&Symbol> = Library::builtin().iter().filter(takes).collect();
         all.sort_by_key(|s| !s.words.contains(&exact));
-        if !all.is_empty() {
-            // The usual model needs no mention.
-            let usual = |s: &Symbol| s.field("value").is_some_and(|f| f.default == m.name);
+        // `switch` is a part of its own, and only by chance the name of a model for another one.
+        let other = library.get(&exact).is_some_and(|s| all.iter().all(|a| a.id != s.id));
+        if !all.is_empty() && !other {
+            // `npn` asks for any transistor of that kind, and `Z5V1` for that very diode.
+            let usual = |s: &Symbol| s.id == exact && s.field("value").is_some_and(|f| f.default == m.name);
             return all.into_iter().map(|s| (s, (!usual(s)).then(|| m.name.to_string()))).collect();
         }
     }
@@ -143,8 +145,10 @@ fn named<'a>(words: &[&str], library: &'a Library) -> Vec<(&'a Symbol, Option<St
     // `V sin`: the letter of the part and a word about it, or any words that all fit.
     let first = words[0];
     let fits = |s: &&Symbol, w: &str| [&s.name, &s.id].iter().any(|t| t.to_lowercase().contains(&w.to_lowercase())) || s.words.contains(&w.to_lowercase());
+    // `npn bc547` names a model, which is a value and no word about the symbol.
+    let more = |w: &str| value::parse(w).is_none() && models::find(w).is_none();
     let all = Library::builtin().iter().chain(library.own());
-    all.filter(|s| (s.prefix.eq_ignore_ascii_case(first) || fits(s, first)) && words[1..].iter().all(|w| value::parse(w).is_none() && fits(s, w))).map(|s| (s, None)).collect()
+    all.filter(|s| (s.prefix.eq_ignore_ascii_case(first) || fits(s, first)) && words[1..].iter().all(|w| more(w) && fits(s, w))).map(|s| (s, None)).collect()
 }
 
 /// A symbol with its values in the order of its fields, or as `key=value`.
