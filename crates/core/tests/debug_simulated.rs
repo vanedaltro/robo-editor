@@ -105,7 +105,8 @@ impl Rig {
                 return t;
             }
             if let Event::Ended(why) = e {
-                panic!("ended while waiting for {what}: {why:?}");
+                let said: Vec<_> = self.world.try_iter().filter(|e| matches!(e, sim::Event::Line(_) | sim::Event::Ended(_))).collect();
+                panic!("ended while waiting for {what}: {why:?}, {said:?}");
             }
         }
         panic!("no {what} in a minute");

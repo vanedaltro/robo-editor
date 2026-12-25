@@ -379,6 +379,19 @@ impl Pins {
     }
 }
 
+/// Whether the program has ended. On macOS one that a debugger holds is the child of that
+/// debugger for the time being, so asking for it is an error, but it still runs.
+fn ended(child: &mut Child, held: bool) -> std::io::Result<Option<std::process::ExitStatus>> {
+    match child.try_wait() {
+        #[cfg(target_os = "macos")]
+        Err(e) if held && e.raw_os_error() == Some(libc::ECHILD) => Ok(None),
+        r => {
+            let _ = held;
+            r
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, tether: Option<&Tether>, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
     // The parts have power before the sketch starts, or its first words on the bus go unheard.
@@ -410,7 +423,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
     // Its time begins when it is loaded, which can take Windows a second. One that hangs
     // before that gets its steps all the same, and the warnings that come with them.
     let patience = Instant::now() + Duration::from_secs(5);
-    while !pins.lock().unwrap().loaded && !stop.load(Ordering::SeqCst) && child.0.try_wait()?.is_none() && Instant::now() < patience {
+    while !pins.lock().unwrap().loaded && !stop.load(Ordering::SeqCst) && ended(&mut child.0, leash.is_some())?.is_none() && Instant::now() < patience {
         std::thread::sleep(Duration::from_millis(1));
     }
     let mut known = 0;
@@ -419,7 +432,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
     // What the sketch reads from each pin.
     let mut levels: BTreeMap<u8, bool> = BTreeMap::new();
     if let Some(l) = &leash {
-        while !l.ready() && !stop.load(Ordering::SeqCst) && child.0.try_wait()?.is_none() {}
+        while !l.ready() && !stop.load(Ordering::SeqCst) && ended(&mut child.0, leash.is_some())?.is_none() {}
     }
     let (mut late, shared_pins) = (Vec::new(), pins.clone());
     let (mut next, mut ticks, mut paused) = (Instant::now(), 0u32, Duration::ZERO);
@@ -427,7 +440,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
         if stop.load(Ordering::SeqCst) || leash.as_ref().is_some_and(|l| l.cut()) {
             return Ok(Exit::Stopped);
         }
-        if let Some(status) = child.0.try_wait()? {
+        if let Some(status) = ended(&mut child.0, leash.is_some())? {
             let reason = leash.as_ref().and_then(|l| l.crash()).or(reader.join().ok().flatten());
             return Ok(if status.code() == Some(42) { Exit::Restart } else { Exit::Ended(reason.unwrap_or_else(|| crash(status))) });
         }
@@ -526,7 +539,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
         }
         let Some(l) = &mut leash else { continue };
         l.sent();
-        while !l.caught_up() && !l.cut() && !stop.load(Ordering::SeqCst) && !shared.lock().unwrap().restart && child.0.try_wait()?.is_none() {
+        while !l.caught_up() && !l.cut() && !stop.load(Ordering::SeqCst) && !shared.lock().unwrap().restart && ended(&mut child.0, leash.is_some())?.is_none() {
             if !l.stopped() {
                 continue;
             }
