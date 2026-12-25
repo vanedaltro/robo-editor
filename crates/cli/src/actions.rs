@@ -49,6 +49,7 @@ pub const STEP_OUT: u64 = 54;
 pub const PAUSE: u64 = 55;
 pub const STOP_DEBUG: u64 = 56;
 pub const WATCH: u64 = 57;
+pub const SHOW_SCREENS: u64 = 58;
 pub const ASK: u64 = 60;
 pub const ASK_PROBLEM: u64 = 61;
 pub const STOP_ASK: u64 = 62;
@@ -115,6 +116,7 @@ pub fn all() -> Vec<Action> {
         a(DEFINITION, "Go to the definition", "F12", &[function(12)]),
         a(HOVER, "Explain the name under the cursor", "Alt+H", &[alt('h')]),
         a(SHOW_CIRCUIT, "Circuit, or back to the code", "F2", &[function(2)]),
+        a(SHOW_SCREENS, "Displays and live pins, or back to the code", "Alt+D", &[alt('d')]),
         a(NEXT_PANEL, "Next panel", "F6", &[function(6)]),
         a(PORT, "Choose the port", "", &[]),
         a(BAUD, "Choose the monitor's speed (baud)", "", &[]),

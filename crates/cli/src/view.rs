@@ -31,6 +31,7 @@ pub const DEBUGGER: u64 = 210;
 /// The assistant asks before it does something.
 pub const QUESTION: u64 = 211;
 const TALK: u64 = 212;
+pub const SCREENS: u64 = 213;
 pub const OFFERS: u64 = 240;
 pub const ITEMS: u64 = 1_000;
 pub const PATHS: u64 = 100_000;
@@ -209,6 +210,10 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let views = match app.view {
         View::Code => vec![files(app), code(app)],
         View::Circuit => vec![drawing(app)],
+        View::Screens => {
+            app.show_screens();
+            vec![app.screens.view.node(SCREENS).with_id("code").with_border_title(RichText::plain(" Displays and pins "))]
+        }
     };
     let work = Node::row(2, views).with_id("work");
     let screen = Node::column(
@@ -563,6 +568,7 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
             keys
         }
         Some(CIRCUIT) => app.circuit_hints(),
+        Some(SCREENS) => app.screens_hints(),
         Some(SCOPE) => app.scope_hints(),
         Some(SLIDERS) => vec![
             ("↑↓", "Choose"),

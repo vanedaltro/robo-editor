@@ -4,6 +4,9 @@ use super::*;
 use crate::actions;
 use crate::stepping::State;
 use solder_core::debug::simulated;
+use solder_core::engine::Frame;
+use solder_core::live::Pin;
+use solder_core::spi::Picture;
 
 const LOOP: &str = "#include <Arduino.h>\nint speed = 1;\nint twice(int v) {\n  int doubled = v * 2;\n  return doubled;\n}\nvoid setup() { Serial.begin(115200); }\nvoid loop() {\n  speed = twice(speed) % 1000 + 1;\n  Serial.println(speed);\n  delay(5);\n}\n";
 
@@ -364,4 +367,56 @@ fn a_name_is_explained_in_the_status_line_and_in_full() {
     b.app.answer_hover(said, true, &b.session);
     b.settle();
     assert!(b.app.popup.open && b.screen().contains("function pinMode"), "{}", b.screen());
+}
+
+#[test]
+fn a_colour_display_is_drawn_with_half_blocks_or_dots() {
+    let mut b = Bench::sized(Template::Blink, 80, 24);
+    let tft = b.app.circuit.as_mut().unwrap().add(Kind::Tft, 4, -3);
+    b.alt('d');
+    assert!(b.app.view == View::Screens && b.screen().contains("F5 starts the simulation"));
+    // The upper half is white.
+    let picture = Picture { width: 128, pixels: (0..128 * 160).map(|i| if i < 128 * 80 { 0xffff } else { 0 }).collect(), brightness: 1. };
+    let mut frame = Frame::default();
+    frame.pictures.insert(tft, Arc::new(picture));
+    b.app.frame = Some(frame);
+    b.app.pins = [(2, Pin { high: true, volts: Some(3.3), ..Pin::default() })].into();
+    b.app.show(&mut b.session).unwrap();
+    let screen = b.screen();
+    assert!(screen.contains("▀▀▀▀") && screen.contains("Colour display") && screen.contains("GPIO2"), "{screen}");
+    b.keys("b");
+    let screen = b.screen();
+    assert!(!screen.contains("▀") && screen.contains("⣿⣿⣿"), "{screen}");
+    b.key(KeySymbol::Function(2));
+    assert_eq!(b.app.view, View::Code);
+}
+
+#[test]
+fn pasted_text_and_wide_characters_arrive_whole() {
+    let mut b = Bench::sized(Template::Blink, 80, 24);
+    b.input(InteractionInput::Paste { text: "// 電圧 é 🤖\r\nint a;\n".into() });
+    assert!(b.active_text().starts_with("// 電圧 é 🤖\nint a;\n// The LED"), "{}", b.active_text());
+    assert_eq!(b.caret(), (2, 0));
+    // The breakpoint column and the frame stay where they are beside wide characters.
+    let screen = b.screen();
+    assert!(screen.contains("1 │ // 電圧 é 🤖"), "{screen}");
+    b.control('s');
+    assert!(!b.app.buffers[0].dirty);
+}
+
+#[test]
+fn every_view_and_panel_survives_any_size() {
+    for (columns, rows) in [(40, 10), (12, 5), (1, 1), (200, 60), (80, 24)] {
+        let mut b = Bench::sized(Template::Blink, columns, rows);
+        for key in [2, 6, 6, 6, 6, 6, 6, 6, 6, 6, 2] {
+            b.key(KeySymbol::Function(key));
+        }
+        b.alt('d');
+        b.alt('d');
+        b.control('p');
+        b.key(KeySymbol::Escape);
+        b.app.act(actions::UNDO_ASK, &mut b.session).unwrap();
+        b.settle();
+        assert!(columns < 80 || b.screen().contains("The LED on the board"), "{}", b.screen());
+    }
 }

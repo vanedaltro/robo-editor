@@ -69,6 +69,10 @@ impl Bench {
         self.input(press(key));
     }
 
+    fn alt(&mut self, c: char) {
+        self.input(press_with(KeySymbol::Character(c), Modifiers::ALT));
+    }
+
     /// Types plain characters one by one, as a keyboard sends them.
     fn keys(&mut self, text: &str) {
         for c in text.chars() {

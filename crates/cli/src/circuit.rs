@@ -840,7 +840,7 @@ impl App {
     pub fn toggle_circuit(&mut self, session: &mut Session) -> Result<()> {
         self.finish_move();
         self.prompt = None;
-        self.view = if self.view == View::Circuit { View::Code } else { View::Circuit };
+        self.view = if self.view == View::Code { View::Circuit } else { View::Code };
         if self.view == View::Circuit && self.sheet.selected.is_none() {
             // Start at the board, where most wires begin.
             let board = self.circuit.as_ref().and_then(|c| c.board_part()).map(|p| p.id);

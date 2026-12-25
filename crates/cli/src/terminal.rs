@@ -23,15 +23,17 @@ pub fn depth(term: &str, colorterm: &str) -> ColorDepth {
     }
 }
 
-/// Fits the session to the terminal it runs in.
-pub fn suit(session: &mut Session) -> Result<(), Error> {
+/// Fits the session to the terminal it runs in. Returns the colours it has now.
+pub fn suit(session: &mut Session) -> Result<ColorDepth, Error> {
     let var = |name| std::env::var(name).unwrap_or_default();
     session.set_color_policy(ColorPolicy::new().with_no_color(NoColorPreference::Environment))?;
-    session.set_color_depth(depth(&var("TERM"), &var("COLORTERM")))?;
+    let depth = depth(&var("TERM"), &var("COLORTERM"));
+    session.set_color_depth(depth)?;
     // Copied text goes to the user's own clipboard, also through SSH.
     session.set_clipboard_export(true)?;
     // Input methods and screen magnifiers look for the terminal's own cursor.
-    session.set_terminal_caret(TerminalCaret::Follow)
+    session.set_terminal_caret(TerminalCaret::Follow)?;
+    Ok(if std::env::var_os("NO_COLOR").is_some() { ColorDepth::Monochrome } else { depth })
 }
 
 /// What went wrong while the editor had the screen, where nobody could read it.

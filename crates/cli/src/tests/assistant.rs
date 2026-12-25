@@ -88,10 +88,6 @@ impl Bench {
         (b, seen)
     }
 
-    fn alt(&mut self, c: char) {
-        self.input(press_with(KeySymbol::Character(c), Modifiers::ALT));
-    }
-
     fn wait_for(&mut self, what: &str, done: impl Fn(&App) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !done(&self.app) {

@@ -212,3 +212,17 @@ fn ten_thousand_lines_stay_quick() {
     // Far from good, but a build without optimisation on a busy computer.
     assert!(slowest < Duration::from_secs(1), "{slowest:?}");
 }
+
+#[test]
+fn a_new_size_of_the_window_is_followed() {
+    let mut t = Terminal::open((80, 24), &[], |_| {});
+    for (columns, rows) in [(140u16, 50u16), (30, 8), (100, 30)] {
+        let window = libc::winsize { ws_col: columns, ws_row: rows, ws_xpixel: 0, ws_ypixel: 0 };
+        unsafe { libc::ioctl(t.ours.as_raw_fd(), libc::TIOCSWINSZ, &window) };
+        // The last line, which holds the keys, is drawn at its new place.
+        t.until(&format!("\x1b[{rows};"));
+        t.quiet();
+    }
+    t.send("\x11");
+    assert!(t.end().0.success());
+}

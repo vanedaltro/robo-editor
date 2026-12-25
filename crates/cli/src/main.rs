@@ -19,6 +19,7 @@ mod panel;
 mod picker;
 mod projects;
 mod scope;
+mod screens;
 mod search;
 mod stepping;
 mod terminal;

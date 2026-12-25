@@ -9,6 +9,7 @@ use crate::language::Language;
 use crate::marks::Marks;
 use crate::panel::Scope;
 use crate::picker::{Item, Pick, Popup};
+use crate::screens::Shown;
 use crate::stepping::{Planned, Stepping};
 use crate::{projects, terminal, view};
 use anyhow::{Context as _, Result, bail};
@@ -68,6 +69,8 @@ pub enum View {
     /// The file tree and the text.
     Code,
     Circuit,
+    /// The simulated displays and the live pins.
+    Screens,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -219,6 +222,7 @@ pub struct App {
     pub view: View,
     pub circuit: Option<Circuit>,
     pub sheet: Sheet,
+    pub screens: Shown,
     pub knobs: Vec<Knob>,
     /// The slider the keys move.
     pub knob: usize,
@@ -311,7 +315,7 @@ pub fn run(project: Project, port: Option<String>, start: assistant::Start) -> R
 impl App {
     /// The editor from its first picture to its end.
     fn live(&mut self, session: &mut Session) -> Result<()> {
-        terminal::suit(session)?;
+        self.screens.dots = terminal::suit(session)? == termite::ColorDepth::Monochrome;
         view::prepare(session)?;
         self.show(session)?;
         self.focus_editor(session)?;
@@ -357,6 +361,7 @@ impl App {
             view: View::Code,
             circuit: None,
             sheet: Sheet::new(project.board),
+            screens: Shown::default(),
             knobs: Vec::new(),
             knob: 0,
             sliders: WidgetHandle::new(Sliders::default()),
@@ -579,6 +584,7 @@ impl App {
         let key = match self.view {
             View::Code => key,
             View::Circuit => view::CIRCUIT,
+            View::Screens => view::SCREENS,
         };
         Ok(session.focus(key)?)
     }
@@ -796,6 +802,10 @@ impl App {
                 } else {
                     self.focus_editor(session)?;
                 }
+            }
+            actions::SHOW_SCREENS => self.toggle_screens(session)?,
+            actions::FIND | actions::FIND_NEXT | actions::GO_TO_LINE if self.view == View::Screens => {
+                self.say("There is nothing to search here. F2 goes back to the code.", Tone::Hint);
             }
             actions::SHOW_CIRCUIT => self.toggle_circuit(session)?,
             actions::FOCUS_FILES => {
@@ -1017,6 +1027,7 @@ impl App {
             }
             WidgetOutcome::CustomMessage { .. } if key == view::PICKER => self.picker_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::QUESTION => self.question_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::SCREENS => self.screens_input(),
             WidgetOutcome::CustomMessage { .. } if key == view::DEBUGGER => self.debug_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::CIRCUIT => self.circuit_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SLIDERS => self.slider_input(session)?,
