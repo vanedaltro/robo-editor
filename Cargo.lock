@@ -5805,6 +5805,7 @@ dependencies = [
  "gpui_platform",
  "js-sys",
  "lsp-types",
+ "regex",
  "serde",
  "serde_json",
  "solder-core",

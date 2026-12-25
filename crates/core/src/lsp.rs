@@ -1,13 +1,18 @@
-//! Talks to a language server: clangd for C++ and sketches, rust-analyzer for Rust.
+//! Talks to a language server: clangd for C++ and sketches, rust-analyzer for Rust,
+//! slang-server or Verible for Verilog.
 //!
 //! Positions here count characters, as the editors and the pin checker do. The
 //! protocol counts UTF-16 units, so they are converted on the way in and out.
 
+mod clients;
 mod flags;
+
+pub use clients::Clients;
 
 use crate::diagnostics::Diagnostic;
 use crate::pins::Severity;
 use crate::project::{Kind, Project};
+use crate::syntax::Language;
 use crate::toolchain::kill_tree;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -77,6 +82,59 @@ pub enum Event {
     Diagnostics(PathBuf, Vec<Diagnostic>),
 }
 
+/// What a language server is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Server {
+    Cpp,
+    Rust,
+    Verilog,
+}
+
+impl Server {
+    /// The one for the project's programs.
+    fn of(project: &Project) -> Self {
+        if project.kind == Kind::Rust { Server::Rust } else { Server::Cpp }
+    }
+
+    pub fn reads(self, path: &Path) -> bool {
+        match self {
+            Server::Rust => extension(path) == "rs",
+            Server::Cpp => matches!(extension(path), "c" | "cc" | "cpp" | "h" | "hpp" | "ino"),
+            Server::Verilog => matches!(Language::by_name(path), Language::SystemVerilog | Language::Verilog),
+        }
+    }
+
+    /// The programs to look for, the better one first.
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Server::Cpp => &["clangd"],
+            Server::Rust => &["rust-analyzer"],
+            Server::Verilog => &["slang-server", "verible-verilog-ls"],
+        }
+    }
+
+    fn variable(self) -> &'static str {
+        match self {
+            Server::Cpp => "SOLDER_CLANGD",
+            Server::Rust => "SOLDER_RUST_ANALYZER",
+            Server::Verilog => "SOLDER_VERILOG_SERVER",
+        }
+    }
+
+    /// The program that the user wants instead.
+    fn chosen(self) -> Option<PathBuf> {
+        std::env::var_os(self.variable()).filter(|v| !v.is_empty()).map(Into::into)
+    }
+
+    /// What there is without it.
+    fn without(self) -> &'static str {
+        match self {
+            Server::Verilog => "Solder's own completion and checks for Verilog go on.",
+            _ => "Completion knows only Arduino functions and words in the open file.",
+        }
+    }
+}
+
 type Reply = Box<dyn FnOnce(Result<Value>) + Send>;
 
 struct Doc {
@@ -109,6 +167,7 @@ struct State {
 }
 
 struct Inner {
+    server: Server,
     project: Project,
     /// The server to use, instead of looking for one.
     program: Option<PathBuf>,
@@ -155,6 +214,7 @@ impl State {
         let language = match extension(path) {
             "rs" => "rust",
             "c" => "c",
+            _ if Server::Verilog.reads(path) => Language::by_name(path).name(),
             _ => "cpp",
         };
         self.notify("textDocument/didOpen", json!({ "textDocument":
@@ -199,12 +259,20 @@ impl Client {
     /// Like [`Client::start`], when the user's builds get more variables than
     /// Solder's own environment has. No language server gets them.
     pub fn start_for_builds_with(variables: Vec<(String, String)>, project: Project, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        let variable = if project.kind == Kind::Rust { "SOLDER_RUST_ANALYZER" } else { "SOLDER_CLANGD" };
-        Self::start_with(project, std::env::var_os(variable).filter(|v| !v.is_empty()).map(Into::into), None, variables, on_event)
+        let program = Server::of(&project).chosen();
+        Self::start_with(project, program, None, variables, on_event)
     }
 
     fn start_with(project: Project, program: Option<PathBuf>, pio: Option<PathBuf>, variables: Vec<(String, String)>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        let inner = Arc::new(Inner { project, program, pio, variables, state: Mutex::default(), wake: Condvar::new(), emit: Box::new(on_event) });
+        Self::launch(Server::of(&project), project, program, pio, variables, on_event)
+    }
+
+    fn start_server(server: Server, project: Project, program: Option<PathBuf>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self::launch(server, project, program, None, Vec::new(), on_event)
+    }
+
+    fn launch(server: Server, project: Project, program: Option<PathBuf>, pio: Option<PathBuf>, variables: Vec<(String, String)>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let inner = Arc::new(Inner { server, project, program, pio, variables, state: Mutex::default(), wake: Condvar::new(), emit: Box::new(on_event) });
         std::thread::spawn({
             let inner = inner.clone();
             move || supervise(&inner)
@@ -214,10 +282,7 @@ impl Client {
 
     /// Whether this project's server reads the file.
     pub fn handles(&self, path: &Path) -> bool {
-        match self.0.project.kind {
-            Kind::Rust => extension(path) == "rs",
-            _ => matches!(extension(path), "c" | "cc" | "cpp" | "h" | "hpp" | "ino"),
-        }
+        self.0.server.reads(path)
     }
 
     pub fn is_ready(&self) -> bool {
@@ -236,7 +301,7 @@ impl Client {
         }
         let first = old.is_none();
         // A new file belongs on the list, and a sketch's functions may be used before they are defined.
-        let relist = self.0.project.kind != Kind::Rust && old.is_none_or(|d| {
+        let relist = self.0.server == Server::Cpp && old.is_none_or(|d| {
             extension(path) == "ino" && crate::sim::declarations(&d.text) != crate::sim::declarations(text)
         });
         let doc = Doc { text: text.into(), version: old.map_or(1, |d| d.version + 1) };
@@ -433,16 +498,19 @@ struct Tool {
 
 /// The first candidate that really runs. Both tools often exist as a stand-in
 /// that only prints how to install the real one.
-fn detect(project: &Project, chosen: Option<&Path>) -> std::result::Result<Tool, Event> {
-    let rust = project.kind == Kind::Rust;
-    let name = if rust { "rust-analyzer" } else { "clangd" };
+fn detect(server: Server, project: &Project, chosen: Option<&Path>) -> std::result::Result<Tool, Event> {
+    if server == Server::Verilog {
+        return detect_verilog(chosen);
+    }
+    let rust = server == Server::Rust;
+    let name = server.names()[0];
     if let Some(program) = chosen {
         return match version(program, &project.root) {
             Ok(major) => Ok(Tool { name, program: program.into(), major }),
             Err(Some(toolchain)) => Err(no_toolchain(&toolchain)),
             Err(None) => Err(Event::Off {
                 why: format!("The chosen {name}, {}, does not run.", program.display()),
-                fix: format!("Correct SOLDER_{}, or remove it to let Solder look for {name}.", name.to_uppercase().replace('-', "_")),
+                fix: format!("Correct {}, or remove it to let Solder look for {name}.", server.variable()),
             }),
         };
     }
@@ -486,6 +554,31 @@ fn detect(project: &Project, chosen: Option<&Path>) -> std::result::Result<Tool,
     Err(Event::Off {
         why: format!("{why} Completion knows only Arduino functions and words in the open file."),
         fix: format!("{fix}. Then reopen the project."),
+    })
+}
+
+/// These do not agree on how to ask for a version, so the first one there is taken.
+fn detect_verilog(chosen: Option<&Path>) -> std::result::Result<Tool, Event> {
+    let server = Server::Verilog;
+    if let Some(program) = chosen {
+        let file = program.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let name = server.names().iter().find(|n| **n == file).copied().unwrap_or("The Verilog server");
+        return if program.is_file() {
+            Ok(Tool { name, program: program.into(), major: None })
+        } else {
+            Err(Event::Off {
+                why: format!("The chosen Verilog server, {}, does not exist. {}", program.display(), server.without()),
+                fix: format!("Correct {}, or remove it to let Solder look for one.", server.variable()),
+            })
+        };
+    }
+    let found = server.names().iter().find_map(|name| {
+        let program = crate::toolchain::find(&[name], &[".local/bin", "/opt/homebrew/bin", "/usr/local/bin"])?;
+        Some(Tool { name, program, major: None })
+    });
+    found.ok_or_else(|| Event::Off {
+        why: format!("No language server for Verilog is installed. {}", server.without()),
+        fix: "For checks of whole designs, install slang-server or verible-verilog-ls and put it on your PATH. Then reopen the project.".into(),
     })
 }
 
@@ -560,7 +653,7 @@ fn supervise(inner: &Arc<Inner>) {
             return;
         }
         inner.lock().reload = false;
-        let wait = match detect(&inner.project, inner.program.as_deref()) {
+        let wait = match detect(inner.server, &inner.project, inner.program.as_deref()) {
             Err(off) => {
                 (inner.emit)(off);
                 FOREVER
@@ -581,7 +674,7 @@ fn supervise(inner: &Arc<Inner>) {
                         crashes.push(Instant::now());
                         if crashes.len() > TRIES {
                             (inner.emit)(Event::Off {
-                                why: format!("{} stopped {} times in a row. Completion knows only Arduino functions and words in the open file.", tool.name, crashes.len()),
+                                why: format!("{} stopped {} times in a row. {}", tool.name, crashes.len(), inner.server.without()),
                                 fix: "Reopen the project to try again.".into(),
                             });
                             FOREVER
@@ -624,6 +717,8 @@ fn serve(inner: &Arc<Inner>, tool: &Tool) -> Result<()> {
             cmd.arg(format!("--query-driver={}", list.join(",")));
         }
         flags.real
+    } else if inner.server == Server::Verilog {
+        true
     } else {
         // esp-hal has no test harness, and a build folder of its own keeps
         // the server's checks from blocking the user's builds.
@@ -892,6 +987,14 @@ fn completions(items: &[Value], text: &str, at: Position) -> Vec<Completion> {
     found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     found.truncate(100);
     found.into_iter().map(|f| f.2).collect()
+}
+
+/// The server's offers, then what only Solder's own index knows.
+pub fn join(server: Vec<Completion>, own: Vec<Completion>) -> Vec<Completion> {
+    let name = |c: &Completion| c.insert.trim_end_matches(['(', ')']).to_string();
+    let names: std::collections::HashSet<String> = server.iter().map(name).collect();
+    let more = own.into_iter().filter(|c| !names.contains(&name(c)));
+    server.into_iter().chain(more).collect()
 }
 
 /// Whether the letters of `typed` appear in `name` in that order.

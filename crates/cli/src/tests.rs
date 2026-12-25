@@ -1,3 +1,4 @@
+mod circuits;
 mod commands;
 mod assistant;
 mod editor;

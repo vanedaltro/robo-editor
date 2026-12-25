@@ -1,0 +1,26 @@
+A Code model of XSPICE: `A1 in out model`
+B Source with a formula: `B1 n+ n- V={V(in)*2}`
+C Capacitor: `C1 n+ n- 10u`
+D Diode: `D1 anode cathode model`
+E Voltage controlled voltage source: `E1 n+ n- ctrl+ ctrl- gain`
+F Current controlled current source: `F1 n+ n- Vsense gain`
+G Voltage controlled current source: `G1 n+ n- ctrl+ ctrl- gain`
+H Current controlled voltage source: `H1 n+ n- Vsense resistance`
+I Current source: `I1 n+ n- 1m`. The current flows through it from n+ to n-
+J Junction FET: `J1 drain gate source model`
+K Coupled inductors: `K1 L1 L2 0.99`
+L Inductor: `L1 n+ n- 10m`
+M MOSFET: `M1 drain gate source bulk model W=1u L=1u`
+N Verilog-A model: `N1 nodes model`
+O Lossy line: `O1 in+ in- out+ out- model`
+P Coupled lines: `P1 inputs gnd outputs gnd model`
+Q Bipolar transistor: `Q1 collector base emitter model`
+R Resistor: `R1 n+ n- 4.7k`
+S Switch controlled by a voltage: `S1 n+ n- ctrl+ ctrl- model`
+T Line without loss: `T1 in+ in- out+ out- Z0=50 TD=10n`
+U Evenly spread RC line: `U1 n1 n2 common model L=1m`
+V Voltage source: `V1 n+ n- DC 5 AC 1 PULSE(0 5 0 1n 1n 1u 2u)`
+W Switch controlled by a current: `W1 n+ n- Vsense model`
+X Subcircuit: `X1 nodes name param=value`
+Y Single lossy line: `Y1 in gnd out gnd model`
+Z MESFET: `Z1 drain gate source model`

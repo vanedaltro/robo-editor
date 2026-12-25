@@ -41,6 +41,7 @@ pub const FILE_END: u64 = 35;
 pub const SAVE_ALL: u64 = 36;
 pub const DEFINITION: u64 = 40;
 pub const COMPLETE: u64 = 41;
+pub const OUTLINE: u64 = 42;
 pub const DEBUG: u64 = 50;
 pub const BREAKPOINT: u64 = 51;
 pub const STEP_OVER: u64 = 52;
@@ -121,6 +122,7 @@ pub fn all() -> Vec<Action> {
         a(GO_TO_LINE, "Go to line", "Ctrl+G", &[control('g')]),
         a(COMPLETE, "Complete the word", "F1", &[function(1), control(' '), (KeySymbol::Null, Modifiers::NONE)]),
         a(DEFINITION, "Go to the definition", "F12", &[function(12)]),
+        a(OUTLINE, "Outline of a Verilog or SPICE file", "Alt+O", &[alt('o')]),
         a(HOVER, "Explain the name under the cursor", "Alt+H", &[alt('h')]),
         a(SHOW_CIRCUIT, "Circuit, or back to the code", "F2", &[function(2)]),
         a(SHOW_SCREENS, "Displays and live pins, or back to the code", "Alt+D", &[alt('d')]),

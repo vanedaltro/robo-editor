@@ -1,0 +1,124 @@
+$display Prints a line
+$write Prints without a new line
+$monitor Prints a line whenever one of its values changes
+$monitoron Goes on with $monitor
+$monitoroff Pauses $monitor
+$strobe Prints a line at the end of this time step
+$displayb Prints a line in binary
+$displayh Prints a line in hexadecimal
+$displayo Prints a line in octal
+$writeb Prints in binary, without a new line
+$writeh Prints in hexadecimal, without a new line
+$finish Ends the simulation
+$stop Pauses the simulation
+$time The time now, as a whole number
+$realtime The time now, with its fraction
+$stime The lower 32 bits of the time
+$timeformat How %t prints a time
+$printtimescale Prints the time scale of a module
+$random A random number of 32 bits, with a sign
+$urandom A random number of 32 bits, without a sign
+$urandom_range A random number between two limits
+$dist_uniform Random numbers, evenly spread
+$dist_normal Random numbers around a mean
+$readmemh Fills a memory from a file with hexadecimal numbers
+$readmemb Fills a memory from a file with binary numbers
+$writememh Writes a memory to a file in hexadecimal
+$writememb Writes a memory to a file in binary
+$dumpfile Names the VCD file for the waveforms
+$dumpvars Which signals go into the VCD file
+$dumpon Goes on writing the VCD file
+$dumpoff Pauses writing the VCD file
+$dumpall Writes the value of every signal now
+$dumpflush Writes what is still in memory to the VCD file
+$dumplimit The largest size of the VCD file
+$fopen Opens a file
+$fclose Closes a file
+$fdisplay Prints a line to a file
+$fwrite Prints to a file without a new line
+$fstrobe $strobe to a file
+$fmonitor $monitor to a file
+$fgets Reads a line from a file
+$fgetc Reads a byte from a file
+$fscanf Reads values from a file by a format
+$sscanf Reads values from a text by a format
+$fread Reads bytes from a file into a memory
+$feof Whether the end of a file is reached
+$fflush Writes what is still in memory to a file
+$fseek Goes to a place in a file
+$ftell The place in a file
+$rewind Goes back to the start of a file
+$ferror What went wrong with a file
+$ungetc Puts a byte back into a file
+$sformat Writes text into a variable
+$sformatf Makes a text from a format and values
+$swrite Writes text into a variable
+$signed The same bits, read as a number with a sign
+$unsigned The same bits, read as a number without a sign
+$clog2 Bits needed to count to n: the logarithm to base 2, rounded up
+$bits How many bits a type or expression has
+$size How many elements a dimension has
+$left The left bound of a dimension
+$right The right bound of a dimension
+$low The lowest index of a dimension
+$high The highest index of a dimension
+$increment 1 if the left bound is the higher one, else -1
+$dimensions How many dimensions an array has
+$unpacked_dimensions How many unpacked dimensions an array has
+$typename The name of a type as text
+$cast Converts between types, and tells whether that works
+$isunknown Whether any bit is x or z
+$onehot Whether exactly one bit is 1
+$onehot0 Whether at most one bit is 1
+$countones How many bits are 1
+$countbits How many bits have one of the given values
+$rose Whether the lowest bit rose since the last clock
+$fell Whether the lowest bit fell since the last clock
+$stable Whether the value stayed the same since the last clock
+$changed Whether the value changed since the last clock
+$past The value some clocks ago
+$sampled The value as assertions see it
+$info Prints a note with its place in the code
+$warning Prints a warning with its place in the code
+$error Prints an error with its place in the code
+$fatal Prints an error and ends the simulation
+$assertoff Pauses assertions
+$asserton Goes on with assertions
+$assertkill Ends assertions that are still running
+$test$plusargs Whether the simulator was started with this + option
+$value$plusargs Reads a value from a + option
+$system Runs a command of the operating system
+$rtoi Cuts a real number to an integer
+$itor Turns an integer into a real number
+$realtobits The 64 bits of a real number
+$bitstoreal The real number of 64 bits
+$shortrealtobits The 32 bits of a short real number
+$bitstoshortreal The short real number of 32 bits
+$abstime The time now in seconds, for analog models
+$ln Natural logarithm
+$log10 Logarithm to base 10
+$exp e to the power of x
+$sqrt Square root
+$pow x to the power of y
+$floor Rounds down
+$ceil Rounds up
+$sin Sine
+$cos Cosine
+$tan Tangent
+$asin Arc sine
+$acos Arc cosine
+$atan Arc tangent
+$atan2 Arc tangent of y / x in the right quadrant
+$hypot Length of the diagonal of x and y
+$sinh Hyperbolic sine
+$cosh Hyperbolic cosine
+$tanh Hyperbolic tangent
+$setup Checks that data is stable before the clock
+$hold Checks that data stays stable after the clock
+$setuphold Checks setup and hold together
+$recovery Checks the time from the end of a reset to the clock
+$removal Checks the time from the clock to the end of a reset
+$recrem Checks recovery and removal together
+$width Checks the length of a pulse
+$period Checks the time between two edges
+$skew Checks the time between two signals

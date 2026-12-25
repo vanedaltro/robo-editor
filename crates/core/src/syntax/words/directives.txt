@@ -1,0 +1,24 @@
+`include Puts another file here: `include "defs.vh"
+`define Gives text a name: `define WIDTH 8
+`undef Forgets a name made with `define
+`undefineall Forgets all names made with `define
+`ifdef The following only if the name is defined
+`ifndef The following only if the name is not defined
+`elsif Another name, if none before was defined
+`else If none of the names was defined
+`endif Ends `ifdef and `ifndef
+`timescale Unit and step of time: `timescale 1ns / 1ps
+`default_nettype The type of a net without a declaration. With none, that is an error
+`resetall Back to the settings at the start
+`celldefine The following modules are library cells
+`endcelldefine Ends `celldefine
+`unconnected_drive What unconnected inputs read
+`nounconnected_drive Ends `unconnected_drive
+`line Sets the line number for messages
+`pragma A setting for one tool
+`begin_keywords Chooses whose keywords are reserved
+`end_keywords Ends `begin_keywords
+`default_discipline The discipline of a net without one
+`default_transition The rise and fall time when none is given
+`__FILE__ The name of this file
+`__LINE__ The number of this line

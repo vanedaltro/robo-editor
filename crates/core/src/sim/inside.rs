@@ -17,7 +17,7 @@ pub struct Program(Vec<(String, String)>);
 /// Checks the code of a project, and returns the mistakes in it.
 pub fn compile(project: &Project) -> Result<Program, Vec<Diagnostic>> {
     let fault = |path: PathBuf, line, column, message| Diagnostic { path, line, column, severity: Severity::Error, message };
-    if matches!(project.kind, Kind::Rust | Kind::EspIdf) {
+    if matches!(project.kind, Kind::Rust | Kind::EspIdf | Kind::Hardware) {
         let text = "Here only Arduino C++ sketches can be simulated. The desktop app also runs Rust programs that use esp-hal.";
         return Err(vec![fault(project.main_file().unwrap_or(project.root.clone()), 0, 0, text.into())]);
     }

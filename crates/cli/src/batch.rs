@@ -7,7 +7,8 @@ use solder_core::debug;
 use solder_core::diagnostics::{self, Diagnostic, Severity};
 use solder_core::engine::Frame;
 use solder_core::pins::{self, Report};
-use solder_core::project::Project;
+use solder_core::index::Index;
+use solder_core::project::{Kind, Project};
 use solder_core::serial::{self, Link};
 use solder_core::setup;
 use solder_core::sim::{self, Simulation, Unavailable};
@@ -70,11 +71,15 @@ pub fn word(severity: Severity) -> &'static str {
 pub fn check(project: &Project) -> Result<bool> {
     let report = pins::analyze(&project.sources(), project.board);
     let circuit = Circuit::load(&project.root, project.board)?;
-    let found = problems(&report, &[], Some(&circuit), project);
+    let mut index = Index::default();
+    index.refresh(project, Vec::new());
+    let found = problems(&report, &index.problems(), Some(&circuit), project);
     for p in &found {
         println!("{} [{}]", p.text(&project.root), word(p.severity));
     }
-    if found.is_empty() {
+    if found.is_empty() && project.kind == Kind::Hardware {
+        println!("No mistakes found in the circuit files.");
+    } else if found.is_empty() {
         println!("No wiring or pin problems found for {}.", project.board.name);
     }
     Ok(!found.iter().any(|p| p.severity == Severity::Error))
@@ -153,6 +158,9 @@ pub fn finish<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T> {
 }
 
 pub fn build(project: &Project, action: Action, port: Option<String>) -> Result<bool> {
+    if let Some(why) = project.kind.no_program() {
+        bail!("{why}");
+    }
     match toolchain::steps(project, project.board, action, port.as_deref()) {
         Ok(steps) if action == Action::Upload => flash(steps, &project.root),
         Ok(steps) => run_steps(steps, &project.root),

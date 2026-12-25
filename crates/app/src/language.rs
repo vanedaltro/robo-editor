@@ -1,5 +1,5 @@
-//! Joins the project's language server with what Solder itself knows about pins
-//! and Arduino functions, and keeps the server up to date with unsaved text.
+//! Joins the project's language servers with what Solder itself knows about pins,
+//! Arduino functions and circuit files, and keeps them up to date with unsaved text.
 
 use crate::assist::{Assist, describe_pin};
 use crate::log::Tone;
@@ -19,16 +19,19 @@ use lsp_types::{
     Documentation, Hover, HoverContents, LocationLink, MarkupContent, MarkupKind, Range, TextEdit,
 };
 use solder_core::diagnostics::Diagnostic;
-use solder_core::lsp::{self, Client, Item, Pending, Position, Span};
+use solder_core::index::Index;
+use solder_core::lsp::{self, Clients, Item, Pending, Position, Server, Span, Target};
 use solder_core::project::Kind;
+use solder_core::syntax::{self, edit};
 use solder_core::{api, source};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-actions!(solder, [Definition]);
+actions!(solder, [Definition, Comment]);
 
 /// After this the editor shows what Solder knows without the server.
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -41,9 +44,14 @@ pub enum Status {
 }
 
 pub struct Language {
-    client: Rc<RefCell<Option<Client>>>,
+    clients: Rc<RefCell<Option<Clients>>>,
     pub status: Status,
-    /// What the server reports, by file.
+    /// The same for Verilog, whose server starts with the first such file.
+    pub verilog: Status,
+    /// What Solder itself knows about Verilog and SPICE files, and what is wrong in them.
+    pub index: Arc<Mutex<Index>>,
+    pub own: Vec<Diagnostic>,
+    /// What the servers report, by file.
     found: HashMap<PathBuf, Vec<Diagnostic>>,
     /// Reasons already shown, so that each appears once.
     told: HashSet<String>,
@@ -52,20 +60,37 @@ pub struct Language {
 
 impl Language {
     pub fn new() -> Self {
-        Self { client: Rc::default(), status: Status::Starting, found: HashMap::new(), told: HashSet::new(), events: Task::ready(()) }
+        Self {
+            clients: Rc::default(),
+            status: Status::Starting,
+            verilog: Status::Starting,
+            index: Arc::default(),
+            own: Vec::new(),
+            found: HashMap::new(),
+            told: HashSet::new(),
+            events: Task::ready(()),
+        }
     }
 
     pub fn stop(&mut self) {
-        self.client.borrow_mut().take();
+        self.clients.borrow_mut().take();
         self.found.clear();
+        self.own.clear();
+        self.index = Arc::default();
+        self.verilog = Status::Starting;
         self.events = Task::ready(());
         self.status = Status::Starting;
     }
 
-    pub fn with(&self, act: impl FnOnce(&Client)) {
-        if let Some(c) = &*self.client.borrow() {
+    pub fn with(&self, act: impl FnOnce(&Clients)) {
+        if let Some(c) = &*self.clients.borrow() {
             act(c);
         }
+    }
+
+    /// Forgets what one server said, as another, or other flags, may see the code differently.
+    fn forget(&mut self, server: Server) {
+        self.found.retain(|path, _| !server.reads(path));
     }
 }
 
@@ -84,9 +109,12 @@ fn markdown(value: String) -> MarkupContent {
 }
 
 /// Completion, hover and definitions for one file.
-struct Smart {
+#[derive(Clone)]
+pub struct Smart {
     assist: Assist,
-    client: Rc<RefCell<Option<Client>>>,
+    clients: Rc<RefCell<Option<Clients>>>,
+    /// Only for Verilog and SPICE, which have nothing to do with Arduino.
+    index: Option<Arc<Mutex<Index>>>,
     path: PathBuf,
 }
 
@@ -97,18 +125,18 @@ impl Smart {
         &self,
         text: &str,
         cx: &App,
-        question: impl Fn(&Client, Box<dyn FnOnce(Result<T>) + Send>) -> Pending + 'static,
+        question: impl Fn(&Clients, Box<dyn FnOnce(Result<T>) + Send>) -> Pending + 'static,
     ) -> LocalBoxFuture<'static, Option<T>> {
-        if let Some(c) = &*self.client.borrow() {
+        if let Some(c) = &*self.clients.borrow() {
             c.sync(&self.path, text);
         }
-        let (client, clock) = (self.client.clone(), cx.background_executor().clone());
+        let (clients, clock, path) = (self.clients.clone(), cx.background_executor().clone(), self.path.clone());
         let timer = clock.timer(PATIENCE);
         let answer = async move {
             loop {
                 let (tx, rx) = oneshot::channel();
                 // Dropped with this future, which cancels the question.
-                let _pending = question(client.borrow().as_ref().filter(|c| c.is_ready())?, Box::new(move |r| drop(tx.send(r))));
+                let _pending = question(clients.borrow().as_ref().filter(|c| c.is_ready(&path))?, Box::new(move |r| drop(tx.send(r))));
                 if let Ok(answer) = rx.await.ok()? {
                     return Some(answer);
                 }
@@ -119,6 +147,30 @@ impl Smart {
             match select(Box::pin(answer), timer).await {
                 Either::Left((answer, _)) => answer,
                 _ => None,
+            }
+        })
+    }
+
+    /// Asks Solder's own index, away from the window, because files can be long.
+    fn look<T: Send + 'static>(&self, index: &Arc<Mutex<Index>>, text: String, cx: &App, question: impl FnOnce(&Index, &Path) -> T + Send + 'static) -> Task<T> {
+        let (index, path) = (index.clone(), self.path.clone());
+        cx.background_executor().spawn(async move {
+            let mut index = index.lock().unwrap_or_else(|e| e.into_inner());
+            index.update(&path, &text);
+            question(&index, &path)
+        })
+    }
+
+    /// Where the name at `at` comes from. The server knows more, if there is one.
+    fn find(&self, text: &str, at: Position, cx: &App) -> Task<Vec<Target>> {
+        let path = self.path.clone();
+        let answer = self.ask(text, cx, move |c, reply| c.definition(&path, at, reply));
+        let own = self.index.as_ref().map(|i| self.look(i, text.into(), cx, move |i, path| i.definition(path, at)));
+        cx.spawn(async move |_| {
+            let found = answer.await.unwrap_or_default();
+            match own {
+                Some(own) if found.is_empty() => own.await,
+                _ => found,
             }
         })
     }
@@ -146,6 +198,34 @@ fn worth_completing(text: &str, offset: usize) -> bool {
     }
 }
 
+fn shown(c: lsp::Completion) -> CompletionItem {
+    CompletionItem {
+        label: c.label,
+        kind: Some(match c.kind {
+            Item::Function => CompletionItemKind::FUNCTION,
+            Item::Variable => CompletionItemKind::VARIABLE,
+            Item::Type => CompletionItemKind::CLASS,
+            Item::Constant => CompletionItemKind::CONSTANT,
+            Item::Keyword => CompletionItemKind::KEYWORD,
+            Item::File => CompletionItemKind::FILE,
+            Item::Other => CompletionItemKind::TEXT,
+        }),
+        detail: (!c.detail.is_empty()).then_some(c.detail),
+        documentation: (!c.doc.is_empty()).then(|| Documentation::MarkupContent(markdown(c.doc))),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range: range(&c.span), new_text: c.insert })),
+        ..Default::default()
+    }
+}
+
+/// Whether the word before the caret is one of the offers already. Enter should
+/// then start a new line, as after `begin`, and not choose from a list.
+fn is_whole(before: &str, offers: &[lsp::Completion]) -> bool {
+    offers.iter().any(|c| {
+        let length = c.span.end.column.saturating_sub(c.span.start.column) as usize;
+        length == c.insert.chars().count() && before.ends_with(&c.insert)
+    })
+}
+
 /// The server's items with Solder's notes, then the Arduino functions it does not list.
 fn merge(server: Vec<lsp::Completion>, basic: Vec<CompletionItem>, receiver: &str, note: impl Fn(&str) -> Option<String>) -> Vec<CompletionItem> {
     if server.is_empty() {
@@ -156,22 +236,7 @@ fn merge(server: Vec<lsp::Completion>, basic: Vec<CompletionItem>, receiver: &st
         let name = c.insert.trim_end_matches(['(', ')']);
         let doc = [note(&format!("{receiver}{name}")).unwrap_or_default(), c.doc].into_iter().filter(|d| !d.is_empty()).collect::<Vec<_>>();
         names.insert(name.to_string());
-        CompletionItem {
-            label: c.label,
-            kind: Some(match c.kind {
-                Item::Function => CompletionItemKind::FUNCTION,
-                Item::Variable => CompletionItemKind::VARIABLE,
-                Item::Type => CompletionItemKind::CLASS,
-                Item::Constant => CompletionItemKind::CONSTANT,
-                Item::Keyword => CompletionItemKind::KEYWORD,
-                Item::File => CompletionItemKind::FILE,
-                Item::Other => CompletionItemKind::TEXT,
-            }),
-            detail: (!c.detail.is_empty()).then_some(c.detail),
-            documentation: (!doc.is_empty()).then(|| Documentation::MarkupContent(markdown(doc.join("\n\n")))),
-            text_edit: Some(CompletionTextEdit::Edit(TextEdit { range: range(&c.span), new_text: c.insert })),
-            ..Default::default()
-        }
+        shown(lsp::Completion { doc: doc.join("\n\n"), ..c })
     }).collect();
     if receiver.is_empty() {
         items.extend(basic.into_iter().filter(|b| b.kind == Some(CompletionItemKind::FUNCTION) && !names.contains(&b.label)));
@@ -189,6 +254,21 @@ impl CompletionProvider for Smart {
         cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         let source = text.to_string();
+        if let Some(index) = &self.index {
+            let (path, at) = (self.path.clone(), place(text.offset_to_position(offset)));
+            // The index knows where words can stand, so it also decides when the list opens.
+            let own = self.look(index, source.clone(), cx, move |i, path| i.completion(path, at));
+            let answer = self.ask(&source, cx, move |c, reply| c.completion(&path, at, reply));
+            let typing = trigger.trigger_kind != CompletionTriggerKind::INVOKED;
+            return cx.spawn(async move |_| {
+                let mut own = own.await;
+                if typing && is_whole(&source[..offset], &own) {
+                    own.clear();
+                }
+                let server = if own.is_empty() { Vec::new() } else { answer.await.unwrap_or_default() };
+                Ok(CompletionResponse::Array(lsp::join(server, own).into_iter().map(shown).collect()))
+            });
+        }
         if trigger.trigger_kind != CompletionTriggerKind::INVOKED && !worth_completing(&source, offset) {
             return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         }
@@ -221,16 +301,29 @@ impl CompletionProvider for Smart {
     }
 
     fn is_completion_trigger(&self, offset: usize, new_text: &str, cx: &mut App) -> bool {
+        if self.index.is_some() {
+            return new_text.chars().count() == 1 && new_text.chars().all(|c| c.is_alphanumeric() || "_$`.:".contains(c));
+        }
         self.assist.is_completion_trigger(offset, new_text, cx) || matches!(new_text, ":" | ">" | "<" | "\"" | "/")
     }
 }
 
 impl HoverProvider for Smart {
     fn hover(&self, text: &Rope, offset: usize, window: &mut Window, cx: &mut App) -> Task<Result<Option<Hover>>> {
-        let basic = self.assist.hover(text, offset, window, cx);
         let at = place(text.offset_to_position(offset));
         let path = self.path.clone();
         let answer = self.ask(&text.to_string(), cx, move |c, reply| c.hover(&path, at, reply));
+        if let Some(index) = &self.index {
+            let own = self.look(index, text.to_string(), cx, move |i, path| i.hover(path, at));
+            return cx.spawn(async move |_| {
+                let found = match answer.await.flatten() {
+                    Some(h) => Some(h),
+                    None => own.await,
+                };
+                Ok(found.map(|h| Hover { contents: HoverContents::Markup(markdown(h.text)), range: h.span.as_ref().map(range) }))
+            });
+        }
+        let basic = self.assist.hover(text, offset, window, cx);
         cx.spawn(async move |_| {
             let (basic, server) = (basic.await?, answer.await.flatten());
             let Some(server) = server else { return Ok(basic) };
@@ -251,11 +344,9 @@ impl HoverProvider for Smart {
 
 impl DefinitionProvider for Smart {
     fn definitions(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut App) -> Task<Result<Vec<LocationLink>>> {
-        let at = place(text.offset_to_position(offset));
-        let path = self.path.clone();
-        let answer = self.ask(&text.to_string(), cx, move |c, reply| c.definition(&path, at, reply));
+        let answer = self.find(&text.to_string(), place(text.offset_to_position(offset)), cx);
         cx.spawn(async move |_| {
-            let found = answer.await.unwrap_or_default().into_iter().filter_map(|t| {
+            let found = answer.await.into_iter().filter_map(|t| {
                 let range = range(&t.span);
                 Some(LocationLink {
                     origin_selection_range: None,
@@ -280,29 +371,34 @@ impl Workspace {
         }
         let Some(project) = self.project.clone() else { return };
         let (tx, mut rx) = unbounded();
-        let client = Client::start_for_builds_with(self.rest.kept.clone(), project, move |e| drop(tx.unbounded_send(e)));
-        *self.language.client.borrow_mut() = Some(client);
+        let client = Clients::start(self.rest.kept.clone(), project, move |s, e| drop(tx.unbounded_send((s, e))));
+        *self.language.clients.borrow_mut() = Some(client);
         for ix in 0..self.tabs.len() {
             self.sync_language(ix, cx);
         }
         self.language.events = cx.spawn_in(window, async move |this, cx| {
-            while let Some(event) = rx.next().await {
-                if this.update_in(cx, |this, window, cx| this.on_language(event, window, cx)).is_err() {
+            while let Some((server, event)) = rx.next().await {
+                if this.update_in(cx, |this, window, cx| this.on_language(server, event, window, cx)).is_err() {
                     return;
                 }
             }
         });
     }
 
-    fn on_language(&mut self, event: lsp::Event, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_language(&mut self, from: Server, event: lsp::Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             lsp::Event::Ready { server, real } => {
-                // Another server, or other flags, may see the code differently.
-                self.language.found.clear();
-                self.language.status = Status::On { server, real };
+                self.language.forget(from);
+                let status = Status::On { server, real };
+                if from == Server::Verilog { self.language.verilog = status } else { self.language.status = status }
+            }
+            // Solder's own help goes on, so this only shows where the user asks for it.
+            lsp::Event::Off { why, fix } if from == Server::Verilog => {
+                self.language.forget(from);
+                self.language.verilog = Status::Off { why, fix };
             }
             lsp::Event::Off { why, fix } => {
-                self.language.found.clear();
+                self.language.forget(from);
                 if self.language.told.insert(why.clone()) {
                     window.push_notification(Notification::warning(format!("{why} {fix}")), cx);
                 }
@@ -327,15 +423,29 @@ impl Workspace {
         self.language.with(|c| c.sync(&tab.path, &tab.editor.read(cx).value()));
     }
 
-    /// The server's findings, except on lines where the last build already reported something.
+    /// The findings of the servers and of Solder itself, except on lines where the
+    /// last build, or a server, already reported something.
     pub fn live_problems(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.language.found.values().flatten()
+        let found = &self.language.found;
+        let own = self.language.own.iter().filter(|d| !found.get(&d.path).is_some_and(|f| f.iter().any(|f| f.line == d.line)));
+        found.values().flatten().chain(own)
             .filter(|d| !self.compiler.iter().any(|c| c.path == d.path && c.line == d.line))
     }
 
+    pub fn smart(&self, path: &Path) -> Smart {
+        let circuit = syntax::Language::by_name(path).is_hardware();
+        Smart {
+            assist: Assist(self.facts.clone()),
+            clients: self.language.clients.clone(),
+            index: circuit.then(|| self.language.index.clone()),
+            path: path.into(),
+        }
+    }
+
     /// Gives an editor completion, hover and Ctrl-click.
-    pub fn connect_language(this: WeakEntity<Self>, assist: Assist, language: &Language, path: &Path, editor: &mut EditorState) {
-        let smart = Rc::new(Smart { assist, client: language.client.clone(), path: path.into() });
+    pub fn connect_language(this: WeakEntity<Self>, smart: Smart, editor: &mut EditorState) {
+        let own = smart.path.clone();
+        let smart = Rc::new(smart);
         let lsp = editor.lsp_mut();
         lsp.completion_provider = Some(smart.clone());
         lsp.hover_provider = Some(smart.clone());
@@ -345,7 +455,6 @@ impl Workspace {
         lsp.set_completion_highlighter(Rc::new(|query, item| {
             highlight_characters(query.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""), item)
         }));
-        let own = path.to_path_buf();
         lsp.show_document = Some(Rc::new(move |params, window, cx| {
             let Some(path) = lsp::path_of(params.uri.as_str()).filter(|p| *p != own) else { return false };
             let at = params.selection.map(|s| (s.start.line, s.start.character));
@@ -360,6 +469,19 @@ impl Workspace {
 
     pub fn go_to_definition(&mut self, _: &Definition, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab().filter(|_| !self.show_circuit) else { return };
+        const NOTHING: &str = "No definition found here. Put the cursor on a name and press F12.";
+        if tab.language.is_hardware() {
+            let editor = tab.editor.read(cx);
+            let answer = self.smart(&tab.path).find(&editor.value(), place(editor.cursor_position()), cx);
+            return cx.spawn_in(window, async move |this, cx| {
+                let found = answer.await;
+                let _ = this.update_in(cx, |this, window, cx| match found.first() {
+                    Some(t) => this.open_file(&t.path, Some((t.span.start.line, t.span.start.column)), window, cx),
+                    None => window.push_notification(Notification::info(NOTHING), cx),
+                });
+            })
+            .detach();
+        }
         match &self.language.status {
             Status::Off { why, fix } => {
                 let text = format!("{why} {fix}");
@@ -381,7 +503,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match answer {
                 Ok(Ok(found)) => match found.first() {
                     Some(t) => this.open_file(&t.path, Some((t.span.start.line, t.span.start.column)), window, cx),
-                    None => window.push_notification(Notification::info("No definition found here. Put the cursor on a name and press F12."), cx),
+                    None => window.push_notification(Notification::info(NOTHING), cx),
                 },
                 _ => this.notify_error("The language server did not answer. Try again in a moment.", window, cx),
             });
@@ -389,8 +511,38 @@ impl Workspace {
         .detach();
     }
 
+    pub fn toggle_comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().filter(|t| !self.show_circuit && !t.read_only) else { return };
+        let language = tab.language;
+        tab.editor.update(cx, |e, cx| {
+            let chosen = e.selected_range();
+            let Some((range, new)) = edit::toggle_comment(language, &e.value(), chosen.start..chosen.end) else { return };
+            // The lines stay chosen, so that the same keys undo it.
+            let after = if chosen.is_empty() {
+                let at = (chosen.start + new.len()).saturating_sub(range.len()).clamp(range.start, range.start + new.len());
+                at..at
+            } else {
+                range.start..range.start + new.len()
+            };
+            e.set_selected_range(range, cx);
+            e.replace(new, window, cx);
+            e.set_selected_range(after, cx);
+        });
+    }
+
+    /// The language of the file on screen, if Solder helps with it by itself.
+    fn circuit_language(&self) -> Option<syntax::Language> {
+        self.active_tab().filter(|_| !self.show_circuit).map(|t| t.language).filter(|l| l.is_hardware())
+    }
+
     /// A few words for the status bar.
     pub fn language_label(&self) -> &'static str {
+        if self.circuit_language().is_some() || self.is_circuit_project() {
+            return match self.language.verilog {
+                Status::On { server, .. } if self.circuit_language().is_none_or(|l| l != syntax::Language::Spice) => server,
+                _ => "Solder's own checks",
+            };
+        }
         match self.language.status {
             Status::Starting => "Completion starting",
             Status::On { server: "clangd", real: false } => "clangd with simulator headers",
@@ -399,9 +551,24 @@ impl Workspace {
         }
     }
 
+    fn is_circuit_project(&self) -> bool {
+        self.project.as_ref().is_some_and(|p| p.kind == Kind::Hardware)
+    }
+
+    fn explain_circuits(&self) -> String {
+        let own = "Solder itself completes names and marks mistakes that are certain, such as a missing end or an unknown model.";
+        let digital = matches!(self.circuit_language(), Some(syntax::Language::Verilog | syntax::Language::SystemVerilog));
+        match &self.language.verilog {
+            Status::On { server, .. } if digital => format!("{server} checks your design. {own}"),
+            Status::Off { fix, .. } if digital => format!("{own} {fix}"),
+            _ => own.into(),
+        }
+    }
+
     pub fn explain_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.project.as_ref().map(|p| p.kind);
         let text = match &self.language.status {
+            _ if self.circuit_language().is_some() || self.is_circuit_project() => self.explain_circuits(),
             Status::Starting => "The language server is starting. Until then, completion knows Arduino functions and words in the open file.".into(),
             Status::On { server, real: false } if kind == Some(Kind::PlatformIo) => format!(
                 "{server} checks your code against Solder's simulator headers. Build the project once and it uses your real libraries."),
@@ -411,7 +578,8 @@ impl Workspace {
             Status::Off { why, fix } => format!("{why} {fix}"),
         };
         window.push_notification(Notification::info(text), cx);
-        if self.bottom != BottomTab::Problems && matches!(self.language.status, Status::On { .. }) {
+        let circuits = self.circuit_language().is_some();
+        if self.bottom != BottomTab::Problems && (circuits || matches!(self.language.status, Status::On { .. })) {
             self.bottom = BottomTab::Problems;
         }
         cx.notify();
@@ -433,6 +601,17 @@ mod tests {
     }
 
     #[test]
+    fn a_word_that_is_complete_needs_no_list() {
+        let offer = |insert: &str, from, to| lsp::Completion {
+            label: insert.into(), detail: String::new(), doc: String::new(), kind: Item::Keyword, insert: insert.into(),
+            span: Position { line: 0, column: from }..Position { line: 0, column: to },
+        };
+        assert!(is_whole("é begin", &[offer("begin", 2, 7)]));
+        assert!(!is_whole("é begi", &[offer("begin", 2, 6)]));
+        assert!(!is_whole("u(.", &[offer("clk", 3, 3)]) && !is_whole("", &[offer("clk", 0, 0)]));
+    }
+
+    #[test]
     fn server_items_carry_solders_notes_and_arduino_functions_stay() {
         let span = Position { line: 0, column: 7 }..Position { line: 0, column: 9 };
         let item = |insert: &str| lsp::Completion {
@@ -445,6 +624,10 @@ mod tests {
         let note = |name: &str| api::lookup(name).map(|a| a.doc.to_string());
         let items = merge(vec![item("begin(")], Vec::new(), "Serial.", note);
         assert!(doc(&items[0]).starts_with("Opens the serial port.") && doc(&items[0]).ends_with("From the header."));
+
+        let joined = lsp::join(vec![item("clk"), item("count(")], vec![item("count"), item("clear")]);
+        assert_eq!(joined.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["clk", "count(", "clear"]);
+        assert_eq!(doc(&shown(joined[0].clone())), "From the header.");
 
         let basic = |label: &str, kind| CompletionItem { label: label.into(), kind: Some(kind), ..Default::default() };
         let basics = || vec![

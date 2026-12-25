@@ -19,8 +19,9 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 ## Simulate the whole robot
 
 - **Your real code.** Arduino C++ and esp-hal Rust are compiled for your computer and run against a circuit solver.
+- **Your real libraries.** The Arduino libraries that a sketch uses are compiled too, and talk to simulated I2C and SPI parts.
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
-- **A full parts box.** Resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, light, distance and motion sensors, OLED displays and buzzers.
+- **A full parts box.** Resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, light, distance and motion sensors, OLED and colour displays, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:
 
 > GPIO25 drives this motor directly. A pin gives 40 mA at most and a motor takes far more. Use a transistor or motor driver.
@@ -42,7 +43,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 | **Second ESP32 as the instrument** | A spare board measures real wires: pulses from about 1 µs, voltages at up to 250,000 samples a second |
 | **Live pins** | Levels, volts and PWM on the board drawing, from the simulation, a second ESP32 or the robot itself |
 | **What is on this board?** | Chip, revision, flash and radio of the board you plugged in, and the I2C parts connected to it |
-| **Debugger** | Breakpoints, stepping, call stack, threads and watches over JTAG |
+| **Debugger** | Breakpoints, stepping, call stack, threads and watches. In the simulator the code, circuit and motors stop together, without extra hardware. On a real chip it works over JTAG |
 | **Plain error messages** | Brownouts, watchdog resets and failed uploads are explained under the original text |
 
 ## Bring an assistant
