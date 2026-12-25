@@ -412,7 +412,7 @@ pub fn run_with(more: Vec<(String, String)>, steps: Vec<Step>, dir: PathBuf, on_
     Running { cancelled, thread: Some(thread) }
 }
 
-fn run_step(step: &Step, more: &[(String, String)], dir: &Path, cancelled: &AtomicBool, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<bool> {
+pub(crate) fn run_step(step: &Step, more: &[(String, String)], dir: &Path, cancelled: &AtomicBool, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<bool> {
     if cancelled.load(Ordering::SeqCst) {
         return Ok(false);
     }

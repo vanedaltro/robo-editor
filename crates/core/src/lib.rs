@@ -34,6 +34,7 @@ pub mod project;
 mod rustsim;
 pub mod scope;
 pub mod serial;
+pub mod schematic;
 pub mod setup;
 pub mod sim;
 #[cfg(any(target_family = "wasm", test))]
@@ -41,6 +42,7 @@ pub mod sketch;
 pub mod solve;
 pub mod source;
 pub mod spi;
+pub mod spice;
 pub mod telemetry;
 pub mod toolchain;
 pub mod tune;
