@@ -1,5 +1,33 @@
 # Roadmap
 
+Solder should take a robot from idea to working hardware, with code, wiring, simulation and real signals in one place. This is the order of work.
+
+## Most important
+
+1. **Ready-made downloads** for Mac, Windows and Linux, tested on all three.
+2. **Real Arduino libraries in the simulator.** Compile the libraries that a project names against simulated I2C and SPI, instead of rewriting them one by one.
+3. **Step debugging in the simulator.** Pause code, circuit and motors together, without a JTAG probe.
+4. **More robot parts:** stepper motors, LED strips, colour displays, LCD text displays, line and laser distance sensors, relays, voltage regulators and logic chips.
+5. **Your own parts,** described in a small file that can be shared.
+
+## What makes Solder special
+
+6. **A world for the robot.** A 2D floor with walls and lines, where the wheels of the simulated circuit move the robot and its sensors see the surroundings.
+7. **Simulation against reality.** Simulated and measured signals on top of each other, and motor models that adjust to match.
+8. **Things that break on purpose:** a loose wire, a weak battery, a noisy sensor, a stalled motor.
+9. **Automatic tuning.** Try many `@tune` values or part tolerances, compare the curves and pick the best.
+10. **Robot tests,** such as "reaches 120 rpm within 1 second", in the app and on every push.
+
+## Later
+
+- Signal generator that feeds a circuit
+- Networking: MQTT, web requests and Bluetooth
+- Battery life, with sleep modes
+- Schematic view, parts list and KiCad export
+- Projects shared by a link in the browser demo
+
+**Not planned:** PCB layout, which KiCad does well; other chip families; programming with flowcharts; emulating the chip exactly.
+
 ## Physics by rustscape
 
 [rustscape](https://github.com/vanedaltro/rustscape) is planned as the engine for multibody and mixed-signal simulation. It is still being built, so Solder does not depend on it yet.
@@ -26,7 +54,7 @@
 
 **For step 4,** `circuit.json` needs a sibling file for bodies and joints, and the app needs a 3-D view.
 
-## Solder itself
+## Loose ends
 
 - Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; breakpoints that are kept when the project closes; stepping inside the terminal editor
 - Language server: help with parameters while typing a call, hover in the terminal app, and the Arduino framework's source files as well as its headers
@@ -35,4 +63,3 @@
 - Real boards: the instrument wired to another board, and on an S3 and C3; finding a real I2C part; stopping an upload with each build tool
 - Rust simulation: SPI and I2C, so that programs reach the simulated display and sensor, and async programs with embassy
 - Browser demo: Safari, Firefox and phones; projects that survive a reload or can be shared by a link; templates and `std::` containers in its interpreter
-- Tests on Windows and Linux
