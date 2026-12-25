@@ -34,4 +34,5 @@
 - Scope: encoder pulses at an even pace instead of whole numbers every 10 ms; traffic on the simulated I2C bus, marked as reconstructed; continuous capture with the second ESP32; voltages and levels in one capture; probes and settings remembered for each project; a second ESP32 inside the terminal editor
 - Real boards: the instrument wired to another board, and on an S3 and C3; finding a real I2C part; stopping an upload with each build tool
 - Rust simulation: SPI and I2C, so that programs reach the simulated display and sensor, and async programs with embassy
+- Browser demo: Safari, Firefox and phones; projects that survive a reload or can be shared by a link; templates and `std::` containers in its interpreter
 - Tests on Windows and Linux

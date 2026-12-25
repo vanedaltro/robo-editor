@@ -393,7 +393,7 @@ impl Circuit {
     }
 
     pub fn load(root: &Path, board: &Board) -> anyhow::Result<Self> {
-        match std::fs::read_to_string(root.join(Self::FILE)) {
+        match crate::disk::read_to_string(root.join(Self::FILE)) {
             Ok(s) => {
                 let mut c: Self = serde_json::from_str(&s)
                     .map_err(|e| anyhow::anyhow!("circuit.json could not be read: {e}"))?;
@@ -411,7 +411,7 @@ impl Circuit {
     }
 
     pub fn save(&self, root: &Path) -> anyhow::Result<()> {
-        std::fs::write(root.join(Self::FILE), serde_json::to_string_pretty(self)? + "\n")?;
+        crate::disk::write(root.join(Self::FILE), serde_json::to_string_pretty(self)? + "\n")?;
         Ok(())
     }
 

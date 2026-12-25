@@ -1,6 +1,10 @@
 //! Solder: an ESP32 IDE for robotics, hobby electronics and prototypes.
 
+// The browser demo has everything in it, but no way to some of it.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
+
 mod assist;
+#[cfg_attr(target_family = "wasm", path = "web/assistant.rs")]
 mod assistant;
 mod bench;
 mod debugger;
@@ -14,11 +18,20 @@ mod scope;
 mod session;
 mod theme;
 mod view;
+#[cfg(target_family = "wasm")]
+mod web;
 mod workspace;
 
 use gpui::{AppContext as _, KeyBinding, Size, WindowBounds, WindowOptions, px, size};
 use gpui_component::{Root, TitleBar};
 use workspace::*;
+
+/// Whether this is the demo on the web page. A browser has no tools, no boards and
+/// no folders, so what needs them does not show there.
+const DEMO: bool = cfg!(target_family = "wasm");
+
+/// Where to get the program that the demo shows.
+const DESKTOP: &str = "https://github.com/vanedaltro/robo-editor";
 
 /// The platform's main shortcut modifier.
 #[cfg(target_os = "macos")]
@@ -35,6 +48,8 @@ macro_rules! shortcut {
 }
 
 fn main() {
+    #[cfg(target_family = "wasm")]
+    gpui_platform::web_init();
     // First of all, while there is one thread and nothing has been opened.
     let start = assistant::Start::begin();
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
@@ -45,8 +60,9 @@ fn main() {
             if let Err(e) = theme::apply(cx) {
                 eprintln!("solder: could not load the theme: {e}");
             }
+            // These need the desktop, or are the browser's own.
+            #[cfg(not(target_family = "wasm"))]
             cx.bind_keys([
-                KeyBinding::new(shortcut!("s"), Save, None),
                 KeyBinding::new(shortcut!("o"), OpenFolder, None),
                 KeyBinding::new(shortcut!("n"), NewFile, None),
                 KeyBinding::new(shortcut!("w"), CloseTab, None),
@@ -56,9 +72,6 @@ fn main() {
                 KeyBinding::new(shortcut!("r"), Simulate, None),
                 KeyBinding::new(shortcut!("q"), Quit, None),
                 KeyBinding::new("f12", language::Definition, None),
-                KeyBinding::new("ctrl-space", gpui_component::input::ShowCompletions, Some("Input")),
-                // macOS may keep Ctrl+Space for keyboard layouts.
-                KeyBinding::new("alt-escape", gpui_component::input::ShowCompletions, Some("Input")),
                 KeyBinding::new("f5", debugger::Debug, None),
                 KeyBinding::new("shift-f5", debugger::StopDebugging, None),
                 KeyBinding::new("f6", debugger::Pause, None),
@@ -66,6 +79,12 @@ fn main() {
                 KeyBinding::new("f10", debugger::StepOver, None),
                 KeyBinding::new("f11", debugger::StepInto, None),
                 KeyBinding::new("shift-f11", debugger::StepOut, None),
+            ]);
+            cx.bind_keys([
+                KeyBinding::new(shortcut!("s"), Save, None),
+                KeyBinding::new("ctrl-space", gpui_component::input::ShowCompletions, Some("Input")),
+                // macOS may keep Ctrl+Space for keyboard layouts.
+                KeyBinding::new("alt-escape", gpui_component::input::ShowCompletions, Some("Input")),
                 KeyBinding::new("delete", bench::Remove, Some("Solder")),
                 KeyBinding::new("backspace", bench::Remove, Some("Solder")),
                 KeyBinding::new("r", bench::Rotate, Some("Bench")),
@@ -73,6 +92,8 @@ fn main() {
                 KeyBinding::new(shortcut!("z"), bench::Undo, Some("Solder")),
                 KeyBinding::new(shortcut!("shift-z"), bench::Redo, Some("Solder")),
             ]);
+            #[cfg(target_family = "wasm")]
+            web::prepare(cx);
             let bounds = WindowBounds::centered(None, size(px(1440.), px(900.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(bounds),
@@ -85,7 +106,12 @@ fn main() {
                 cx.new(|cx| Root::new(workspace, window, cx))
             });
             cx.spawn(async move |cx| {
-                if let Err(e) = opened.await {
+                let opened = opened.await;
+                #[cfg(target_family = "wasm")]
+                if let Err(e) = &opened {
+                    web::opened(Some(&e.to_string()));
+                }
+                if let Err(e) = opened {
                     eprintln!("solder: could not open a window: {e}");
                     cx.update(|cx| cx.quit());
                 }

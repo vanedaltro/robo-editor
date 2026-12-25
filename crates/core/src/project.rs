@@ -2,9 +2,9 @@
 
 use crate::board::{self, Board, Led};
 use crate::circuit::Circuit;
+use crate::disk as fs;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +51,8 @@ const MAX_SOURCE: u64 = 1 << 20;
 
 impl Project {
     pub fn open(root: &Path) -> Result<Self> {
-        let root = root.canonicalize().with_context(|| format!("Cannot open {}", root.display()))?;
-        let has = |f: &str| root.join(f).is_file();
+        let root = fs::canonicalize(root).with_context(|| format!("Cannot open {}", root.display()))?;
+        let has = |f: &str| fs::is_file(root.join(f));
         let ino = || {
             fs::read_dir(&root).is_ok_and(|d| {
                 d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "ino"))

@@ -1,0 +1,50 @@
+# Builds the browser demo and publishes it with the project page.
+name: Pages
+on:
+  push:
+    branches: [main]
+    paths: [site/**, crates/app/**, crates/core/**, Cargo.lock, Cargo.toml, .github/workflows/pages.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal --target wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/wasm-bindgen
+            target
+          key: pages-${{ hashFiles('Cargo.lock') }}
+          restore-keys: pages-
+      - name: Install wasm-bindgen in the version of Cargo.lock
+        run: |
+          version=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
+          wasm-bindgen --version | grep -qF "$version" || cargo +nightly install wasm-bindgen-cli --version "$version" --locked --force
+      - run: sudo apt-get update && sudo apt-get install -y clang binaryen
+      - run: crates/app/web/build.sh site/demo
+        env:
+          TOOLCHAIN: +nightly
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -11,7 +11,6 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
-serialport = "4.10"
 toml = { version = "1", default-features = false, features = ["std", "parse", "display", "serde"] }
 
 # For `assistant` only. ureq's own `rustls` feature would add a C library
@@ -25,6 +24,13 @@ assistant = ["dep:ureq", "dep:rustls", "dep:keyring"]
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+serialport = "4.10"
+
+# The clock of the web page, because the one in `std` panics there.
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-time = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

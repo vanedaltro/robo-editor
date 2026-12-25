@@ -4,20 +4,19 @@
 use crate::instrument::Instrument;
 use crate::workspace::{BottomTab, Workspace};
 use gpui::{Bounds, Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point as Place, ScrollEvent, Window, px};
-use gpui_component::WindowExt as _;
-use gpui_component::notification::Notification;
 use solder_core::capture::{
     self, Analog, Capture, Channels, Cell as Level, Column, Cursors, Digital, I2c, Mark, Measures, Mode, Note, Ns, Slope, Source,
     Spi, Status, Timing, Trigger, Uart, estimate_baud,
 };
 use solder_core::circuit::{Kind, board_pad};
+use solder_core::clock::Instant;
 use solder_core::board::Pad;
 use solder_core::probe::When;
 use solder_core::scope::Point;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Divisions of the screen, in time and in volts.
 pub const COLUMNS: i64 = 10;
@@ -1131,40 +1130,18 @@ impl Workspace {
     // ---- Files
 
     pub fn export_scope(&mut self, volts: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = &self.project else { return };
         let bank = self.scope.bank();
         let (held, live) = (bank.held.clone(), bank.live.clone());
         // Taken now, not after the dialog, or the picture would have moved on.
-        let copy = cx.background_executor().spawn(async move {
-            match (held, live) {
-                (Some(h), _) => Some(h.channels),
-                (None, Some(c)) => Some(Arc::new(c.lock().unwrap_or_else(PoisonError::into_inner).channels().clone())),
-                _ => None,
-            }
-        });
-        let path = cx.prompt_for_new_path(&p.root, Some(if volts { "capture.csv" } else { "capture.vcd" }));
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(channels) = copy.await else { return };
-            let picked = path.await;
-            let Ok(Ok(Some(path))) = picked else {
-                if let Ok(Err(e)) = picked {
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.notify_error(format!("Could not open the save dialog: {e}"), window, cx)
-                    });
-                }
-                return;
+        let text = cx.background_executor().spawn(async move {
+            let channels = match (held, live) {
+                (Some(h), _) => h.channels,
+                (None, Some(c)) => Arc::new(c.lock().unwrap_or_else(PoisonError::into_inner).channels().clone()),
+                _ => return None,
             };
-            let to = path.clone();
-            let write = cx.background_executor().spawn(async move {
-                std::fs::write(&to, if volts { capture::csv(&channels) } else { capture::vcd(&channels) })
-            });
-            let result = write.await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => window.push_notification(Notification::success(format!("Exported to {}.", path.display())), cx),
-                Err(e) => this.notify_error(format!("Cannot export: {e}"), window, cx),
-            });
-        })
-        .detach();
+            Some(if volts { capture::csv(&channels) } else { capture::vcd(&channels) })
+        });
+        self.export(if volts { "capture.csv" } else { "capture.vcd" }, text, window, cx);
     }
 }
 

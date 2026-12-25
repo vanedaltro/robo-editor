@@ -17,6 +17,8 @@ pub use chip::{ChipInfo, Mac, disagreements, suggest};
 pub use parts::Found;
 pub use scan::{Scan, allowed, default_pins, doubt, find_i2c, in_the_way};
 
+#[cfg(target_family = "wasm")]
+use crate::web::serialport;
 use crate::serial::Port;
 use crate::toolchain::{self, Event, Missing, Step};
 use std::io::ErrorKind;

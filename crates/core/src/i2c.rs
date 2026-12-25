@@ -10,12 +10,12 @@ pub use ssd1306::Screen;
 
 use crate::board::Board;
 use crate::check::{Pads, pads};
+use crate::clock::Instant;
 use crate::circuit::{Circuit, Device, Kind, Nets, Part};
 use crate::engine::Frame;
 use mpu6050::Mpu6050;
 use ssd1306::Ssd1306;
 use std::collections::BTreeMap;
-use std::time::Instant;
 
 /// `Wire.endTransmission` results.
 pub const OK: u8 = 0;

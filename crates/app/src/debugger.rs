@@ -15,6 +15,7 @@ use gpui_component::input::{
     LineDecorationProvider,
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
+use solder_core::disk;
 use solder_core::debug::{self, Breakpoint, Command, Event, PROBES, Plan, Session, Snapshot, Unavailable};
 use solder_core::project::is_source;
 use std::borrow::Cow;
@@ -202,6 +203,11 @@ impl LineDecorationProvider for Gutter {
     }
 }
 
+#[cfg(target_family = "wasm")]
+use crate::web::Icons;
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit_assets::AllAssets as Icons;
+
 /// The icon catalogue and Solder's own breakpoint dot.
 pub struct Assets;
 
@@ -209,11 +215,11 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         match path {
             ICON => Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/breakpoint.svg")))),
-            _ => gpui_kit_assets::AllAssets.load(path),
+            _ => Icons.load(path),
         }
     }
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        gpui_kit_assets::AllAssets.list(path)
+        Icons.list(path)
     }
 }
 
@@ -251,7 +257,7 @@ impl Workspace {
 
     /// A press in the gutter of the open file, before the editor sees it.
     pub fn press_editor(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Left {
+        if event.button != MouseButton::Left || crate::DEMO {
             return;
         }
         let Some((path, hit)) = self.active_tab().and_then(|t| Some((t.path.clone(), t.editor.read(cx).hit_test(event.position)?)))
@@ -509,7 +515,7 @@ impl Workspace {
     fn show_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = &self.debug.snapshot;
         let place = s.selected().and_then(|f| Some((f.path.clone()?, f.line?, f.level == 0)));
-        let own = |p: &Path| self.project.as_ref().is_some_and(|x| p.starts_with(&x.root)) && p.is_file();
+        let own = |p: &Path| self.project.as_ref().is_some_and(|x| p.starts_with(&x.root)) && disk::is_file(p);
         let place = place.filter(|(p, ..)| own(p));
         if let Some((path, line, _)) = &place {
             self.open_file(path, Some((*line, 0)), window, cx);

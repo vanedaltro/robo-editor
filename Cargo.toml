@@ -30,3 +30,13 @@ debug = "line-tables-only"
 [profile.release]
 lto = "thin"
 strip = true
+
+# The demo on the web page, where every byte is downloaded before anything shows.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+# Without the list of features in it, wasm-bindgen cannot tell what it may use.
+strip = "debuginfo"

@@ -573,7 +573,7 @@ impl Workspace {
                 }
                 bank.show(held);
                 if !pins.is_empty() {
-                    this.live.take(Origin::Instrument, pins, std::time::Instant::now());
+                    this.live.take(Origin::Instrument, pins, solder_core::clock::Instant::now());
                 }
                 this.refresh_scope(cx);
                 if this.scope.second.repeat {

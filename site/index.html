@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solder: an ESP32 IDE that simulates your circuit</title>
+<meta name="description" content="Write ESP32 code, wire the circuit, simulate both, and look at the signals. An open IDE for robotics and hobby electronics, written in Rust.">
+<meta name="theme-color" content="#0e1512">
+<meta property="og:title" content="Solder: an ESP32 IDE that simulates your circuit">
+<meta property="og:description" content="Write ESP32 code, wire the circuit, simulate both, and look at the signals. Written in Rust.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://vanedaltro.github.io/robo-editor/">
+<meta property="og:image" content="https://vanedaltro.github.io/robo-editor/img/scope.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/JetBrainsMono-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="mark" href="./"><img src="icon.svg" alt="" width="26" height="26">Solder</a>
+  <nav aria-label="Main">
+    <a href="#simulate">Simulate</a>
+    <a href="#signals">Signals</a>
+    <a href="#board">Board</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/vanedaltro/robo-editor">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="pitch">
+    <h1>Run the robot before you wire it.</h1>
+    <p>Solder is an ESP32 IDE that knows your circuit. Write the code, draw the wiring, and simulate both together. Then upload to the real board.</p>
+    <p class="go">
+      <a class="button" href="demo/">Try it in your browser</a>
+      <a class="plain" href="#install">Install it</a>
+    </p>
+  </div>
+  <figure class="tune">
+    <div class="code" aria-label="Three values of a motor controller, each with a slider">
+      <label><code><i>float</i> target = <output id="target-v">120</output>; <span>// @tune -200..200</span></code>
+        <input id="target" type="range" min="-200" max="200" step="5" value="120"></label>
+      <label><code><i>float</i> kp = <output id="kp-v">1.2</output>; <span>// @tune 0..10</span></code>
+        <input id="kp" type="range" min="0" max="10" step="0.1" value="1.2"></label>
+      <label><code><i>float</i> ki = <output id="ki-v">4.0</output>; <span>// @tune 0..20</span></code>
+        <input id="ki" type="range" min="0" max="20" step="0.1" value="4"></label>
+    </div>
+    <canvas id="curve" role="img" aria-label="Motor speed over two seconds, compared with the target"></canvas>
+    <figcaption>In Solder, a comment turns a variable into a slider. Drag <code>kp</code> and watch the motor.</figcaption>
+  </figure>
+</section>
+
+<figure class="shot">
+  <img src="img/scope.png" width="2000" height="1128" alt="Solder simulating a motor with an encoder: the circuit on a breadboard, live pin levels, and the encoder and PWM signals on the scope">
+</figure>
+
+<section id="simulate" class="split">
+  <div>
+    <h2>Your code meets your circuit</h2>
+    <p>The desktop app compiles your real Arduino C++ or esp-hal Rust and runs it against a circuit solver. Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.</p>
+    <p>Breadboards, transistors, motor drivers, servos, brushless motors, distance and motion sensors, OLED displays and more are on the parts list.</p>
+  </div>
+  <div>
+    <h3>It tells you before the smoke does</h3>
+    <ul class="said">
+      <li class="bad">GPIO25 drives this motor directly. A pin gives 40 mA at most and a motor takes far more. Use a transistor or motor driver.</li>
+      <li class="bad">ECHO puts 5 V on GPIO18, which tolerates 3.3 V. Use a 1 kΩ and 2 kΩ divider.</li>
+      <li class="bad">SDA and SCL are swapped: your code has SDA on GPIO21 and SCL on GPIO22. Swap the two wires.</li>
+      <li class="warn">The gate floats while the ESP32 boots, so the load may twitch. Add 10 kΩ from gate to source.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="signals" class="wide">
+  <div class="lead">
+    <h2>A scope for the price of a spare ESP32</h2>
+    <p>Look at voltages, digital signals and decoded UART, I2C and SPI on one time axis. They come from the simulation, or from real wires through a second ESP32 that Solder turns into the instrument.</p>
+  </div>
+  <img src="img/signals.png" width="1760" height="660" loading="lazy" alt="The scope with a PWM voltage above two encoder signals, the trigger marked, and 700 hertz measured">
+  <dl class="facts">
+    <div><dt>1 µs</dt><dd>shortest pulse it catches</dd></div>
+    <div><dt>250,000</dt><dd>voltage samples a second</dd></div>
+    <div><dt>0 to 3.3 V</dt><dd>input range, more with a divider</dd></div>
+  </dl>
+  <p class="small">For the classic ESP32, measured on one board with its own signals. It is not a calibrated multimeter.</p>
+</section>
+
+<section id="board" class="pairs">
+  <h2>From the first line to the real board</h2>
+  <div>
+    <h3>Write</h3>
+    <p>Completion, go to definition and mistakes as you type, from clangd and rust-analyzer, with your own libraries.</p>
+  </div>
+  <div>
+    <h3>Upload</h3>
+    <p>Opens PlatformIO, Arduino, ESP-IDF and Rust projects and uses their own build tools. No PlatformIO yet? Solder offers to install it.</p>
+  </div>
+  <div>
+    <h3>Plot and tune</h3>
+    <p>Print <code>rpm:120</code> and get a curve. Move a slider while the robot runs, then write the value back to the code.</p>
+  </div>
+  <div>
+    <h3>See the pins live</h3>
+    <p>Levels, volts and PWM appear on the board drawing, from the simulation or from the robot itself.</p>
+  </div>
+  <div>
+    <h3>Ask what is on the board</h3>
+    <p>Solder reads the chip type, flash and radio, and looks for I2C parts. It asks before it restarts anything.</p>
+  </div>
+  <div>
+    <h3>Debug on the chip</h3>
+    <p>Breakpoints, stepping, threads and values over JTAG. Tested on emulated chips so far, not yet on a real board.</p>
+  </div>
+</section>
+
+<section class="split">
+  <div>
+    <h2>Let an assistant hold the other wire</h2>
+    <p>Claude Code, Cursor and other MCP clients can read the code, wire parts, simulate, and measure the result. A built-in assistant works with your own OpenAI key.</p>
+    <p>In the desktop app you see each change before it happens. No assistant can touch the real board.</p>
+  </div>
+  <pre tabindex="0"><code><b>$</b> solder-cli ask "Wire an LED to GPIO4 and make it blink"
+
+<b>$</b> claude mcp add solder -- solder-cli mcp ~/robot</code></pre>
+</section>
+
+<section class="split terminal">
+  <img src="img/terminal.png" width="1264" height="844" loading="lazy" alt="The terminal app with C++ code and the readings of every simulated part">
+  <div>
+    <h2>The same thing in a terminal</h2>
+    <p>Edit, wire, simulate and measure over SSH. Every tool is also a command, so your CI can fail when a part would burn.</p>
+    <pre tabindex="0"><code><b>$</b> solder-cli check
+<b>$</b> solder-cli simulate --seconds 5
+<b>$</b> solder-cli scope --pins 32,33</code></pre>
+  </div>
+</section>
+
+<section id="install" class="install">
+  <h2>Install</h2>
+  <p>There are no ready-made downloads yet, so you build it with Rust 1.101 or newer.</p>
+  <div class="two">
+    <div>
+      <h3>Desktop app</h3>
+      <pre tabindex="0"><code>git clone https://github.com/vanedaltro/robo-editor
+cd robo-editor
+cargo run --release</code></pre>
+      <p class="small">On a Mac without full Xcode, add <code>--features gpui_platform/runtime_shaders</code>. Linux needs <a href="https://github.com/vanedaltro/robo-editor#install">a few packages</a>.</p>
+    </div>
+    <div>
+      <h3>Terminal app</h3>
+      <pre tabindex="0"><code>cd robo-editor/crates/cli
+cargo install --path .
+solder-cli ~/robot</code></pre>
+      <p class="small">Solder is developed on macOS. Linux and Windows have had little or no testing.</p>
+    </div>
+  </div>
+  <p>Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1 and C3 SuperMini.</p>
+</section>
+</main>
+
+<footer>
+  <p>Written in Rust with <a href="https://www.gpui.rs">GPUI</a> and <a href="https://github.com/vanedaltro/termite">termite</a>.</p>
+  <p><a href="https://github.com/vanedaltro/robo-editor">Source</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md">Guide</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/ROADMAP.md">Roadmap</a></p>
+</footer>
+<script src="tune.js"></script>
+</body>
+</html>

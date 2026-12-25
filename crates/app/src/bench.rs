@@ -10,6 +10,8 @@ use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use solder_core::board::Board;
 use solder_core::check::{self, Fault};
 use solder_core::circuit::{Circuit, End, Kind};
+use solder_core::clock::Instant;
+use solder_core::disk;
 pub use solder_core::edit::{format_value, parse_value};
 use solder_core::edit::{self, History};
 use solder_core::pins::Severity;
@@ -18,7 +20,6 @@ use solder_core::scope::Point as Probe;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Instant;
 
 actions!(bench, [Remove, Rotate, Cancel, Undo, Redo]);
 
@@ -208,13 +209,13 @@ impl Workspace {
 
     pub fn circuit_changed_on_disk(&self) -> bool {
         let Some(p) = &self.project else { return false };
-        std::fs::read_to_string(p.root.join(Circuit::FILE)).ok() != self.bench.on_disk
+        disk::read_to_string(p.root.join(Circuit::FILE)).ok() != self.bench.on_disk
     }
 
     pub fn load_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.project else { return };
         let b = &mut self.bench;
-        b.on_disk = std::fs::read_to_string(p.root.join(Circuit::FILE)).ok();
+        b.on_disk = disk::read_to_string(p.root.join(Circuit::FILE)).ok();
         match Circuit::load(&p.root, p.board) {
             Ok(c) => {
                 b.circuit = c;
@@ -241,7 +242,7 @@ impl Workspace {
         let fresh = Circuit::load(&p.root, p.board);
         let (Ok(fresh), None) = (fresh, &self.bench.unreadable) else { return self.load_circuit(window, cx) };
         let b = &mut self.bench;
-        b.on_disk = std::fs::read_to_string(p.root.join(Circuit::FILE)).ok();
+        b.on_disk = disk::read_to_string(p.root.join(Circuit::FILE)).ok();
         let before = match b.drag.take() {
             Some(Drag::Move { before, .. }) => before,
             other => {
@@ -270,7 +271,7 @@ impl Workspace {
         if let Err(e) = self.bench.circuit.save(&p.root) {
             return self.notify_error(format!("Cannot save circuit.json: {e}"), window, cx);
         }
-        self.bench.on_disk = std::fs::read_to_string(p.root.join(Circuit::FILE)).ok();
+        self.bench.on_disk = disk::read_to_string(p.root.join(Circuit::FILE)).ok();
         // An open circuit.json tab follows along.
         self.sync_from_disk(window, cx);
     }

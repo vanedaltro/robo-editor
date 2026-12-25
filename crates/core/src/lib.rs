@@ -2,6 +2,9 @@
 //!
 //! This crate has no GUI dependency, so all of it can be tested headlessly.
 
+// Code for ports, builds and other programs compiles for a browser too, but nothing calls it there.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
+
 pub mod agent;
 pub mod api;
 #[cfg(feature = "assistant")]
@@ -10,8 +13,10 @@ pub mod board;
 pub mod capture;
 pub mod check;
 pub mod circuit;
+pub mod clock;
 pub mod debug;
 pub mod diagnostics;
+pub mod disk;
 #[cfg(feature = "assistant")]
 pub mod door;
 pub mod edit;
@@ -29,8 +34,12 @@ pub mod scope;
 pub mod serial;
 pub mod setup;
 pub mod sim;
+#[cfg(any(target_family = "wasm", test))]
+pub mod sketch;
 pub mod solve;
 pub mod source;
 pub mod telemetry;
 pub mod toolchain;
 pub mod tune;
+#[cfg(target_family = "wasm")]
+mod web;

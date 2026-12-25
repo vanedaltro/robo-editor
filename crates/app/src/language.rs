@@ -273,6 +273,11 @@ impl Workspace {
     /// Starts the server for the open project, in place of any earlier one.
     pub fn start_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.language.stop();
+        if crate::DEMO {
+            let why = "Completion knows Arduino functions, your pins and words in the open file.".into();
+            self.language.status = Status::Off { why, fix: "The desktop app also checks the code with clangd as you type.".into() };
+            return;
+        }
         let Some(project) = self.project.clone() else { return };
         let (tx, mut rx) = unbounded();
         let client = Client::start_for_builds_with(self.rest.kept.clone(), project, move |e| drop(tx.unbounded_send(e)));

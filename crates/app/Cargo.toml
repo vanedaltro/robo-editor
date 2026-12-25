@@ -11,13 +11,25 @@ name = "solder"
 path = "src/main.rs"
 
 [dependencies]
-solder-core = { workspace = true, features = ["assistant"] }
+solder-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 gpui = { version = "=0.3.0", features = ["wayland", "x11"] }
-gpui_platform = { version = "=0.3.0", features = ["wayland", "x11", "font-kit"] }
-gpui-component = { version = "=1.1.0", features = ["tree-sitter-cpp", "tree-sitter-rust", "tree-sitter-toml", "tree-sitter-python", "tree-sitter-markdown", "tree-sitter-cmake", "tree-sitter-yaml"] }
+# Its only default feature is threads on a web page, which GitHub Pages cannot serve.
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11", "font-kit"] }
+gpui-component = { version = "=1.1.0", features = ["tree-sitter-toml"] }
 gpui-kit-assets = "1.1"
 futures = "0.3"
 lsp-types = "0.97"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+solder-core = { workspace = true, features = ["assistant"] }
+gpui-component = { version = "=1.1.0", features = ["tree-sitter-cpp", "tree-sitter-rust", "tree-sitter-python", "tree-sitter-markdown", "tree-sitter-cmake", "tree-sitter-yaml"] }
+
+# The demo on the web page. gpui-component has no C++ colours there, so src/web.rs adds them.
+[target.'cfg(target_family = "wasm")'.dependencies]
+tree-sitter-cpp = "0.23"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Document", "Element", "HtmlAnchorElement", "HtmlElement", "Navigator", "Url", "Window"] }

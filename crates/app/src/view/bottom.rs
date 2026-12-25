@@ -27,6 +27,7 @@ impl Workspace {
             (BottomTab::Scope, "Scope".into()),
             (BottomTab::Debug, "Debug".into()),
         ];
+        let tabs = tabs.into_iter().filter(|t| !DEMO || !matches!(t.0, BottomTab::Output | BottomTab::Debug));
         let tools = self.render_tools(cx);
         let theme = cx.theme();
         v_flex()
@@ -40,7 +41,7 @@ impl Workspace {
                     .bg(theme.tab_bar)
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(h_flex().h_full().children(tabs.into_iter().enumerate().map(|(ix, (tab, label))| {
+                    .child(h_flex().h_full().children(tabs.enumerate().map(|(ix, (tab, label))| {
                         let selected = self.bottom == tab;
                         h_flex()
                             .id(("bottom", ix))
@@ -88,7 +89,7 @@ impl Workspace {
             ),
             BottomTab::Monitor => {
                 let (weak, baud) = (cx.weak_entity(), s.baud);
-                row.child(
+                row.when(!DEMO, |d| d.child(
                     Button::new("baud").ghost().xsmall().label(format!("{baud} baud")).dropdown_caret(true).dropdown_menu(
                         move |menu, _, _| {
                             BAUD_RATES.iter().fold(menu, |menu, rate| {
@@ -101,7 +102,7 @@ impl Workspace {
                             })
                         },
                     ),
-                )
+                ))
                 .child(pause)
                 .child(
                     tool("reset", IconName::RotateCcw, "Restart the board").disabled(s.link.is_none() || self.debug.active()).on_click(
@@ -140,7 +141,11 @@ impl Workspace {
     fn render_problems(&self, problems: &[Problem], cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         if problems.is_empty() {
-            return empty("No problems. Solder checks your pins and circuit as you work and lists mistakes in the code while you type and after a build.", cx);
+            return empty(if DEMO {
+                "No problems. Solder checks your pins and circuit as you work, and the code when you simulate."
+            } else {
+                "No problems. Solder checks your pins and circuit as you work and lists mistakes in the code while you type and after a build."
+            }, cx);
         }
         v_flex()
             .size_full()
@@ -174,11 +179,11 @@ impl Workspace {
                             .text_color(theme.muted_foreground)
                             .child(format!("{}, {place}", p.source)),
                     )
-                    .child(Button::new(("ask-problem", ix)).ghost().xsmall().icon(IconName::Bot).tooltip("Ask the assistant about this").on_click(
+                    .when(!DEMO, |d| d.child(Button::new(("ask-problem", ix)).ghost().xsmall().icon(IconName::Bot).tooltip("Ask the assistant about this").on_click(
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.ask_about(&about, window, cx);
-                        })))
+                        }))))
                     .on_click(cx.listener(move |this, _, window, cx| match part {
                         Some(id) => this.show_part(id, window, cx),
                         None => this.open_file(&path, Some(at), window, cx),
@@ -197,7 +202,7 @@ impl Workspace {
     fn render_monitor(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = &self.session;
         let log = if s.monitor.lines.is_empty() {
-            empty("Connect to a board, or simulate, to see what your code prints.", cx)
+            empty(if DEMO { "Simulate to see what your code prints." } else { "Connect to a board, or simulate, to see what your code prints." }, cx)
         } else {
             render_log(&s.monitor, |this| &this.session.monitor, cx)
         };

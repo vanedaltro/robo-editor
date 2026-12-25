@@ -26,6 +26,7 @@ use gpui_component::tree::{TreeItem, TreeState};
 use solder_core::agent::Rest;
 use solder_core::board::{BOARDS, Board};
 use solder_core::diagnostics::Diagnostic;
+use solder_core::disk;
 use solder_core::lsp::is_foreign;
 use solder_core::pins::{self, Severity};
 use solder_core::project::{self, Node, Project, Template};
@@ -67,7 +68,7 @@ impl Tab {
 
     /// Whether another program wrote the file since it was read or saved.
     pub fn changed_on_disk(&self) -> bool {
-        std::fs::read_to_string(&self.path).is_ok_and(|d| d != self.saved)
+        disk::read_to_string(&self.path).is_ok_and(|d| d != self.saved)
     }
 }
 
@@ -162,7 +163,7 @@ impl Workspace {
                 name,
                 template: Template::MotorPid,
                 board,
-                parent: std::env::home_dir().unwrap_or_default().join("Solder"),
+                parent: if crate::DEMO { "/Solder".into() } else { std::env::home_dir().unwrap_or_default().join("Solder") },
                 recent: recent::load(),
             },
             project: None,
@@ -195,6 +196,8 @@ impl Workspace {
             // Notifications need the window's root view, which wraps this one later.
             cx.defer_in(window, move |this, window, cx| this.open_project(&path, window, cx));
         }
+        #[cfg(target_family = "wasm")]
+        this.start_demo(window, cx);
         window.focus(&this.focus, cx);
         this
     }
@@ -244,6 +247,9 @@ impl Workspace {
     pub fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let w = &self.welcome;
         let name = w.name.read(cx).value();
+        // Visitors make several to look at, and cannot delete one.
+        #[cfg(target_family = "wasm")]
+        let name = crate::web::free_name(&w.parent, name.trim());
         match project::create(&w.parent, name.trim(), w.template, w.board) {
             Ok(p) => self.show_project(p, window, cx),
             Err(e) => self.notify_error(format!("{e:#}"), window, cx),
@@ -354,7 +360,7 @@ impl Workspace {
             self.adopt_circuit(window, cx);
         }
         for tab in self.tabs.iter_mut().filter(|t| !t.dirty) {
-            if let Ok(text) = std::fs::read_to_string(&tab.path)
+            if let Ok(text) = disk::read_to_string(&tab.path)
                 && text != tab.saved
             {
                 // The editor reports this as an edit, which brings the rest up to date.
@@ -383,7 +389,7 @@ impl Workspace {
         let ix = match self.tabs.iter().position(|t| t.path == path) {
             Some(ix) => ix,
             None => {
-                let text = match std::fs::read_to_string(path) {
+                let text = match disk::read_to_string(path) {
                     Ok(t) => t,
                     Err(e) => {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -462,7 +468,7 @@ impl Workspace {
             return false;
         }
         let text = tab.editor.read(cx).value().to_string();
-        if let Err(e) = std::fs::write(&tab.path, &text) {
+        if let Err(e) = disk::write(&tab.path, &text) {
             self.notify_error(format!("Cannot save {name}: {e}"), window, cx);
             return false;
         }
@@ -737,7 +743,7 @@ impl Workspace {
             column: d.column,
             severity: d.severity,
             message: d.message.clone().into(),
-            source: "Build",
+            source: if crate::DEMO { "Code" } else { "Build" },
             part: None,
         });
         let live = self.live_problems().map(|d| Problem {
@@ -834,8 +840,8 @@ fn create_file(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
     let inside = !name.is_empty() && relative.components().all(|c| matches!(c, Component::Normal(_)));
     anyhow::ensure!(inside, "Enter a file name inside the project, such as src/motor.h.");
     let path = root.join(relative);
-    std::fs::create_dir_all(path.parent().unwrap_or(root))?;
-    std::fs::File::create_new(&path).map_err(|e| anyhow::anyhow!("Cannot create {name}: {e}"))?;
+    disk::create_dir_all(path.parent().unwrap_or(root))?;
+    disk::File::create_new(&path).map_err(|e| anyhow::anyhow!("Cannot create {name}: {e}"))?;
     Ok(path)
 }
 

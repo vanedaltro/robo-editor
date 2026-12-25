@@ -11,6 +11,7 @@ use gpui::{ClipboardItem, Context, Entity, PromptLevel, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
 use gpui_component::notification::Notification;
+use solder_core::clock::Instant;
 use solder_core::debug::{self, Plan};
 use solder_core::diagnostics::{self, Usage};
 use solder_core::live;
@@ -22,7 +23,7 @@ use solder_core::sim::{self, Simulation};
 use solder_core::telemetry::Telemetry;
 use solder_core::toolchain::{self, Action, Flashing, Missing, Running, Step};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LinkState {
@@ -35,7 +36,7 @@ pub enum LinkState {
 pub enum Task {
     Tool(Action),
     /// Compiles the sketch for this computer into the given program, then runs it.
-    Simulate(PathBuf),
+    Simulate(sim::Program),
     /// Compiles for the debugger, then starts it.
     Debug(Box<Plan>),
     /// Installs PlatformIO, then does what the user asked for.
@@ -167,6 +168,12 @@ impl Session {
             paused: false,
             opened_at: Instant::now(),
         }
+    }
+
+    /// Whether this is still the connection with that number.
+    #[cfg(target_family = "wasm")]
+    pub fn is_link(&self, epoch: usize) -> bool {
+        self.link_epoch == epoch
     }
 
     pub fn uploading(&self) -> bool {
@@ -574,7 +581,7 @@ impl Workspace {
         let Some(port) = self.session.port.clone() else { return };
         let baud = self.session.baud;
         self.attach(window, cx, move |send| {
-            Connection::Serial(Link::open(&port, baud, move |e| send(Incoming::Serial(e))))
+            Connection::Serial(Link::open(&port, baud, move |e| send(Instant::now(), Incoming::Serial(e))))
         });
     }
 
@@ -583,7 +590,7 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        open: impl FnOnce(Box<dyn Fn(Incoming) + Send + Sync>) -> Connection,
+        open: impl FnOnce(Box<dyn Fn(Instant, Incoming) + Send + Sync>) -> Connection,
     ) {
         let s = &mut self.session;
         s.link_epoch += 1;
@@ -594,7 +601,7 @@ impl Workspace {
         s.link_state = LinkState::Opening;
         let (tx, mut rx) = unbounded();
         // Stamped on arrival, so batching does not distort the plot.
-        s.link = Some(open(Box::new(move |e| drop(tx.unbounded_send((Instant::now(), e))))));
+        s.link = Some(open(Box::new(move |at, e| drop(tx.unbounded_send((at, e))))));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             while let Some(first) = rx.next().await {
@@ -682,6 +689,16 @@ impl Workspace {
         self.show_diagnostics(cx);
         self.session.output.clear();
         cx.notify();
+        #[cfg(target_family = "wasm")]
+        match sim::compile(&project) {
+            Ok(program) => self.launch(program, window, cx),
+            Err(found) => {
+                self.compiler = found;
+                self.show_diagnostics(cx);
+                self.bottom = BottomTab::Problems;
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
         match sim::plan(&project) {
             Ok(plan) => {
                 plan.notes.into_iter().for_each(|n| self.session.output.push(n, Tone::Hint));
@@ -701,7 +718,7 @@ impl Workspace {
         }
     }
 
-    fn launch(&mut self, program: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn launch(&mut self, program: sim::Program, window: &mut Window, cx: &mut Context<Self>) {
         self.disconnect(cx);
         self.bench.idle();
         self.show_circuit = true;
@@ -710,8 +727,17 @@ impl Workspace {
         }
         let (circuit, board) = (self.bench.circuit.clone(), self.board());
         self.attach(window, cx, move |send| {
-            Connection::Simulation(Simulation::start(program, circuit, board, move |e| send(Incoming::Simulation(e))))
+            #[cfg(target_family = "wasm")]
+            return Connection::Simulation(Simulation::inside(program, circuit, board, {
+                // By the clock of the simulation, which a slow computer does not distort.
+                let began = Instant::now();
+                move |at, e| send(began + at, Incoming::Simulation(e))
+            }));
+            #[cfg(not(target_family = "wasm"))]
+            Connection::Simulation(Simulation::start(program, circuit, board, move |e| send(Instant::now(), Incoming::Simulation(e))))
         });
+        #[cfg(target_family = "wasm")]
+        self.keep_simulating(self.session.link_epoch, cx);
         self.session.link_state = LinkState::Open;
         self.session.monitor.begin("Simulation started.");
         self.connect_probes(cx);
@@ -729,7 +755,7 @@ impl Workspace {
             sim::Event::Started => {}
             sim::Event::Pixel(gpio, rgb) => self.bench.pixel = Some((gpio, rgb)),
             sim::Event::Frame(frame) => {
-                self.live.take(Origin::Simulation, live::from_simulation(&frame), at);
+                self.live.take(Origin::Simulation, live::from_simulation(&frame), if crate::DEMO { Instant::now() } else { at });
                 for (part, message) in self.bench.show(at, frame) {
                     let name = self.bench.circuit.part(part).map_or("Circuit", |p| p.kind.spec().name);
                     self.session.monitor.push(format!("{name}: {message}"), Tone::Warning);
@@ -778,19 +804,31 @@ impl Workspace {
     }
 
     pub fn export_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = &self.project else { return };
         let csv = self.session.telemetry.to_csv();
-        let path = cx.prompt_for_new_path(&p.root, Some("telemetry.csv"));
+        self.export("telemetry.csv", gpui::Task::ready(Some(csv)), window, cx);
+    }
+
+    /// Asks where to save a text, and does.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn export(&mut self, name: &'static str, text: gpui::Task<Option<String>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.project else { return };
+        let path = cx.prompt_for_new_path(&p.root, Some(name));
         cx.spawn_in(window, async move |this, cx| {
+            let Some(text) = text.await else { return };
             let picked = path.await;
-            let _ = this.update_in(cx, |this, window, cx| match picked {
-                Ok(Ok(Some(path))) => match std::fs::write(&path, csv) {
-                    Ok(()) => window.push_notification(
-                        Notification::success(format!("Exported to {}.", path.display())), cx),
-                    Err(e) => this.notify_error(format!("Cannot export: {e}"), window, cx),
-                },
-                Ok(Err(e)) => this.notify_error(format!("Could not open the save dialog: {e}"), window, cx),
-                _ => {}
+            let Ok(Ok(Some(path))) = picked else {
+                if let Ok(Err(e)) = picked {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.notify_error(format!("Could not open the save dialog: {e}"), window, cx)
+                    });
+                }
+                return;
+            };
+            let to = path.clone();
+            let result = cx.background_executor().spawn(async move { std::fs::write(&to, text) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => window.push_notification(Notification::success(format!("Exported to {}.", path.display())), cx),
+                Err(e) => this.notify_error(format!("Cannot export: {e}"), window, cx),
             });
         })
         .detach();

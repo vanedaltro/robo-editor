@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum State {
+pub(super) enum State {
     Level(bool),
     /// From the PWM hardware, so the edges between two reports are computed.
     Pwm { duty: f64, hz: f64 },
@@ -21,6 +21,17 @@ enum State {
 }
 
 impl State {
+    /// `high` is what the sketch reads from an input.
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn of(pin: Pin, high: bool) -> Self {
+        match pin {
+            Pin::Drive { duty, hz } if duty > 0. && duty < 1. => Self::Pwm { duty, hz },
+            Pin::Drive { duty, .. } => Self::Level(duty >= 1.),
+            Pin::Volts(v) => Self::Volts(v),
+            input => Self::Input(input, high),
+        }
+    }
+
     fn parse(word: &str) -> Option<Self> {
         let rest = word.get(1..)?;
         Some(match word.as_bytes()[0] {
@@ -151,6 +162,13 @@ impl Recorder {
         self.pins.clear();
         self.now = None;
         self.volts = vec![None; self.points.len()];
+    }
+
+    /// Notes what the pins did until `until`, in order, for the next `feed`. A `fresh`
+    /// report begins a recording and has the state of every pin first.
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn take(&mut self, until: Ns, fresh: bool, changes: Vec<(Ns, u8, State)>) {
+        self.reports.lock().unwrap().push(Report { number: self.number, until, fresh, changes });
     }
 
     /// Records what the sketch reported since the last call.

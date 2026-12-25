@@ -13,13 +13,14 @@ use gpui_component::notification::Notification;
 use solder_core::board::{Board, Chip};
 use solder_core::check;
 use solder_core::circuit::{Circuit, Device, End, Kind};
+use solder_core::clock::Instant;
 use solder_core::identify::{self, Changes, ChipInfo, Scan};
 use solder_core::probe::same_port;
 use solder_core::project;
 use solder_core::serial::{self, Port, SIMULATOR};
 use solder_core::toolchain::{self, Action};
 use solder_core::{edit, i2c};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What is known about one plugged-in board.
 pub struct Card {
@@ -296,6 +297,9 @@ impl Workspace {
     // ---- Coming and going
 
     pub fn watch_ports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::DEMO {
+            return;
+        }
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let ports = cx.background_executor().spawn(async { serial::ports() }).await;

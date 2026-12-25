@@ -356,7 +356,7 @@ impl Workspace {
             });
         h_flex()
             .gap_1()
-            .child(source)
+            .when(!DEMO, |d| d.child(source))
             .child(run)
             .child(Button::new("scope-single").ghost().xsmall().label("Single").disabled(!ready || feed == Feed::Simulation && bank.fire.on.is_none())
                 .tooltip("Wait for one trigger, then stop")

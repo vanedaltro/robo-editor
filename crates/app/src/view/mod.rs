@@ -1,5 +1,6 @@
 //! Rendering. State lives in `workspace` and `session`.
 
+#[cfg(not(target_family = "wasm"))]
 mod assistant;
 mod bench;
 mod board;
@@ -10,6 +11,7 @@ mod plugged;
 mod scope;
 mod welcome;
 
+use crate::{DEMO, DESKTOP};
 use crate::debugger::{Debug, Pause, State, StepInto, StepOut, StepOver, StopDebugging};
 use crate::session::LinkState;
 use crate::theme::MONO;
@@ -103,8 +105,13 @@ impl Workspace {
                 let weak = weak.clone();
                 move |menu, _, _| {
                     let (weak, clean) = (weak.clone(), weak.clone());
-                    menu.menu("New file…", Box::new(NewFile))
-                        .menu("Open folder…", Box::new(OpenFolder))
+                    let menu = menu.menu("New file…", Box::new(NewFile));
+                    if DEMO {
+                        return menu.item(PopupMenuItem::new("Other templates…").on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| this.close_project(window, cx));
+                        }));
+                    }
+                    menu.menu("Open folder…", Box::new(OpenFolder))
                         .item(PopupMenuItem::new("Clean build files").on_click(move |_, window, cx| {
                             let _ = clean.update(cx, |this, cx| this.start(Action::Clean, window, cx));
                         }))
@@ -190,15 +197,15 @@ impl Workspace {
                         .tooltip_with_action("Run the code on the simulated circuit", &Simulate, None)
                         .on_click(cx.listener(|this, _, window, cx| this.simulate(&Simulate, window, cx))),
                 )
-                .child(
+                .when(!DEMO, |d| d.child(
                     Button::new("build")
                         .small()
                         .icon(IconName::Hammer)
                         .label("Build")
                         .tooltip_with_action("Compile without uploading", &Build, None)
                         .on_click(cx.listener(|this, _, window, cx| this.start(Action::Build, window, cx))),
-                )
-                .child(
+                ))
+                .when(!DEMO, |d| d.child(
                     Button::new("upload")
                         .small()
                         .primary()
@@ -207,8 +214,8 @@ impl Workspace {
                         .tooltip_with_action("Compile and run on the board", &Upload, None)
                         .disabled(debugging != State::Off || uploading)
                         .on_click(cx.listener(|this, _, window, cx| this.start(Action::Upload, window, cx))),
-                )
-                .child(if debugging == State::Off {
+                ))
+                .when(!DEMO, |d| d.child(if debugging == State::Off {
                     Button::new("debug")
                         .small()
                         .icon(IconName::Bug)
@@ -225,7 +232,7 @@ impl Workspace {
                         .disabled(debugging == State::Ending)
                         .tooltip_with_action("End the debugger and restart the board", &StopDebugging, None)
                         .on_click(cx.listener(|this, _, window, cx| this.stop_debugging(&StopDebugging, window, cx)))
-                }),
+                })),
         };
 
         let connect = Button::new("connect")
@@ -253,7 +260,15 @@ impl Workspace {
                 .justify_between()
                 .pr_2()
                 .child(h_flex().gap_2().child(project_menu).child(board_menu))
-                .child(h_flex().gap_2().child(port_menu).child(connect).child(run).child(assistant)),
+                .child(if DEMO {
+                    // Says here once what every missing button would have to say.
+                    let desktop = Button::new("desktop").small().primary().icon(IconName::Download).label("Get the desktop app")
+                        .tooltip("Building, uploading, debugging, real boards and the assistant are not in the browser demo")
+                        .on_click(|_, _, cx| cx.open_url(DESKTOP));
+                    h_flex().gap_2().child(run).child(desktop)
+                } else {
+                    h_flex().gap_2().child(port_menu).child(connect).child(run).child(assistant)
+                }),
         )
     }
 
@@ -424,7 +439,7 @@ impl Workspace {
             LinkState::Open if s.simulation().is_some() => (theme.success, "Simulating".into()),
             LinkState::Open => (theme.success, format!("{} at {}", s.port_label(), s.baud)),
             LinkState::Opening => (theme.warning, format!("Opening {}", s.port_label())),
-            LinkState::Closed => (theme.muted_foreground, "Not connected".into()),
+            LinkState::Closed => (theme.muted_foreground, if DEMO { "Not simulating" } else { "Not connected" }.into()),
         };
         let cursor = self.active_tab().filter(|_| !self.show_circuit).map(|t| {
             let p = t.editor.read(cx).cursor_position();

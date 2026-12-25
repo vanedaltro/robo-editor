@@ -15,7 +15,11 @@ impl Workspace {
     pub(super) fn render_plotter(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let plot = if self.session.telemetry.channels.is_empty() {
             empty(
-                "Print lines such as speed:12.5,target:20 and each name becomes a curve. No board at hand? Choose Simulated motor from the port menu, then connect.",
+                if DEMO {
+                    "Print lines such as speed:12.5,target:20 and each name becomes a curve. Simulate the motor template to see some."
+                } else {
+                    "Print lines such as speed:12.5,target:20 and each name becomes a curve. No board at hand? Choose Simulated motor from the port menu, then connect."
+                },
                 cx,
             )
         } else {

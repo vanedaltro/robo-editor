@@ -1,5 +1,7 @@
 //! Compiles a sketch for this computer and runs it against the circuit solver.
 
+#[cfg(any(target_family = "wasm", test))]
+mod inside;
 mod record;
 #[cfg(test)]
 mod runtime_tests;
@@ -14,6 +16,8 @@ use crate::i2c::Bus;
 use crate::scope::Point;
 use crate::toolchain::{Missing, Step, find};
 use anyhow::{Context, Result, bail};
+#[cfg(any(target_family = "wasm", test))]
+pub use inside::{Program, compile};
 use record::{Recorder, Report, Shown};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -73,11 +77,22 @@ pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
     prepare(project, &compiler).map_err(|e| Unavailable::Other(format!("Cannot prepare the simulation: {e:#}")))
 }
 
+/// What a build leaves behind to run: the path of a program.
+#[cfg(all(not(target_family = "wasm"), not(test)))]
+pub type Program = PathBuf;
+
 /// What the simulator's headers need to know about the board.
 pub(crate) fn board_flags(board: &Board) -> [String; 3] {
     let (sda, scl) = board.default_i2c();
     let ports = if board.chip == crate::board::Chip::Esp32C3 { 1 } else { 2 };
     [format!("-DSOLDER_SDA={sda}"), format!("-DSOLDER_SCL={scl}"), format!("-DSOLDER_I2C_PORTS={ports}")]
+}
+
+/// The files that a build looks at, with their paths inside the project.
+fn code(project: &Project) -> Vec<(PathBuf, String)> {
+    let relative = |(path, text): (PathBuf, String)| (path.strip_prefix(&project.root).unwrap_or(&path).to_path_buf(), text);
+    let apart = |path: &Path| path.components().next().is_some_and(|c| ["test", "tests", "examples"].iter().any(|t| c.as_os_str() == *t));
+    project.sources().into_iter().map(relative).filter(|(path, _)| is_source(path) && !apart(path)).collect()
 }
 
 fn prepare(project: &Project, compiler: &Path) -> Result<Plan> {
@@ -102,12 +117,8 @@ fn prepare(project: &Project, compiler: &Path) -> Result<Plan> {
         }
     }
     let mut sources = 0;
-    for (path, text) in project.sources() {
-        let relative = path.strip_prefix(&project.root).unwrap_or(&path).to_path_buf();
-        let top = relative.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
-        if !is_source(&path) || matches!(top.as_str(), "test" | "tests" | "examples") {
-            continue;
-        }
+    for (relative, text) in code(project) {
+        let path = &relative;
         match path.extension().and_then(|e| e.to_str()) {
             Some("cpp" | "cc" | "c") => args.push(relative.to_string_lossy().into_owned()),
             Some("ino") => {
@@ -188,6 +199,9 @@ pub struct Simulation {
     circuit: Mutex<Option<(Circuit, &'static Board)>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// In place of the thread, where the sketch runs inside this program.
+    #[cfg(any(target_family = "wasm", test))]
+    runner: Option<Mutex<inside::Runner>>,
 }
 
 const TICK: Duration = Duration::from_millis(10);
@@ -223,7 +237,24 @@ impl Simulation {
                 }
             }
         });
-        Self { shared, shown, circuit: Mutex::default(), stop, thread: Some(thread) }
+        Self { shared, shown, circuit: Mutex::default(), stop, thread: Some(thread), #[cfg(any(target_family = "wasm", test))] runner: None }
+    }
+
+    /// Interprets the sketch inside this program. It only goes on in `advance`, and
+    /// events come with the simulated time since the start.
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn inside(program: Program, circuit: Circuit, board: &'static Board, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
+        let shown = Arc::new(Shown { capture: Arc::new(Mutex::new(Capture::new(MEMORY))), points: Mutex::default() });
+        let runner = inside::Runner::new(program, &circuit, board, shown.clone(), on_event);
+        Self { shared: Arc::default(), shown, circuit: Mutex::new(Some((circuit, board))), stop: Arc::default(), thread: None, runner: Some(Mutex::new(runner)) }
+    }
+
+    /// Lets this much time pass for a sketch that runs `inside`, or less on a slow computer.
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn advance(&self, real: Duration) {
+        if let Some(r) = &self.runner {
+            r.lock().unwrap().advance(real, &self.shared);
+        }
     }
 
     pub fn set_circuit(&self, c: Circuit) {
@@ -296,6 +327,11 @@ impl Drop for Guard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// The level that a pin reads, by the same thresholds as in the sketch's runtime.
+fn reads_high(volts: f64, before: Option<bool>) -> bool {
+    if volts > 2. { true } else if volts < 1. { false } else { before.unwrap_or(false) }
 }
 
 /// What the sketch does with its pins.
@@ -400,9 +436,8 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
         recorder.feed(world);
         let mut moved: Vec<u8> = Vec::new();
         for (g, v) in sensed.gpio {
-            // The same thresholds as in the sketch's runtime.
             let old = levels.get(&g).copied();
-            let level = if v > 2. { true } else if v < 1. { false } else { old.unwrap_or(false) };
+            let level = reads_high(v, old);
             levels.insert(g, level);
             if old.is_some_and(|old| old != level) {
                 moved.push(g);

@@ -1,443 +1,121 @@
-# Solder
+<p align="center">
+  <img src="docs/banner.svg" alt="Solder, the ESP32 IDE that runs your circuit" width="100%">
+</p>
 
-An ESP32 IDE for robotics, hobby electronics and prototypes, written in Rust. It comes as a desktop app built with [GPUI](https://www.gpui.rs) and as a terminal app built with [termite](https://github.com/vanedaltro/termite). Both open the same projects.
+<p align="center">
+  <a href="https://vanedaltro.github.io/robo-editor/demo/"><b>Try it in your browser</b></a> &nbsp;·&nbsp;
+  <a href="https://vanedaltro.github.io/robo-editor/">Website</a> &nbsp;·&nbsp;
+  <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="docs/guide.md">Guide</a> &nbsp;·&nbsp;
+  <a href="ROADMAP.md">Roadmap</a>
+</p>
 
-![Solder simulating a circuit with a MOSFET, motors, a servo and an LED](docs/desktop.png)
+Write ESP32 code, draw the circuit, and run both together before you touch a wire. Then upload to the real board and look at its signals. Solder is written in Rust and comes as a desktop app and a terminal app that open the same projects.
 
-## What it does
+![A simulated motor circuit on a breadboard, with live pins and the encoder and PWM signals on the scope](docs/scope.png)
 
-**Draws your circuit.** The Circuit tab has breadboards, resistors, capacitors, LEDs, diodes, BJTs, MOSFETs, JFETs, DC motors, encoder motors, drivers, servos, ESCs, brushless motors, buttons, potentiometers, light, distance and motion sensors, OLED displays, and buzzers. It lists mistakes such as an LED without a resistor, a motor on a GPIO pin, swapped SDA and SCL, or two I2C parts with the same address. The circuit is saved as `circuit.json` in the project.
+**[Try it in your browser](https://vanedaltro.github.io/robo-editor/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 7 MB and needs a computer. Uploading, debugging, real boards and the assistant need the desktop app.
 
-**Simulates the ESP32.** Ctrl+R runs your C++ sketch or Rust program on that circuit: motors turn, LEDs light or burn out, displays show their picture, and the plot and monitor work as with a real board. See [what the simulator does](#the-simulator).
+## Simulate the whole robot
 
-**Checks your wiring as you type.** Solder reads your code, finds the pins it uses and draws them on your board. It warns about the mistakes that cost an evening:
+- **Your real code.** Arduino C++ and esp-hal Rust are compiled for your computer and run against a circuit solver.
+- **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
+- **A full parts box.** Resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, light, distance and motion sensors, OLED displays and buzzers.
+- **Mistakes found first.** Solder checks your code and wiring as you type:
 
-- driving an input-only pin, or using a pin wired to flash
-- `analogRead` on an ADC2 pin while WiFi is on
-- strapping pins that stop the board from booting or uploading
-- two names assigned to the same pin
+> GPIO25 drives this motor directly. A pin gives 40 mA at most and a motor takes far more. Use a transistor or motor driver.
+>
+> SDA and SCL are swapped: your code has SDA on GPIO21 and SCL on GPIO22. Swap the two wires.
+>
+> GPIO12 is on ADC2, which WiFi takes over. Readings fail while WiFi is on.
 
-![C++ code that controls a motor, with its signals on the scope and its pins live on the board drawing](docs/editor.png)
+## Write, tune, measure
 
-**Completes and explains your code.** Solder uses clangd for C and C++ and rust-analyzer for Rust. Completion, go to definition and mistakes while you type work with your own code and libraries. See [completion](#completion-definitions-and-live-mistakes).
+![C++ motor control code, with its pins live on the board drawing and its signals on the scope](docs/editor.png)
 
-**Debugs on the board.** Set breakpoints, step line by line and read values in PlatformIO projects. See [debugging](#debugging-on-the-board).
+| | |
+| --- | --- |
+| **Code editor** | Completion, definitions and live mistakes for C++ and Rust, with clangd and rust-analyzer |
+| **Tuning sliders** | `float kp = 1.2; // @tune 0..10` becomes a slider. Move it while the robot runs, then write the value back to the code |
+| **Plotter** | `Serial.printf("target:%.1f,rpm:%.1f\n", ...)` becomes two curves. Teleplot and plain numbers work too |
+| **Scope and logic analyser** | Voltages, digital signals and decoded UART, I2C and SPI on one time axis, with trigger, cursors, measurements, CSV and VCD |
+| **Second ESP32 as the instrument** | A spare board measures real wires: pulses from about 1 µs, voltages at up to 250,000 samples a second |
+| **Live pins** | Levels, volts and PWM on the board drawing, from the simulation, a second ESP32 or the robot itself |
+| **What is on this board?** | Chip, revision, flash and radio of the board you plugged in, and the I2C parts connected to it |
+| **Debugger** | Breakpoints, stepping, call stack, threads and watches over JTAG |
+| **Plain error messages** | Brownouts, watchdog resets and failed uploads are explained under the original text |
 
-**Tunes while the robot runs.** Mark a value and it gets a slider beside the plot:
+## Bring an assistant
 
-```cpp
-float kp = 1.2; // @tune 0..10
-int speed = 120; // @tune 0..255 step 5
-```
-
-Moving the slider sends `kp=1.5` over serial. **Write to code** stores the value in your source. Your sketch has to read those lines; the motor template shows how in a dozen lines.
-
-**Plots what you print.** `Serial.printf("target:%.1f,rpm:%.1f\n", ...)` becomes two curves. Teleplot (`>name:value`) and plain comma-separated numbers work too. Export to CSV.
-
-**Explains errors.** Brownouts, watchdog resets, bad boot modes and failed uploads get a plain-language note under the original message.
-
-**Shows your signals.** The Scope tab puts voltages, digital signals and decoded UART, I2C and SPI on one time axis, with a trigger, two cursors, measurements, and export to CSV and VCD. The signals come from the simulation or from a second ESP32 as the instrument. See [scope](#scope-and-logic-analyser).
-
-**Shows your pins live.** The board drawing shows which pins are high or low, with volts and PWM where the source knows them. See [live pins](#live-pins).
-
-**Tells you what you plugged in.** Plug a board in and Solder says what USB knows about it, without touching it. On request it reads the chip and looks for I2C parts. See [what is on this board](#what-is-on-this-board).
-
-**Works with AI assistants.** Claude Code, Cursor and others can connect to a project over MCP, also while it is open in Solder. The built-in assistant answers questions with your own OpenAI key, in the desktop app and in the terminal. They can read and write code, mount parts on the breadboard, simulate and measure signals. See [assistants](#assistants).
-
-**Uses the tools you have.** Solder opens existing projects and runs their own build tool:
-
-| Project | Recognised by | Needs |
-| --- | --- | --- |
-| PlatformIO | `platformio.ini` | `pio` |
-| Arduino sketch | `*.ino` | `arduino-cli` with the `esp32:esp32` core |
-| ESP-IDF | `CMakeLists.txt` | `idf.py` on the PATH |
-| Rust | `Cargo.toml` | `cargo`, `espflash`, and `espup` for chips other than the C3 |
-
-You do not need a terminal to get started. If PlatformIO is not on the computer when you press **Build**, **Upload** or **Debug**, Solder offers to install it into its own folder, `~/.platformio/penv`, and then goes on with what you asked for. It needs Python 3 or uv. The first build also downloads the ESP32 compiler, which is a few GB.
-
-Boards with a pinout: ESP32 DevKit V1, ESP32 DevKitC V4, ESP32-S3 DevKitC-1, Seeed XIAO ESP32-S3, ESP32-C3 DevKitM-1, ESP32-C3 SuperMini.
-
-## Run it
+Claude Code, Codex, Cursor and VS Code connect over MCP. A built-in assistant works with your own OpenAI key. They read and write code, wire parts, simulate, and measure the result. In the desktop app you see each change before it happens, and none of them can touch a real board.
 
 ```sh
-cargo run --release            # welcome screen
-cargo run --release -- ~/robot # open a project
+solder-cli ask "Wire an LED to GPIO4 and make it blink"
+claude mcp add solder -- solder-cli mcp /path/to/robot
 ```
 
-Needs Rust 1.101 or newer. On a Mac with only the Xcode command line tools, add `--features gpui_platform/runtime_shaders` before the `--`. On Debian or Ubuntu, install these first:
+## Or stay in the terminal
+
+![The terminal app with C++ code and the readings of every simulated part](docs/terminal.png)
+
+The terminal app has the editor, the circuit, the sliders and the scope. Each tool is also a command, for scripts and CI:
+
+```sh
+solder-cli check                      # fails on wiring mistakes
+solder-cli simulate --seconds 5       # fails if a part burns out
+solder-cli scope --pins 21,22 --decode i2c
+```
+
+## Install
+
+There are no ready-made downloads yet. You need Rust 1.101 or newer.
+
+**Desktop app**
+
+```sh
+git clone https://github.com/vanedaltro/robo-editor
+cd robo-editor
+cargo run --release
+```
+
+On a Mac without full Xcode, add `--features gpui_platform/runtime_shaders`. On Debian or Ubuntu, install these first:
 
 ```sh
 sudo apt install clang cmake pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
   libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan1
 ```
 
-On Linux your user also needs access to serial ports: `sudo usermod -aG dialout $USER`, then log in again.
+For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
 
-**No board yet?** Create a "Motor speed control" project, press Ctrl+R, open the Plotter and move the sliders.
-
-## In the terminal
-
-![The terminal app running the same project](docs/terminal.png)
+**Terminal app**
 
 ```sh
 cd crates/cli
-cargo install --path .   # installs solder-cli
-solder-cli ~/robot       # opens the editor
+cargo install --path .
+solder-cli ~/robot
 ```
 
-This needs only Rust and, on Linux, `pkg-config` and `libudev-dev`. The editor has C++ and Rust highlighting, completion, go to definition, live wiring checks, find, build, upload, monitor, plot, circuit editing, tuning sliders, and a Bench panel with the reading of every simulated part. The bottom line shows the keys for where you are.
+**First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders.
 
-F2 shows the circuit instead of the code: breadboard, board pins, parts and wires, with a list beside them. Everything works from the keyboard, and the mouse can place parts, drag wires and move parts.
+## Works with
 
-| Key | In the circuit |
+| Projects | Boards with a pinout |
 | --- | --- |
-| Arrows, Shift+arrows | Move by one or five holes |
-| Enter | Start a wire at this hole or leg, then end it at another |
-| `a` | Add a part: type some of its name, Enter, go to a hole, Enter |
-| `m`, `r`, `d` | Move, rotate, delete |
-| `e` | Set the value, such as `4.7k` |
-| `c` | Next wire colour, LED colour, transistor type or display address |
-| `+` `-`, `h` | Turn a knob, hold a button down |
-| `v` | Next value of a part with several, such as the tilt of a motion sensor |
-| `g` or Ctrl+F | Go to a pin, hole or part: `4`, `GND`, `a12`, `LED A` |
-| `[` `]`, Space | Previous or next part or wire, what lies underneath |
-| `u`, `U` | Undo, redo (also Ctrl+Z, Ctrl+Y) |
-| `l` | Switch between drawing and list in a narrow terminal |
-| `L` | Load circuit.json from disk again |
-| Ctrl+S | Save circuit.json |
-| `?` | Show all keys |
+| PlatformIO, Arduino sketches, ESP-IDF, Rust | ESP32 DevKit V1, ESP32 DevKitC V4, ESP32-S3 DevKitC-1, XIAO ESP32-S3, ESP32-C3 DevKitM-1, ESP32-C3 SuperMini |
 
-Edits reach a running simulation at once. If the desktop app changed `circuit.json` in the meantime, Ctrl+S warns before it replaces that version.
+If PlatformIO is missing, Solder offers to install it. ESP-IDF projects build and upload, but cannot be simulated.
 
-The Tune panel (F6 goes from panel to panel) has a slider for each `// @tune` value:
+## How far it is tested
 
-| Key | In the Tune panel |
-| --- | --- |
-| Up, Down | Choose a slider |
-| Left, Right | One step. With Shift, or Page Up and Page Down, ten steps |
-| Home, End | Lowest or highest value |
-| Enter or `w` | Write the value to the code. Undo works as for typing |
-| `a` | Send all values, for a board that restarted |
-| `r` | Back to the value in the code |
+Solder is young, so here is what has been tried and what has not:
 
-In the Bench panel, Enter holds a button down, `+` / `-` turn a knob and `v` goes to the next value of a sensor that has several.
+- **Tried:** both apps and the simulator on macOS. On one real ESP32, from the terminal: the instrument, live pins and chip reading.
+- **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3, and wired to another board.
+- **The browser demo** was tried in Chromium on macOS only.
+- **Linux and Windows** have had little or no testing.
 
-The Scope panel shows signals of the running simulation, up to eight at once. It starts with the pins in your code.
+The [guide](docs/guide.md#limits) lists every known limit.
 
-| Key | In the Scope panel |
-| --- | --- |
-| `a`, `d` | Add a signal, such as `4`, `4 volts` or `LED A`; remove the chosen one |
-| Up, Down | Choose a signal |
-| Left, Right | Less or more time |
-| `t` | Trigger on this signal: rising, falling, none |
-| `+` `-` | Trigger voltage, for voltage signals |
-| Space, `s` | Hold or go on, take one picture |
+## Contributing
 
-The same tools work in scripts and CI:
-
-| | |
-| --- | --- |
-| `solder-cli new ~/robot --template motor-speed` | Create a project |
-| `solder-cli list` | Templates, boards and serial ports |
-| `solder-cli check` | Wiring and pin mistakes. Fails if there is an error |
-| `solder-cli build`, `solder-cli upload` | Use the project's own build tool. Ctrl+C stops it |
-| `solder-cli monitor` | Serial output; typed lines are sent |
-| `solder-cli simulate --seconds 5` | Run the program, then show each part and what a display shows. Fails on a crash or an overloaded part |
-| `solder-cli scope --pins 4,18` | Show signals of the simulation as text, with measurements |
-| `solder-cli scope --port PORT --pins 18 --trigger 18:rising` | The same from a second ESP32. Exit code 3 if no trigger came |
-| `solder-cli scope --pins 21,22 --decode i2c` | Read messages: `uart`, `i2c` (SDA first) or `spi` (clock, data, select) |
-| `solder-cli scope --pins 4 --vcd out.vcd` | Write a file. `--csv` with `--analog` writes voltages |
-| `solder-cli instrument --board esp32-devkit-v1 --port PORT` | Turn a second ESP32 into the instrument. Replaces the program on it, after asking |
-| `solder-cli pins` | Live pins of the simulation. `--port` for a board with the helper, `--probe` for a second ESP32 |
-| `solder-cli identify` | What a connected board is, and what is on its I2C pins |
-| `solder-cli debug --break src/main.cpp:12` | Debug on the board with typed commands |
-| `solder-cli ask "Why does the motor not turn?"` | Ask the built-in assistant |
-| `solder-cli mcp` | Serve the project to another program's assistant |
-| `solder-cli mcp --app` | The same, through the open desktop app, which asks you before each change |
-| `solder-cli undo` | Take back the last change an assistant made |
-| `solder-cli install-platformio` | Install PlatformIO into `~/.platformio/penv` |
-
-Ctrl+C ends every tool Solder started, also the one that writes to the board, and the exit code is 130. If an upload was stopped, Solder says whether the board may hold only a part of the program; upload again before you use it. On Windows this message is missing. In the editor, F7 cancels a build or an upload.
-
-The desktop app asks before it closes, or opens another project, during an upload. After a stopped or failed upload it says whether the board may hold only a part of the program.
-
-## The simulator
-
-Your Arduino C++ is compiled for your computer against Solder's own version of the ESP32 Arduino functions, and runs in real time. It is your real code, but not an emulated chip. A circuit solver works out voltages and currents every 10 ms, including PWM and motor inductance.
-
-It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on macOS.
-
-- Works: GPIO, analog, PWM, servos, tones, interrupts, FreeRTOS tasks with queues, semaphores, mutexes and task notifications, encoders, distance sensors, `Serial`, `printf`, and `WebServer` on `localhost:8080` (not on Windows).
-- Interrupts and other tasks also run while your sketch polls or waits in an empty loop such as `while (!flag) {}`. On Windows they wait until the sketch calls an Arduino function, so put `yield()` in such a loop. There, a deleted task also runs on until its next such call.
-- Tasks take turns of a few milliseconds, longer when they work a lot with text or exceptions. Priorities and cores are ignored.
-- Not simulated: hardware timers (`timerBegin`), FreeRTOS event groups and software timers, and suspending tasks. Sketches that use them do not compile in the simulator.
-- Keep times in `unsigned long`, as Arduino's examples do. In the simulator, a sketch that keeps `micros()` in a `uint32_t` goes wrong after 71 minutes, and `millis()` after 49 days. On a board both are right.
-- `Wire` reaches the displays and motion sensors in the circuit.
-- WiFi always connects.
-- Other libraries are not available, apart from the display and sensor libraries below, so sketches that use them do not compile in the simulator.
-- Memory limits, exact timing, brownouts and electrical noise are not modelled. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
-- When your computer is busy, the simulation runs slower than real time. The sketch's clock slows down with it, so motor speeds stay right.
-- ESP-IDF projects cannot be simulated.
-
-### Displays and motion sensors
-
-The circuit can hold an SSD1306 OLED display (128x64) and an MPU-6050 motion sensor. Create a "Tilt level" project to see both.
-
-- **Wiring counts.** A part answers only with power, a shared ground, and SDA and SCL on the pins your sketch uses. A bus scanner finds exactly what is wired correctly.
-- **The display** shows its live picture on the canvas of the desktop app. Select it to choose address 0x3C or 0x3D. The terminal app shows only how much of it is lit; `solder-cli simulate --seconds 5` prints the picture at the end.
-- **The sensor** has values for pitch, roll, turning and shaking that you change while the sketch runs: sliders in the desktop app, `v` and `+` / `-` in the terminal app. Its address is 0x68, or 0x69 with AD0 on 3V3.
-
-Sketches can use `Wire` directly, or these libraries: `Adafruit_SSD1306` with `Adafruit_GFX`, and `Adafruit_MPU6050`. Solder has its own version of their common functions. Anything missing, such as `setFont` or display scrolling, is a compile error in the simulator only.
-
-Not simulated: SPI devices, I2C slave mode, and the MPU-6050's interrupt pin, FIFO and motion processor. The "Tilt level" project builds for the ESP32-C3 with the real libraries, but has not been run on a board yet.
-
-### Rust programs
-
-Simulating also works for Rust programs that use esp-hal 1.x. Solder builds a copy of the project for your computer with its own version of esp-hal. Your Cargo.toml, Cargo.lock and sources do not change.
-
-You need a normal Rust toolchain, 1.85 or newer (`rustup toolchain install stable`), and a linker (`xcode-select --install` on macOS, `gcc` on Linux). Espressif's toolchain is not needed to simulate. The first run downloads a few crates, so it needs the internet; you can cancel it.
-
-Works: GPIO and its interrupts, delays and time, PWM (LEDC), ADC, UART0, USB serial, `println!`, the `log` crate and drivers built on embedded-hal. Values typed in the monitor reach the program.
-
-- SPI, I2C, RMT, hardware timers, sleep, WiFi, Bluetooth, embassy, esp-alloc and defmt are not simulated, so Rust programs cannot use the display and motion sensor. Solder names what is missing.
-- `build.rs` is not run, and your own panic handler is replaced by one that shows the message.
-- Speed and memory are those of your computer, and `usize` has 64 bits.
-
-## Scope and logic analyser
-
-![A simulated motor circuit with the encoder and PWM signals on the scope](docs/scope.png)
-
-**In the simulation,** open the Scope tab, press **Add probe** and click a pin on the board drawing, or a leg or wire in the circuit. The terminal app has a Scope panel and `solder-cli scope`.
-
-- You see the changes your running program makes, with the time it made them, for C++ and Rust. The circuit solver works out the voltages at every change, so you can watch a capacitor charge.
-- PWM edges are redrawn from duty cycle and frequency.
-- Encoder pulses come in whole numbers every 10 ms, so their frequency jumps a little around the right average.
-- Not shown: traffic to the simulated I2C parts, and the ripple of capacitors and motors with fast PWM (above about 20 kHz, or 3 kHz with transistors, diodes or motor drivers).
-
-**On real wires,** a spare ESP32 becomes the instrument. Choose **Second ESP32** in the Scope tab, or run `solder-cli instrument`. Solder installs its measuring program there, which replaces what was on it, and shows the wiring for your board.
-
-- The pins take 0 to 3.3 V only. For more, use a resistor divider, and tell Solder its values.
-- Join GND of both boards. Never connect the instrument to mains, or to a motor's wires without a divider.
-- The instrument has its own port setting, and Solder refuses to upload your robot's program to it. The desktop app remembers the instrument's port for the next start and does not choose it as the robot's board by itself. In another USB socket it may not recognise it.
-- When several new boards are there at once, the desktop app chooses none. Choose your robot's port in the menu at the top.
-
-| Chip of the instrument | Digital | Analog, all pins together |
-| --- | --- | --- |
-| ESP32 | Pulses from about 1 µs | 1 to 250,000 samples a second |
-| ESP32-S3, ESP32-C3 | Not measured yet | Up to 83,333 samples a second |
-
-The ESP32 figures were measured on one real board, with signals it made itself: triggering up to 500 kHz, and voltage capture with a trigger at 1 kHz. Its converter is not a multimeter, and cannot tell voltages below about 0.14 V or above about 3.1 V.
-
-## Live pins
-
-The board drawing colours each pin by its level. `solder-cli pins` shows the same as a table. Values fade and are marked stale when reports stop.
-
-| Source | Shows |
-| --- | --- |
-| Simulation | Level, volts, PWM, direction |
-| A second ESP32 | Level or volts of the pins you wired to it |
-| The robot's own board | Level, direction, PWM and short pulses of every pin |
-
-For the last one, Solder adds two lines to your sketch and the file `SolderPins.h`, after showing you the change, and can take them out again. In the desktop app, the file goes when you save the sketch without those lines. The helper only reads pins. It reports ten times a second over the same serial link as your own prints, which stay as they are. It works in C++ Arduino projects.
-
-## What is on this board
-
-An ESP32 knows its own chip, but not the board around it.
-
-| Step | What it does to the board | What you learn |
-| --- | --- | --- |
-| Plug it in | Nothing | USB chip and name |
-| Read the chip | Restarts it, erases nothing | Type, revision, Wi-Fi, Bluetooth, cores, flash, and which boards it could be |
-| Look for I2C parts | Restarts it twice and pulls two pins low, erases nothing | Address of each part, and its name if it has an ID |
-
-In the desktop app, use the line above the board drawing. In a terminal:
-
-```sh
-solder-cli identify
-solder-cli identify --port PORT --chip
-solder-cli identify --port PORT --i2c --sda 21 --scl 22
-```
-
-Do not scan pins that go to a motor driver. No scan can find LEDs, buttons, motors, drivers, servos or analog sensors, because they cannot say what they are. On the ESP32-C3 you have to name the I2C pins, because its usual ones, 8 and 9, decide how it starts. It needs esptool, which PlatformIO downloads with your first ESP32 build.
-
-## Completion, definitions and live mistakes
-
-Solder starts clangd for C, C++ and `.ino`, and rust-analyzer for Rust, by itself.
-
-| | Desktop | Terminal |
-| --- | --- | --- |
-| Complete | As you type, or Ctrl+Space | F1 or Ctrl+Space, then Enter |
-| Go to definition | F12, or Cmd/Ctrl-click | F12 |
-| Explain a name | Hover | Not available |
-| Mistakes while typing | Problems | Problems |
-
-Library files open for reading only.
-
-**Install.** clangd comes with Apple's command line tools (`xcode-select --install`), or install LLVM. For Rust: `rustup component add rust-analyzer`. If a server is missing, Solder says so and keeps its basic completion of Arduino names and pins. To use a particular program, set `SOLDER_CLANGD` or `SOLDER_RUST_ANALYZER` to its path.
-
-**Your real libraries.** A new project is checked against Solder's simulator headers. Build a PlatformIO project once in Solder, and completion then uses the board's real headers and your libraries. The original ESP32 and the S3 need clangd 21 or newer for this. ESP-IDF projects need one build before completion starts. arduino-cli projects always use the simulator headers.
-
-**What it writes and runs.** Generated files stay in `.solder/lsp`. After a build, Solder runs PlatformIO once more to list the compiler flags, with a build folder of its own. It never downloads a Rust toolchain because you opened a project: if one is missing, it names the command that installs it. rust-analyzer runs a project's build scripts when you open it, so open only Rust projects you trust.
-
-## Debugging on the board
-
-Solder can stop your program on the chip, step through it line by line and show its values. This works with PlatformIO projects. It has been tested with emulated ESP32 and ESP32-C3 chips, not yet with real boards or probes, and not at all on the ESP32-S3.
-
-| Chip | Connection |
-| --- | --- |
-| ESP32-S3, ESP32-C3 | A USB data cable in the connector wired to the chip (often labelled USB, not UART or COM) |
-| Classic ESP32 | A JTAG probe such as the ESP-Prog on GPIO12 (TDI), GPIO13 (TCK), GPIO14 (TMS), GPIO15 (TDO) and GND. The USB cable alone is not enough |
-
-Solder warns you if your code uses a pin that the debugger needs. It asks for your probe once and remembers it in `solder.json`. A `debug_tool` in `platformio.ini` always wins, and Solder never changes that file for debugging.
-
-**In the desktop app,** click beside a line number to set a breakpoint, then press **Debug**. The Debug tab shows the call stack, threads, local values and your watch expressions. The keys are under [Shortcuts](#shortcuts).
-
-**In a terminal,** debugging is a command of its own, not part of the editor:
-
-```sh
-solder-cli debug my-robot --break src/main.cpp:12
-solder-cli debug my-robot --probe esp-prog   # or esp-bridge, jlink, cmsis-dap
-```
-
-| Type | To |
-| --- | --- |
-| `b src/main.cpp:12`, `d 1` | Set a breakpoint, delete breakpoint 1 |
-| `c`, `pause` | Continue, halt now |
-| `n`, `s`, `f` | Next line, step into, step out |
-| `p speed * 2`, `w speed` | Read a value once, show it at every stop |
-| `l`, `bt`, `up`, `down` | Local values, call stack, move along it |
-| `threads`, `t 2` | List threads, switch to one |
-| `q` | End |
-
-Commands can also be piped in from a script.
-
-- The ESP32 and S3 can hold 2 breakpoints at a time and the C3 can hold 8. Stepping borrows one.
-- The first debug build compiles everything again, in `.pio/solder-debug`, so your normal build stays as it is.
-- Upload is off while you debug. A serial monitor that is already open stays open, but opening or resetting it has to wait, because that can restart the chip.
-- Some values show `<optimized out>` where the compiler removed them.
-- Breakpoints are not saved when you close the project.
-- If Solder crashes or is killed, the debugger ends too and the probe is free again. On Windows it may stay behind; end it in the Task Manager.
-- For ESP-IDF, Arduino CLI and Rust projects, Solder tells you what to use instead.
-
-## Assistants
-
-A language model can work on a project with 16 tools: read and edit files, check pins and wiring, build, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), simulate with button presses and serial input, read pin states, and capture and decode signals. Over MCP, building for the board is offered only if you allow it.
-
-These limits hold for every assistant:
-
-- It never touches a real board. For an upload or a measurement, it has to ask you.
-- It stays in the project folder and does not follow links. It does not read files that look like secrets (`.env`, keys, `secrets.h`), and cannot change build settings such as `platformio.ini`, `build.rs` or a crate with procedural macros. Source files that your build script includes by name are protected too.
-- `solder-cli undo` takes back its changes one by one, up to 50. In the desktop app, Undo in the editor and the circuit does it too.
-- It simulates a copy of the project in a temporary folder. Values in files that look like secrets are placeholders there, so a program cannot print them. A password in ordinary code is not recognised.
-- On macOS, simulated programs are compiled and run in a sandbox without your home folder or the network. For Rust, Cargo first downloads the packages. A Rust program can read the packages your project uses while it compiles, but not those of your other projects. Packages from private Git repositories may have to be downloaded by you first.
-- **On Linux and Windows there is no sandbox**: the program is compiled and runs with your rights, so let an assistant simulate only code you trust.
-- **A real build has no sandbox on any system.** The project's settings, scripts and libraries can start any program, read your files and use the network. Allow it only if you trust everything in the project, including what the assistant wrote.
-- `solder-cli` starts assistants with only the environment variables that build tools need, and without keys.
-- Simulated signals are not measurements of a real board, and the tools tell the model so.
-
-### In the desktop app
-
-Press **Assistant** in the title bar. Under **Set up**, enter your OpenAI key; it goes to the system's keychain. Before the first question about a project, Solder shows what is sent and asks you to agree.
-
-- Ask in your own words, or start from a button: build a circuit, analyse the signals on the scope, or explain a problem from the Problems tab.
-- Each step is one line. Click it to see what the assistant asked for and got back.
-- Before a change you see all of it. Lines with a bar on their left do not come from Solder. Changes, simulations and builds are allowed separately, once or for the conversation. Closing the panel refuses.
-- Solder saves your open files before each step of an assistant, because it works on the files. If a file was also changed by another program, the step fails and nothing is overwritten.
-
-**Let another program in.** Under **Others**, switch on *Let other assistants connect* and copy the set-up text for Claude Code, Codex, Cursor or VS Code. It uses `solder-cli mcp --app /path/to/robot`. The other assistant then works on the project as it is open: it can read the signals on your scope and the state of your simulation, and its changes, simulations and builds are asked for in Solder. The name shown is what the program calls itself; Solder cannot check it. Up to four programs can be connected at a time. The switch is off when you open a project. This does not work on Windows yet.
-
-Solder takes keys and passwords out of its environment when it starts, so that simulated programs and builds started by an assistant cannot read them. Builds and debugging you start yourself still get your variables, except for the assistants' keys. If you started Solder from a terminal with very long variables, the Output tab names those it had to leave out.
-
-### Connect another program (MCP)
-
-This is for a project that is not open in the desktop app; otherwise add `--app`. `solder-cli mcp /path/to/robot` is an MCP server on standard input and output. **It changes files without asking**, because the client is expected to ask you: keep its confirmation on for tools that write.
-
-Two things need an option when you start the server, because Solder cannot know whether the client asks you: `--allow-builds` offers the project's own build tool, and `--allow-unconfined-runs` offers simulation on Linux and Windows. In the settings below, put them after `mcp`.
-
-Claude Code:
-
-```sh
-claude mcp add solder -- solder-cli mcp /path/to/robot
-```
-
-Codex:
-
-```sh
-codex mcp add solder -- solder-cli mcp /path/to/robot
-```
-
-Claude Desktop (`claude_desktop_config.json`) and Cursor (`.cursor/mcp.json`):
-
-```json
-{ "mcpServers": { "solder": { "command": "solder-cli", "args": ["mcp", "/path/to/robot"] } } }
-```
-
-VS Code (`.vscode/mcp.json`):
-
-```json
-{ "servers": { "solder": { "type": "stdio", "command": "solder-cli", "args": ["mcp", "/path/to/robot"] } } }
-```
-
-If the client does not find `solder-cli`, write its full path, usually `~/.cargo/bin/solder-cli` with `~` spelled out. With `--allow-builds`, the first build can take many minutes, so raise the client's time limit for tools if it gives up. The server supports MCP 2026-07-28, 2025-11-25, 2025-06-18 and 2024-11-05.
-
-### The built-in assistant in the terminal
-
-```sh
-solder-cli key set                       # type your OpenAI key, hidden
-solder-cli ask "Wire an LED to GPIO4 and make it blink" ~/robot
-```
-
-Before the first question about a project, it says what is sent to OpenAI and asks you to agree. It shows every change and asks before making it, and asks before it builds or simulates. `--allow-edits`, `--allow-runs` (simulations) and `--allow-builds` skip those questions. In a change, everything that comes from the assistant has a bar in front. Ctrl+C stops it. The tokens used are shown at the end; OpenAI bills them to you.
-
-The key is kept in the system's keychain, never in the project or a settings file. `solder-cli key status` says whether there is one and `solder-cli key remove` deletes it. `OPENAI_API_KEY` is used instead if it is set, but only for OpenAI's own address. `SOLDER_ASSISTANT_KEY` is used for whatever address you chose. On Linux the keychain needs `secret-tool` (`sudo apt install libsecret-tools`).
-
-`solder-cli assistant --model NAME --url ADDRESS` changes the model (`gpt-6.2-sol`) or the address, for another server that speaks OpenAI's Responses API. Each address has its own key.
-
-## Shortcuts
-
-In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. The terminal app shows its keys on the bottom line.
-
-| | |
-| --- | --- |
-| Ctrl+B | Build |
-| Ctrl+U | Upload |
-| Ctrl+R | Start or stop the simulation |
-| Ctrl+M | Connect or disconnect |
-| Ctrl+S / Ctrl+W | Save / close file |
-| Ctrl+N / Ctrl+O | New file / open folder |
-| Ctrl+Space or Alt+Esc | Complete |
-| F12 | Go to definition |
-| F5 / Shift+F5 | Debug or continue / stop debugging |
-| F6 | Pause the program |
-| F9 | Set or remove a breakpoint |
-| F10 / F11 / Shift+F11 | Step over / into / out |
-
-On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
-
-## Code layout
-
-- `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
-  - Add a board in `board.rs`. The tests check its pins and every template against it.
-  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` the displays and sensors, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers and `debug.rs` the debugger.
-  - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
-  - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
-- `crates/app`: the GPUI application. `workspace.rs` holds project state, `session.rs` builds and serial, `language.rs` completion, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
-- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands.
-
-See [ROADMAP.md](ROADMAP.md) for what comes next.
-
-## Limits
-
-- No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
-- Step debugging has not been tried on a real board.
-- The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.
-- Looking for I2C parts ran on a real ESP32 without parts on it. No real part has been found with it yet. A scan cannot be stopped halfway in the desktop app.
-- An assistant cannot simulate a Rust project whose `Cargo.toml` uses folders outside the project. Simulate it yourself with Ctrl+R.
-- The terminal app's Scope panel shows the simulation only. Use `solder-cli scope --port` for a second ESP32.
-- The built-in assistant was tested against a stand-in server, not yet with OpenAI. Other programs cannot connect to the open app on Windows.
-- Completion, simulation and debugging were tested on macOS only.
-- rust-analyzer was tried on an ordinary Rust project, not yet on one for the ESP32.
-- The terminal app cannot switch the project to another board.
-- The pin checker reads source text. It does not follow pins held in arrays or passed through function parameters.
-
-JetBrains Mono is bundled under the SIL Open Font License.
+`crates/core` has everything without a screen, `crates/app` the desktop app and `crates/cli` the terminal app. The [guide](docs/guide.md#code-layout) explains the files. Run `cargo test -p solder-core` for the core tests; they simulate in real time and take a few minutes.

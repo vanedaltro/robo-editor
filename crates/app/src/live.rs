@@ -5,6 +5,8 @@ use crate::workspace::{Workspace, difference};
 use gpui::{App, Context, ParentElement as _, Styled as _, Window};
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
+use solder_core::clock::Instant;
+use solder_core::disk;
 use solder_core::live::{HELPER, HELPER_TEXT, Pins, add_helper, includes_helper, remove_helper};
 use solder_core::project::{Kind, Project};
 use solder_core::source::mask;
@@ -12,7 +14,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
@@ -160,7 +162,7 @@ type Edits = Vec<(Range<usize>, String)>;
 
 /// Whether this is the helper's own file as Solder wrote it.
 fn untouched(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|t| t == HELPER_TEXT)
+    disk::read_to_string(path).is_ok_and(|t| t == HELPER_TEXT)
 }
 
 fn is_header(path: &Path) -> bool {
@@ -208,7 +210,7 @@ impl Workspace {
     fn text_of(&self, path: &Path, cx: &App) -> Option<String> {
         match self.tabs.iter().find(|t| t.path == path) {
             Some(t) => Some(t.editor.read(cx).value().to_string()),
-            None => std::fs::read_to_string(path).ok(),
+            None => disk::read_to_string(path).ok(),
         }
     }
 
@@ -230,7 +232,7 @@ impl Workspace {
         if add {
             let Some(old) = self.text_of(&path, cx) else { return self.notify_error("Cannot read the sketch.", window, cx) };
             let header = path.with_file_name(HELPER);
-            let on_disk = std::fs::read_to_string(&header).ok();
+            let on_disk = disk::read_to_string(&header).ok();
             match add_helper(&old) {
                 Err(why) => return self.notify_error(why, window, cx),
                 Ok(_) if on_disk.as_ref().is_some_and(|t| !t.contains("Written by Solder")) => {
@@ -306,7 +308,7 @@ impl Workspace {
         }
         // The file on disk needs it until the change is saved.
         self.live.unneeded = if add { Vec::new() } else { headers.to_vec() };
-        if add && let Some(e) = headers.iter().find_map(|h| std::fs::write(h, HELPER_TEXT).err()) {
+        if add && let Some(e) = headers.iter().find_map(|h| disk::write(h, HELPER_TEXT).err()) {
             return self.notify_error(format!("Cannot write {HELPER}: {e}"), window, cx);
         }
         for (path, _, edits) in changes {
@@ -324,7 +326,7 @@ impl Workspace {
             return;
         }
         for h in std::mem::take(&mut self.live.unneeded).into_iter().filter(|h| untouched(h)) {
-            let _ = std::fs::remove_file(h);
+            let _ = disk::remove_file(h);
         }
         self.refresh_tree(cx);
     }
@@ -334,7 +336,7 @@ impl Workspace {
         let Some(project) = &self.project else { return };
         let files = self.cpp_files(project, cx);
         let Some((path, _)) = files.iter().find(|(p, t)| !is_header(p) && includes_helper(t)) else { return };
-        let written = std::fs::File::create_new(path.with_file_name(HELPER)).and_then(|mut f| f.write_all(HELPER_TEXT.as_bytes()));
+        let written = disk::File::create_new(path.with_file_name(HELPER)).and_then(|mut f| f.write_all(HELPER_TEXT.as_bytes()));
         if let Err(e) = written {
             return self.notify_error(format!("Cannot write {HELPER}: {e}"), window, cx);
         }

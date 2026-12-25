@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Solder, an ESP32 IDE, in your browser: write a sketch, wire the circuit and simulate it. Nothing to install.">
+<title>Solder demo</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1512; color: #dde5dc; }
+  body { font: 15px/1.5 system-ui, sans-serif; overscroll-behavior: none; }
+  /* The app adds its own canvas and draws everything on it. */
+  canvas { display: block; }
+  #cover { position: fixed; inset: 0; z-index: 1; display: grid; place-items: center; background: #0e1512; }
+  #cover[hidden] { display: none; }
+  main { width: min(26rem, calc(100vw - 3rem)); }
+  h1 { font-size: 1.5rem; font-weight: 600; margin: 0 0 .5rem; }
+  p { margin: 0 0 1rem; color: #8fa096; }
+  progress { appearance: none; display: block; width: 100%; height: 4px; border: 0; background: #1f2c26; }
+  progress::-webkit-progress-bar { background: #1f2c26; }
+  progress::-webkit-progress-value { background: #e3b062; }
+  progress::-moz-progress-bar { background: #e3b062; }
+  a { color: #8fc7dc; }
+  button { font: inherit; color: #17130a; background: #e3b062; border: 0; border-radius: 4px; padding: .4rem .9rem; cursor: pointer; }
+  button:hover { background: #efc27a; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<div id="cover">
+  <main>
+    <h1 id="title">Solder</h1>
+    <p id="text" role="status">Loading the demo.</p>
+    <progress id="bar" max="1" value="0" aria-label="Download"></progress>
+    <button id="action" hidden></button>
+    <noscript><p>The demo needs JavaScript.</p></noscript>
+  </main>
+</div>
+<script type="module">
+  // Filled in by build.sh. The server may compress the file, so what it says does not help.
+  const SIZE = Number("__SIZE__") || 0;
+  const DESKTOP = 'Get the <a href="https://github.com/vanedaltro/robo-editor">desktop app</a> instead.';
+  const [cover, title, text, bar, action] = ["cover", "title", "text", "bar", "action"].map(id => document.getElementById(id));
+
+  function say(heading, html, label, act) {
+    title.textContent = heading;
+    text.innerHTML = html;
+    bar.hidden = true;
+    action.hidden = !label;
+    action.textContent = label ?? "";
+    action.onclick = act;
+    cover.hidden = false;
+  }
+
+  /// Called by the app once its window is open, or with the reason why it is not.
+  window.solderOpened = trouble => {
+    if (!trouble) return cover.hidden = true;
+    console.error(trouble);
+    say("The demo cannot draw here", `Your browser did not provide the graphics it needs (WebGL 2 or WebGPU). ${DESKTOP}`);
+  };
+
+  // A failure inside the app stops it for good, and the page would only look frozen.
+  addEventListener("error", e => {
+    if (e.error instanceof WebAssembly.RuntimeError) {
+      say("The demo has stopped", `Something went wrong inside it. Start again, or get the <a href="https://github.com/vanedaltro/robo-editor">desktop app</a>.`, "Start again", () => location.reload());
+    }
+  });
+
+  // Some browsers have WebGPU without anything to draw with.
+  const draws = async () => !!document.createElement("canvas").getContext("webgl2") || !!await navigator.gpu?.requestAdapter().catch(() => null);
+
+  async function start() {
+    title.textContent = "Solder";
+    text.textContent = "Loading the demo.";
+    bar.hidden = false;
+    action.hidden = true;
+    try {
+      const [app, file] = await Promise.all([import("./solder.js"), fetch(new URL("./solder_bg.wasm", import.meta.url))]);
+      if (!file.ok) throw new Error(`The server answered ${file.status}.`);
+      let got = 0;
+      const counted = file.body.pipeThrough(new TransformStream({
+        transform(chunk, out) {
+          got += chunk.length;
+          if (SIZE) bar.value = Math.min(got / SIZE, 1);
+          if (got >= SIZE) text.textContent = "Starting.";
+          out.enqueue(chunk);
+        },
+      }));
+      await app.default({ module_or_path: new Response(counted, { headers: { "Content-Type": "application/wasm" } }) });
+    } catch (e) {
+      console.error(e);
+      say("The demo did not load", "Check your connection, then try again.", "Try again", () => location.reload());
+    }
+  }
+
+  if (!("WebAssembly" in window) || !await draws()) {
+    say("The demo cannot run here", `It needs a browser with WebGL 2 or WebGPU. ${DESKTOP}`);
+  } else if (Math.min(screen.width, screen.height) < 600 || innerWidth < 700) {
+    say("This needs a larger screen", "Solder is a desktop editor, with code, a circuit and a plot side by side. Open this page on a computer.", "Try it anyway", start);
+  } else {
+    start();
+  }
+</script>
+</body>
+</html>

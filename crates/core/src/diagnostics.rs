@@ -48,7 +48,7 @@ pub fn in_project(line: &str, root: &Path) -> Option<Diagnostic> {
     let mut d = parse(line)?;
     d.path = root.join(&d.path);
     let generated = [".pio", ".solder"].iter().any(|dir| d.path.starts_with(root.join(dir)));
-    (d.path.starts_with(root) && !generated && d.path.is_file()).then_some(d)
+    (d.path.starts_with(root) && !generated && crate::disk::is_file(&d.path)).then_some(d)
 }
 
 /// Upload progress, 0 to 100.

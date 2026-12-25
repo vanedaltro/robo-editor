@@ -7,9 +7,9 @@ use crate::theme::{self, pcb};
 use gpui::Hsla;
 use gpui_component::scroll::ScrollableElement as _;
 use solder_core::board::{Board, Pad};
+use solder_core::clock::Instant;
 use solder_core::live::{Pin, Pins};
 use solder_core::scope::Point;
-use std::time::Instant;
 
 const ROW: f32 = 23.;
 
@@ -65,7 +65,7 @@ impl Workspace {
             .size_full()
             .bg(cx.theme().sidebar)
             .child(panel_header("Pins", cx).child(self.render_legend(cx)))
-            .child(self.render_plugged_row(cx))
+            .when(!DEMO, |d| d.child(self.render_plugged_row(cx)))
             .child(self.render_live(live.is_some(), cx))
             .child(
                 v_flex()
@@ -106,6 +106,7 @@ impl Workspace {
             (Some(Age::Fading(_)), _) => ("no new reports".into(), theme.warning),
             (Some(Age::Stale), Some(Origin::Instrument)) => ("stale: from the last capture".into(), theme.muted_foreground),
             (Some(Age::Stale), _) => ("stale: reports stopped".into(), theme.muted_foreground),
+            _ if DEMO => ("start the simulation".into(), theme.muted_foreground),
             (None, Some(Origin::Simulation)) => ("start the simulation".into(), theme.muted_foreground),
             (None, Some(Origin::Robot)) => ("add to sketch, upload, connect".into(), theme.muted_foreground),
             (None, Some(Origin::Instrument)) => ("capture in Scope first".into(), theme.muted_foreground),
@@ -155,7 +156,7 @@ impl Workspace {
             .text_color(theme.muted_foreground)
             .border_b_1()
             .border_color(theme.border)
-            .child(menu)
+            .map(|d| if DEMO { d.pl_3().child("Live pins:") } else { d.child(menu) })
             .child(div().flex_1().min_w_0().truncate().text_color(color).child(text))
             .when(any, |d| d.child(key(theme::level(1.), "high")).child(key(theme::level(0.), "low")))
     }

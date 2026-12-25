@@ -6,6 +6,8 @@
 //!   instrument. A robot sketch could take any byte as a command to move.
 //! - Installing needs a port chosen by the caller and a confirmation.
 
+#[cfg(target_family = "wasm")]
+use crate::web::serialport;
 use crate::board::{self, Board, Chip};
 use crate::project::Project;
 use crate::serial::SIMULATOR;

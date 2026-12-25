@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" role="img" aria-label="Solder, the ESP32 IDE that runs your circuit">
+  <rect width="1200" height="300" rx="18" fill="#14402f"/>
+  <g fill="none" stroke="#1d5741" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M0 40h210l34 34h150M0 272h560M1200 36H980l-30 30H820M700 300v-26l24-24h130"/>
+  </g>
+  <g fill="#e3b062"><circle cx="394" cy="74" r="10"/><circle cx="560" cy="272" r="10"/><circle cx="820" cy="66" r="10"/><circle cx="854" cy="250" r="10"/></g>
+  <g fill="#0b110e"><circle cx="394" cy="74" r="4.5"/><circle cx="560" cy="272" r="4.5"/><circle cx="820" cy="66" r="4.5"/><circle cx="854" cy="250" r="4.5"/></g>
+  <text x="62" y="172" fill="#e8efe6" font-family="JetBrains Mono, SFMono-Regular, Menlo, Consolas, monospace" font-weight="700" font-size="104" letter-spacing="-5">Solder</text>
+  <text x="66" y="218" fill="#c6d8cc" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="27">The ESP32 IDE that runs your circuit</text>
+  <rect x="640" y="104" width="496" height="124" rx="10" fill="#0a100d"/>
+  <path fill="none" stroke="#e3b062" stroke-width="4" stroke-linejoin="round" d="M660 160v0h26v-36h50v36h50v-36h50v36h50v-36h50v36h50v-36h50v36h50v-36h32"/>
+  <path fill="none" stroke="#6fc3e0" stroke-width="4" stroke-linejoin="round" d="M660 180h51v32h50v-32h50v32h50v-32h50v32h50v-32h50v32h50v-32h57"/>
+</svg>

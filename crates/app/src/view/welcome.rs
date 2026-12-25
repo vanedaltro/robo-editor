@@ -11,7 +11,7 @@ impl Workspace {
         let muted = theme.muted_foreground;
         let board = w.board;
 
-        let templates = Template::ALL.into_iter().enumerate().map(|(ix, t)| {
+        let templates = Template::ALL.into_iter().filter(|t| !DEMO || !matches!(t, Template::RustBlink | Template::Web)).enumerate().map(|(ix, t)| {
             let selected = t == w.template;
             v_flex()
                 .id(("template", ix))
@@ -26,8 +26,12 @@ impl Workspace {
                 .hover(|d| d.bg(theme.list_hover))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(t.name()))
                 .child(div().text_xs().text_color(muted).child(t.description()))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.welcome.template = t;
+                    if DEMO {
+                        // Visitors look at one after the other, without a robot to name.
+                        this.welcome.name.update(cx, |i, cx| i.set_value(t.slug(), window, cx));
+                    }
                     cx.notify();
                 }))
         });
@@ -97,7 +101,7 @@ impl Workspace {
                                     ),
                                 )
                                 .child(h_flex().child(label("Name")).child(div().w(px(260.)).child(Input::new(&w.name))))
-                                .child(
+                                .when(!DEMO, |d| d.child(
                                     h_flex()
                                         .child(label("Folder"))
                                         .child(div().max_w(px(420.)).truncate().child(w.parent.display().to_string()))
@@ -109,7 +113,7 @@ impl Workspace {
                                                 })
                                             },
                                         ))),
-                                )
+                                ))
                                 .when(needs_espup, |d| {
                                     d.child(div().text_xs().text_color(theme.warning).child(format!(
                                         "Rust on the {} needs Espressif's toolchain: cargo install espup && espup install. The ESP32-C3 works with standard Rust.",
@@ -130,17 +134,19 @@ impl Workspace {
                         .gap_3()
                         .pt_1()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Continue"))
-                        .child(
+                        .when(!DEMO, |d| d.child(
                             Button::new("open")
                                 .outline()
                                 .icon(IconName::FolderOpen)
                                 .label("Open folder")
                                 .on_click(cx.listener(|this, _, window, cx| this.open_folder(&OpenFolder, window, cx))),
-                        )
+                        ))
                         .child(
-                            div().text_xs().text_color(muted).child(
-                                "Works with PlatformIO, Arduino sketches, ESP-IDF and Rust projects you already have.",
-                            ),
+                            div().text_xs().text_color(muted).child(if DEMO {
+                                "Projects here are gone when you close or reload the page. The desktop app opens your own folders and works with real boards."
+                            } else {
+                                "Works with PlatformIO, Arduino sketches, ESP-IDF and Rust projects you already have."
+                            }),
                         )
                         .children(recent),
                 ),

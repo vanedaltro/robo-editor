@@ -1,6 +1,8 @@
 //! Serial ports, plus a simulated motor so the plotter and tuner can be tried
 //! without hardware.
 
+#[cfg(target_family = "wasm")]
+use crate::web::serialport;
 use crate::live::{Pins, Splitter};
 use serialport::SerialPortType;
 use std::io::{ErrorKind, Read, Write};
