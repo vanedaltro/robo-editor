@@ -1,4 +1,5 @@
-//! Completion, definitions and live mistakes from the project's language server.
+//! Completion, definitions, outlines and live mistakes from the project's language
+//! servers and, for Verilog and SPICE, from Solder itself.
 
 use crate::actions;
 use crate::app::{App, Tone, View};
@@ -7,7 +8,9 @@ use crate::picker::{Item, Pick};
 use crate::view;
 use anyhow::Result;
 use solder_core::diagnostics::Diagnostic;
-use solder_core::lsp::{Client, Completion, Event, Hover, Pending, Position, Target};
+use solder_core::index::{Index, Symbol};
+use solder_core::lsp::{Clients, Completion, Event, Hover, Pending, Position, Server, Target, join};
+use solder_core::syntax;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -23,7 +26,7 @@ const LINE: usize = 72;
 const PATIENCE: Duration = Duration::from_secs(5);
 
 enum Answer {
-    Event(Event),
+    Event(Server, Event),
     Completed(Position, Result<Vec<Completion>>),
     Defined(Result<Vec<Target>>),
     /// Whether the user asked, or the cursor only rested there.
@@ -32,11 +35,18 @@ enum Answer {
 
 #[derive(Default)]
 pub struct Language {
-    client: Option<Client>,
+    clients: Option<Clients>,
+    /// What Solder itself knows about Verilog and SPICE files.
+    index: Index,
+    /// Its own answer to the question, for when the server has none.
+    own: (Vec<Completion>, Vec<Target>),
     channel: Option<(Sender<Answer>, Receiver<Answer>)>,
     /// Why there is no server, and what to do about it.
     off: Option<String>,
     found: HashMap<PathBuf, Vec<Diagnostic>>,
+    mistakes: Vec<Diagnostic>,
+    /// The symbols of the open file to choose from, instead.
+    pub symbols: Vec<(usize, Symbol)>,
     /// The completions to choose from, shown in the panel.
     pub offers: Vec<Completion>,
     asked: Position,
@@ -90,15 +100,15 @@ fn plain(markdown: &str) -> Vec<String> {
 
 impl Language {
     pub fn sync(&self, path: &Path, text: &str) {
-        self.client.iter().for_each(|c| c.sync(path, text));
+        self.clients.iter().for_each(|c| c.sync(path, text));
     }
 
     pub fn running(&self) -> bool {
-        self.client.is_some()
+        self.clients.is_some()
     }
 
     pub fn close(&self, path: &Path) {
-        self.client.iter().for_each(|c| c.close(path));
+        self.clients.iter().for_each(|c| c.close(path));
     }
 
     /// What is known about the name at this place, if the cursor rested there.
@@ -107,20 +117,33 @@ impl Language {
     }
 
     pub fn saved(&self, path: &Path) {
-        self.client.iter().for_each(|c| c.saved(path));
+        self.clients.iter().for_each(|c| c.saved(path));
     }
 
     pub fn build_starts(&self) {
-        self.client.iter().for_each(Client::build_starts);
+        self.clients.iter().for_each(Clients::build_starts);
     }
 
     pub fn build_finished(&self, built: bool) {
-        self.client.iter().for_each(|c| c.build_finished(built));
+        self.clients.iter().for_each(|c| c.build_finished(built));
     }
 
-    /// Adds what the server found, except on lines the last build already reported.
+    /// Closes the list in the panel, if there is one.
+    pub fn close_list(&mut self) -> bool {
+        let open = !self.offers.is_empty() || !self.symbols.is_empty();
+        self.offers.clear();
+        self.symbols.clear();
+        open
+    }
+
+    fn forget(&mut self, server: Server) {
+        self.found.retain(|path, _| !server.reads(path));
+    }
+
+    /// Adds what the servers and Solder itself found, except on lines the last build already reported.
     pub fn add_problems(&self, compiler: &[Diagnostic], to: &mut Vec<Problem>) {
-        let new = self.found.values().flatten().filter(|d| !compiler.iter().any(|c| c.path == d.path && c.line == d.line));
+        let own = self.mistakes.iter().filter(|d| !self.found.get(&d.path).is_some_and(|f| f.iter().any(|f| f.line == d.line)));
+        let new = self.found.values().flatten().chain(own).filter(|d| !compiler.iter().any(|c| c.path == d.path && c.line == d.line));
         to.extend(new.map(|d| Problem { severity: d.severity, message: d.message.clone(), at: Some((d.path.clone(), d.line, d.column)), part: None }));
         to.sort_by(|a, b| (a.severity, &a.at).cmp(&(b.severity, &b.at)));
     }
@@ -131,7 +154,7 @@ impl App {
         self.language = Language::default();
         let (tx, rx) = channel();
         let events = tx.clone();
-        self.language.client = Some(Client::start_for_builds_with(self.assistant.start.rest.kept.clone(), self.project.clone(), move |e| drop(events.send(Answer::Event(e)))));
+        self.language.clients = Some(Clients::start(self.assistant.start.rest.kept.clone(), self.project.clone(), move |s, e| drop(events.send(Answer::Event(s, e)))));
         self.language.channel = Some((tx, rx));
         for ix in 0..self.buffers.len() {
             self.language.sync(&self.buffers[ix].path, &self.text(ix, None));
@@ -144,7 +167,7 @@ impl App {
         while let Some(answer) = self.language.channel.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
             changed = true;
             match answer {
-                Answer::Event(e) => self.on_language(e),
+                Answer::Event(server, e) => self.on_language(server, e),
                 // The user went on to something else meanwhile, such as the circuit or a question.
                 Answer::Completed(..) | Answer::Defined(_) | Answer::Hovered(_, true, _) if !self.editing(session) => self.language.question = None,
                 Answer::Hovered(at, false, found) => {
@@ -166,6 +189,7 @@ impl App {
                 }
                 Answer::Completed(at, Ok(offers)) => {
                     self.language.question = None;
+                    let offers = join(offers, std::mem::take(&mut self.language.own.0));
                     if at != self.caret(session) {
                         continue;
                     }
@@ -179,6 +203,11 @@ impl App {
                     session.focus(view::OFFERS)?;
                 }
                 Answer::Completed(_, Err(e)) => {
+                    if !self.language.own.0.is_empty() {
+                        let (tx, _) = self.language.channel.get_or_insert_with(channel);
+                        let _ = tx.send(Answer::Completed(self.language.asked, Ok(Vec::new())));
+                        continue;
+                    }
                     let started = self.language.question.as_ref().map(|q| q.1);
                     if started.is_some_and(|t| t.elapsed() < PATIENCE) {
                         self.language.again = Some(Instant::now() + Duration::from_millis(100));
@@ -189,7 +218,12 @@ impl App {
                 }
                 Answer::Defined(found) => {
                     self.language.question = None;
-                    match found.map(|f| f.into_iter().next()) {
+                    let own = std::mem::take(&mut self.language.own.1).into_iter().next();
+                    let found = match found.map(|f| f.into_iter().next()) {
+                        Ok(None) | Err(_) if own.is_some() => Ok(own),
+                        found => found,
+                    };
+                    match found {
                         Ok(Some(t)) => self.open(&t.path, Some((t.span.start.line, t.span.start.column)), session)?,
                         Ok(None) => self.say("No definition found here. Put the cursor on a name and press F12.", Tone::Hint),
                         Err(e) => self.say(format!("No definition yet: {e:#}. Try again in a moment."), Tone::Hint),
@@ -225,8 +259,12 @@ impl App {
             return;
         }
         l.rests.2 = None;
-        let (Some(client), Some((tx, _))) = (&l.client, &l.channel) else { return };
-        if client.handles(&path) {
+        if let Some(h) = l.index.hover(&path, at) {
+            l.hint = brief(&h.text);
+            return;
+        }
+        let (Some(client), Some((tx, _))) = (&l.clients, &l.channel) else { return };
+        if client.server(&path).is_some() {
             let tx = tx.clone();
             l.resting = Some(client.hover(&path, at, move |r| drop(tx.send(Answer::Hovered(at, false, r)))));
         }
@@ -249,14 +287,21 @@ impl App {
         tx.send(Answer::Completed(at, Ok(offers))).unwrap();
     }
 
-    fn on_language(&mut self, event: Event) {
+    fn on_language(&mut self, server: Server, event: Event) {
         match event {
             Event::Ready { .. } => {
-                self.language.off = None;
-                self.language.found.clear();
+                self.language.forget(server);
+                if server != Server::Verilog {
+                    self.language.off = None;
+                }
+            }
+            // Solder's own help goes on, so a line in the output is enough.
+            Event::Off { why, fix } if server == Server::Verilog => {
+                self.language.forget(server);
+                self.output.push(format!("{why} {fix}"), Tone::Hint);
             }
             Event::Off { why, fix } => {
-                self.language.found.clear();
+                self.language.forget(server);
                 self.output.push(why.as_str(), Tone::Warning);
                 self.output.push(fix.as_str(), Tone::Hint);
                 self.language.off = Some(format!("{why} {fix}"));
@@ -283,13 +328,18 @@ impl App {
     /// Asks where the name under the caret is defined, or what could be typed there.
     pub fn ask_language(&mut self, action: u64, session: &Session) {
         let Some(b) = self.buffers.get(self.active) else { return };
+        if self.shows_circuit_code() {
+            return self.ask_circuits(action, session);
+        }
+        // Left over if nobody waited for the answer.
+        self.language.own = Default::default();
         if let Some(off) = self.language.off.clone() {
             return self.say(off, Tone::Hint);
         }
         let (path, at) = (b.path.clone(), self.caret(session));
         self.language.sync(&path, &self.text(self.active, Some(session)));
-        let (Some(client), Some((tx, _))) = (&self.language.client, &self.language.channel) else { return };
-        if !client.handles(&path) {
+        let (Some(client), Some((tx, _))) = (&self.language.clients, &self.language.channel) else { return };
+        if client.server(&path).is_none() {
             return self.say("Completion and definitions work in the project's code files.", Tone::Hint);
         }
         let tx = tx.clone();
@@ -302,6 +352,82 @@ impl App {
         };
         self.language.asked = at;
         self.language.question = Some((question, Instant::now()));
+    }
+
+    /// Whether the file on screen is Verilog or SPICE.
+    pub fn shows_circuit_code(&self) -> bool {
+        self.buffers.get(self.active).is_some_and(|b| syntax::Language::by_name(&b.path).is_hardware())
+    }
+
+    /// Reads the circuit files again, with unsaved text.
+    pub fn read_circuits(&mut self, session: Option<&Session>) {
+        let circuits = |p: &Path| syntax::Language::by_name(p).is_hardware();
+        let open = (0..self.buffers.len()).filter(|ix| circuits(&self.buffers[*ix].path));
+        let open = open.map(|ix| (self.buffers[ix].path.clone(), self.text(ix, session))).collect();
+        self.language.index.refresh(&self.project, open);
+        self.language.mistakes = self.language.index.problems();
+    }
+
+    /// Solder answers by itself, unless a server knows more.
+    fn ask_circuits(&mut self, action: u64, session: &Session) {
+        let (path, at, text) = (self.buffers[self.active].path.clone(), self.caret(session), self.text(self.active, Some(session)));
+        self.language.sync(&path, &text);
+        let l = &mut self.language;
+        l.index.update(&path, &text);
+        l.asked = at;
+        let (tx, _) = l.channel.get_or_insert_with(channel);
+        let tx = tx.clone();
+        let server = l.clients.as_ref().filter(|c| c.is_ready(&path));
+        let question = if action == actions::HOVER {
+            // Solder's own answer is at hand, and a server that knows more would answer later.
+            if let Some(h) = l.index.hover(&path, at) {
+                return drop(tx.send(Answer::Hovered(at, true, Ok(Some(h)))));
+            }
+            match server {
+                Some(c) => c.hover(&path, at, move |r| drop(tx.send(Answer::Hovered(at, true, r)))),
+                None => return drop(tx.send(Answer::Hovered(at, true, Ok(None)))),
+            }
+        } else if action == actions::DEFINITION {
+            l.own = (Vec::new(), l.index.definition(&path, at));
+            match server {
+                Some(c) => c.definition(&path, at, move |r| drop(tx.send(Answer::Defined(r)))),
+                None => return drop(tx.send(Answer::Defined(Ok(Vec::new())))),
+            }
+        } else {
+            l.own = (l.index.completion(&path, at), Vec::new());
+            match server {
+                Some(c) => c.completion(&path, at, move |r| drop(tx.send(Answer::Completed(at, r)))),
+                None => return drop(tx.send(Answer::Completed(at, Ok(Vec::new())))),
+            }
+        };
+        l.question = Some((question, Instant::now()));
+    }
+
+    /// Lists the modules, functions and models of the open file.
+    pub fn show_outline(&mut self, session: &mut Session) -> Result<()> {
+        if !self.shows_circuit_code() {
+            self.say("The outline is for Verilog and SPICE files.", Tone::Hint);
+            return Ok(());
+        }
+        let (path, text) = (self.buffers[self.active].path.clone(), self.text(self.active, Some(session)));
+        self.language.index.update(&path, &text);
+        let symbols = self.language.index.outline(&path);
+        if symbols.is_empty() {
+            self.say("This file has no modules, subcircuits or models yet.", Tone::Hint);
+            return Ok(());
+        }
+        self.status = None;
+        self.language.symbols = symbols;
+        self.show(session)?;
+        session.focus(view::SYMBOLS)?;
+        Ok(())
+    }
+
+    pub fn go_to_symbol(&mut self, ix: usize, session: &mut Session) -> Result<()> {
+        let symbols = std::mem::take(&mut self.language.symbols);
+        let path = self.buffers.get(self.active).map(|b| b.path.clone());
+        let (Some((_, s)), Some(path)) = (symbols.get(ix), path) else { return self.focus_editor(session) };
+        self.open(&path, Some((s.span.start.line, s.span.start.column)), session)
     }
 
     pub fn accept_offer(&mut self, ix: usize, session: &mut Session) -> Result<()> {

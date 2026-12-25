@@ -332,6 +332,9 @@ impl Workspace {
 
     pub fn start(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else { return };
+        if let Some(why) = project.kind.no_program() {
+            return self.notify_error(why, window, cx);
+        }
         if self.asks_board(window, cx) || self.busy() {
             return;
         }
