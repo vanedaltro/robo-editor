@@ -14,6 +14,7 @@ mod language;
 mod live;
 mod panel;
 mod scope;
+mod spice;
 mod traces;
 mod view;
 #[cfg(test)]
@@ -111,6 +112,9 @@ enum Command {
     Instrument(instrument::Options),
     /// Show the state of the pins, live
     Pins(live::Options),
+    /// Check, simulate and convert analog circuits: schematics (.schem) and SPICE files
+    #[command(subcommand)]
+    Spice(spice::Command),
     /// Install PlatformIO into its own folder, ~/.platformio/penv
     InstallPlatformio,
     #[command(flatten)]
@@ -183,6 +187,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Scope(o) => scope::run(&o),
         Command::Instrument(o) => instrument::run(&o),
         Command::Pins(o) => live::run(&o),
+        Command::Spice(command) => spice::run(command),
         Command::InstallPlatformio => batch::install_platformio(),
         Command::Ai(command) => ai::run(command),
     }

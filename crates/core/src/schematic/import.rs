@@ -237,6 +237,31 @@ pub fn import(text: &str) -> Import {
     Import { schematic: s, problems }
 }
 
+/// The symbols that a file offers: its Verilog-A modules if it ends in `.va`, or else its
+/// subcircuits. `file` is its place seen from the schematic, for the netlist. Add the chosen one to
+/// [`Schematic::symbols`], and place a part with its [`Imported::id`].
+pub fn symbols_in(text: &str, file: &str) -> Vec<Imported> {
+    if file.to_lowercase().ends_with(".va") {
+        let all = crate::spice::veriloga::modules(text);
+        return all.into_iter().map(|m| Imported { name: m.name, pins: m.ports, params: m.params, file: file.into(), module: true }).collect();
+    }
+    let (mut inside, mut out) = (0, Vec::new());
+    for c in parse::cards(text, false) {
+        match c.word().as_str() {
+            ".subckt" | ".macro" => {
+                // Those inside another one cannot be used from outside.
+                if inside == 0 && let Some(s) = parse::subcircuit(&c.text) {
+                    out.push(Imported { name: s.name, pins: s.ports, params: s.params, file: file.into(), module: false });
+                }
+                inside += 1;
+            }
+            ".ends" | ".eom" => inside -= 1,
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Leaves out models and subcircuits that are Solder's own, word for word: Solder adds them again.
 fn without_builtin(lines: Vec<String>, symbols: &mut Vec<Imported>) -> Vec<String> {
     let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();

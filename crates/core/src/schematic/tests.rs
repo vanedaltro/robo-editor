@@ -620,6 +620,16 @@ fn imported_symbols() {
 }
 
 #[test]
+fn symbols_from_files() {
+    let found = import::symbols_in("* maker's file\n.subckt LM358 inp inn\n+ vcc vee out PARAMS: gain=1k\n.subckt inner a b\n.ends\n.ends\n.SUBCKT Two a b\n.ends\n", "models/all.lib");
+    assert_eq!(found.iter().map(|s| (s.name.as_str(), s.pins.len(), s.params.len())).collect::<Vec<_>>(), [("LM358", 5, 1), ("Two", 2, 0)]);
+    let found = import::symbols_in("module dio(a, c);\ninout a, c;\nelectrical a, c;\nparameter real is = 1e-14;\nendmodule\n", "Dio.VA");
+    assert_eq!((found[0].id().as_str(), found[0].pins.len(), found[0].module), ("va:dio", 2, true));
+    assert_eq!(found[0].params[0].0, "is");
+    assert!(import::symbols_in("nothing here", "x.lib").is_empty());
+}
+
+#[test]
 fn a_thousand_parts_in_a_moment() {
     let mut s = Schematic { title: "Big".into(), ..Schematic::default() };
     let mut id = 1;
