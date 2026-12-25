@@ -75,7 +75,7 @@ fn gauge(dir: &Path) {
 
 fn parts(plan: &Plan) -> Vec<String> {
     let mut names: Vec<String> = plan.steps.iter().filter(|s| s.args.iter().any(|a| a == "-c"))
-        .map(|s| s.args[s.args.iter().position(|a| a == "-c").unwrap() + 1].rsplit('/').next().unwrap().to_string()).collect();
+        .map(|s| Path::new(&s.args[s.args.iter().position(|a| a == "-c").unwrap() + 1]).file_name().unwrap().to_string_lossy().into_owned()).collect();
     names.sort();
     names
 }

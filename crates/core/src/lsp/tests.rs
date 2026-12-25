@@ -167,7 +167,8 @@ fn a_fresh_arduino_project_gets_completion_definitions_hover_and_diagnostics() {
     assert_eq!(target.span.start, Position { line: 3, column: 5 });
 
     rig.client.sync(&path, &text.replace("/* 🤖é */ setSpeed(10);", "/* 🤖é */ int x = \"a\";"));
-    let found = rig.diagnostics("src/main.cpp", |d| !d.is_empty());
+    // Not one about the half-typed line above, which can still be waiting here.
+    let found = rig.diagnostics("src/main.cpp", |d| d.first().is_some_and(|d| d.line == 5));
     assert_eq!((found[0].line, found[0].column, found[0].severity), (5, 15, Severity::Error), "{found:?}");
     assert!(found[0].message.contains("annot initialize"), "{found:?}");
     rig.client.sync(&path, &text);

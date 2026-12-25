@@ -59,7 +59,8 @@ fn stand_in() {
                         events.push(json!({"event": "terminated"}));
                     } else {
                         signal(pid, libc::SIGSTOP);
-                        events.push(json!({"event": "stopped", "body": stop}));
+                        let all = list(&stop, "before").iter().chain([&stop]).chain(list(&stop, "after it"));
+                        events.extend(all.map(|s| json!({"event": "stopped", "body": s})));
                     }
                     now = stop;
                 }
@@ -313,6 +314,30 @@ fn a_crash_shows_the_line_and_going_on_ends_the_simulation() {
         }
     };
     assert!(why.starts_with("The sketch crashed: it used a bad pointer"), "{why}");
+}
+
+/// As LLDB 18 does on Linux.
+#[test]
+fn other_threads_at_the_same_stop_do_not_hide_it_unless_they_crashed() {
+    let trap = json!({"reason": "exception", "description": "signal SIGTRAP", "threadId": 2, "preserveFocusHint": true});
+    let fault = json!({"reason": "exception", "description": "signal SIGSEGV: address not mapped", "threadId": 2, "preserveFocusHint": true});
+    let line = |n| json!([["loop()", MAIN, n], ["main", null, 0]]);
+    let rig = Rig::script(json!([
+        {"reason": "breakpoint", "threadId": 1, "stack": line(13), "hitBreakpointIds": [13], "after it": [trap]},
+        {"reason": "step", "threadId": 1, "stack": line(14), "before": [trap], "after it": [trap]},
+        // Through the simulator's code, so that Solder goes on by itself after the first.
+        {"reason": "step", "threadId": 1, "stack": [["delay", null, 0], ["loop()", MAIN, 14]], "after it": [trap]},
+        {"reason": "step", "threadId": 1, "stack": line(15), "after it": [trap]},
+        {"reason": "step", "threadId": 1, "stack": line(16), "before": [fault]},
+    ]), &[(1, MAIN, 12)]);
+    let s = rig.stop();
+    assert_eq!((s.reason.as_str(), at(&s).1), ("Stopped at a breakpoint.", Some(13)));
+    for n in [14, 15] {
+        let s = rig.go(Command::StepOver);
+        assert_eq!((s.reason.as_str(), at(&s).1), ("Stepped.", Some(n)));
+    }
+    let s = rig.go(Command::StepOver);
+    assert!(s.reason.starts_with("The program crashed: it used a bad pointer"), "{s:?}");
 }
 
 /// Both ways round, with a program that stands still. That one cannot be killed as long as

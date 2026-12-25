@@ -85,7 +85,7 @@ fn lines_of_the_users_files_are_found_and_the_simulators_are_not() {
         let text = String::from_utf8_lossy(&out.stdout);
         let name = path.file_name().unwrap().to_str().unwrap();
         assert!(text.contains(function) && text.contains(&format!("at {name}:{line}")), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
-        assert!(text.contains("delay(unsigned long)") && !text.contains("runtime.cpp:"), "{text}");
+        assert!(text.contains("`delay") && !text.contains("runtime.cpp:"), "{text}");
     }
 }
 
