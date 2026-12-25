@@ -15,6 +15,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [Assistants](#assistants)
 - [In the browser](#in-the-browser)
 - [Shortcuts](#shortcuts)
+- [Circuits and SPICE](#circuits-and-spice)
 - [Code layout](#code-layout)
 - [Limits](#limits)
 
@@ -120,6 +121,7 @@ The same tools work in scripts and CI:
 | `solder-cli pins` | Live pins of the simulation. `--port` for a board with the helper, `--probe` for a second ESP32 |
 | `solder-cli identify` | What a connected board is, and what is on its I2C pins |
 | `solder-cli debug --break src/main.cpp:12` | Debug on the board with typed commands. `--simulate` does it in the simulator, without a board |
+| `solder-cli spice run FILE` | Simulate a schematic or a SPICE file with ngspice. See [below](#circuits-and-spice) |
 | `solder-cli ask "Why does the motor not turn?"` | Ask the built-in assistant |
 | `solder-cli mcp` | Serve the project to another program's assistant |
 | `solder-cli mcp --app` | The same, through the open desktop app, which asks you before each change |
@@ -453,6 +455,30 @@ In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. The
 
 On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
+## Circuits and SPICE
+
+The breadboard shows how an ESP32 is wired. For analog circuits, such as filters, amplifiers and power supplies, there are schematics: files ending in `.schem`, simulated with [ngspice](https://ngspice.sourceforge.io). Install it with `brew install ngspice` or `sudo apt install ngspice`. On Windows, unpack it so that `C:\Spice64\bin\ngspice_con.exe` exists.
+
+```sh
+solder-cli spice example                      # lists circuits to start from
+solder-cli spice example rc-low-pass          # writes rc-low-pass.schem
+solder-cli spice check rc-low-pass.schem      # mistakes, with their place
+solder-cli spice run rc-low-pass.schem --ac "dec 20 10 1meg" --plot "db(v(out))" --measure high-corner
+solder-cli spice run rc-low-pass.schem --tran "5u 5m" --step "R1 1k 3k 1k" --csv
+solder-cli spice netlist rc-low-pass.schem    # its SPICE code
+solder-cli spice import filter.cir            # makes filter.schem from SPICE code
+```
+
+`check` and `run` take SPICE files too. Without an analysis on the command line, those in the file run: `--op`, `--tran`, `--ac`, `--dc`, `--noise` and `--tf` replace them. `--measure all` prints everything that can be measured on a curve.
+
+**Values** are written as in SPICE: `4.7k`, `10u`, `1meg`. `4k7`, `10 µF` and expressions such as `2*rload` work too. Careful: SPICE reads `1M` as one milliohm, and Solder warns about it.
+
+**Models.** Common diodes, transistors, an op-amp and a 555 come with Solder. They are simple and meant for trying things out, not for checking a product: use the model from the maker of the part for that. Zener diodes are named by their voltage, such as `Z5V1`.
+
+**Files from others.** A SPICE file can hold commands that start programs. Solder leaves them out, and reads included files only from the folder of the circuit. `--allow-programs` and `--allow-files` change that for one run. Use them only for files you trust.
+
+**Verilog-A.** A circuit can use `.va` files with `.hdl "file.va"`. This needs [OpenVAF-Reloaded](https://github.com/OpenVAF/OpenVAF-Reloaded) on the PATH and `--allow-programs`, because the model becomes a program.
+
 ## Code layout
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
@@ -460,6 +486,7 @@ On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
   - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
+  - `schematic/` has schematics: symbols, editing, nets, checks, and SPICE code in both directions. `spice/` simulates and measures; the trait `Simulator` in `spice.rs` is where another simulator than ngspice fits in. [schematic-api.md](schematic-api.md) shows how a front end uses them. Tests that need ngspice are skipped without it; `SOLDER_NGSPICE` can name the program.
 - `crates/app`: the GPUI application. `workspace.rs` holds project state, `session.rs` builds and serial, `language.rs` completion, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
 - `crates/app/web` and `crates/app/src/web`: the browser demo. In the core, `sketch/` interprets the sketch there, `clock.rs` and `disk.rs` stand in for the time and files of the computer. `.github/workflows/pages.yml` publishes it with the page in `site/`.
 - `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands.
@@ -468,6 +495,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
 ## Limits
 
+- Schematics have no buses. They were simulated with ngspice 47 on macOS only, and Verilog-A only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, it was tested with a stand-in for the debugger and by reading a crashed sketch with LLDB. A whole session with LLDB or GDB has not been tried yet.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.

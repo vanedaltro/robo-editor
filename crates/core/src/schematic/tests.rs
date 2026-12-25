@@ -619,6 +619,45 @@ fn imported_symbols() {
     assert_eq!(e.sheet().part(id).unwrap().params["is"], "3e-14");
 }
 
+/// The loop in docs/schematic-api.md, so that it stays true.
+#[test]
+fn the_documented_loop() {
+    let mut ed = Editor::new(example("rc-low-pass"));
+    assert!(!draw::sheet(ed.sheet(), ed.library()).is_empty());
+    let Some(Hit::Pin { at, .. }) = ed.hits(8.1, 0., 0.4).first().copied() else { panic!() };
+    let preview = route::Router::new(ed.sheet(), ed.library()).route(at, pt(8, -6), None);
+    ed.wire(&preview);
+    let mut part = ed.new_part("resistor").unwrap();
+    part.at = pt(8, -8);
+    let id = ed.place(part);
+    ed.set(id, "value", "4k7");
+    assert_eq!(ed.connections().pin(id, 1).unwrap().name, "out");
+    ed.selection = [id].into();
+    let n = ed.netlist();
+    let (line, _) = ed.selected_text()[0];
+    assert!(n.text.lines().nth(line).unwrap().ends_with(" out 4.7k"));
+    ed.selection.clear();
+    ed.reveal(n.at(line, 0).unwrap());
+    assert_eq!(ed.selection, [id].into());
+    let typed = n.text.replace("4.7k", "10k");
+    ed.apply_text(&typed).unwrap();
+    assert_eq!(ed.sheet().part(id).unwrap().value, "10k");
+    ed.selection = [id].into();
+    ed.delete();
+    let n = ed.netlist();
+    let Some(ng) = ngspice() else { return };
+    let mut job = Job::new(n.text.clone(), ".");
+    job.currents = true;
+    job.analyses = vec![Analysis::dc("V1", "0", "2", "1"), Analysis::Op];
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _run = crate::spice::start(std::sync::Arc::new(ng), job, move |e| drop(tx.send(e)));
+    let r = loop {
+        if let crate::spice::Event::Finished(r) = rx.recv().unwrap() { break r.unwrap() }
+    };
+    let op = r.operating().unwrap();
+    assert!(op.net("OUT").is_some() && n.current(&op, ed.sheet().part_named("R1").unwrap().id).is_some());
+}
+
 #[test]
 fn symbols_from_files() {
     let found = import::symbols_in("* maker's file\n.subckt LM358 inp inn\n+ vcc vee out PARAMS: gain=1k\n.subckt inner a b\n.ends\n.ends\n.SUBCKT Two a b\n.ends\n", "models/all.lib");
@@ -778,7 +817,10 @@ fn timer_as_in_theory() {
     let (t, y) = later(curve(p, "v(out)"), 2e-3);
     near(measure::period(&t, &y).unwrap(), 2f64.ln() * 21e3 * 100e-9, 0.02);
     near(measure::duty(&t, &y).unwrap(), 11. / 21., 0.02);
-    let (t, y) = later(curve(p, "v(cap)"), 2e-3);
+    // Also with the start, where the capacitor is empty.
+    let (t, y) = curve(p, "v(cap)");
+    near(measure::period(&t, &y).unwrap(), 2f64.ln() * 21e3 * 100e-9, 0.02);
+    let (t, y) = later((t, y), 2e-3);
     let ((_, low), (_, high)) = measure::extremes(&t, &y).unwrap();
     near(low, 5. / 3., 0.02);
     near(high, 10. / 3., 0.02);

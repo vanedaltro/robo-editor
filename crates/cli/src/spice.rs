@@ -231,7 +231,7 @@ fn simulate(o: &Run) -> Result<bool> {
     let results = match wait(job)? {
         Ok(r) => r,
         Err(Failure::Stopped) => return Err(Interrupted("Stopped.".into()).into()),
-        Err(Failure::Unavailable(u)) => bail!("{} is not installed. {}", u.what, u.install),
+        Err(Failure::Unavailable(u)) => bail!("{u}"),
     };
     let known = drawing.as_ref().ok().map(|(s, n)| (&**s, n));
     let mut good = report(&o.file, &results.problems, known);
@@ -261,7 +261,8 @@ fn simulate(o: &Run) -> Result<bool> {
             for m in &measures {
                 match m.of(p, v) {
                     Some((x, unit)) => writeln!(out, "  {:<14} {:<12} {}", v.name, m.name(), value::show(x, &unit))?,
-                    None if o.measure.iter().any(|x| x == "all") => {}
+                    // Another plot can have it.
+                    None if o.measure.iter().any(|x| x == "all") || m.of_frequency() != (p.kind == PlotKind::Ac) && results.plots.len() > 1 => {}
                     None => writeln!(out, "  {:<14} {:<12} not on this curve", v.name, m.name())?,
                 }
             }

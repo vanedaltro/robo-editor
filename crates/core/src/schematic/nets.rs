@@ -57,7 +57,12 @@ impl Connections {
 /// A name that SPICE reads as one word.
 pub fn word(name: &str) -> String {
     let t: String = name.trim().chars().map(|c| if c.is_whitespace() || c.is_control() || "(){}[],;='\"*/$#:|\\".contains(c) { '_' } else { c }).collect();
-    if t.is_empty() { "_".into() } else { t }
+    match t.to_lowercase().as_str() {
+        "" => "_".into(),
+        // The simulator would take these for the axis of a plot.
+        "time" | "frequency" => t + "_",
+        _ => t,
+    }
 }
 
 /// A place and a number in one integer, which sorts by the first coordinate, then by the

@@ -115,6 +115,9 @@ pub fn problems(log: &[String], lines: &[Line], worked: bool) -> Vec<Problem> {
             })
         });
     }
+    // ngspice says both about a model that is missing, and the first is the better one.
+    let missing: Vec<Option<usize>> = out.iter().filter(|p| p.message.contains("uses a model that is not there")).map(|p| p.line).collect();
+    out.retain(|p| !(p.message.contains("has no model that fits") && missing.contains(&p.line)));
     out
 }
 
@@ -142,6 +145,8 @@ mod tests {
         let p = told("Error on line 4 or its substitute:\n  d1 a 0 nope\ncould not find a valid modelname\nError: circuit not parsed.", false);
         assert_eq!((p.len(), p[0].line, p[0].name.as_deref()), (1, Some(20), Some("D1")));
         assert!(p[0].message.contains("D1 has no model"));
+        let p = told("warning, can't find model 'nope' from line\n  d1 a 0 nope\nError on line 4 or its substitute:\n  d1 a 0 nope\ncould not find a valid modelname", false);
+        assert!(p.len() == 1 && p[0].message.contains("not there"), "{p:?}");
         let p = told("Error in netlist line no. 4, new internal line no. 3:\nUndefined parameter [foo]\n", false);
         assert!(p[0].message.contains(".param foo=1") && p[0].line == Some(10), "{p:?}");
         let p = told("Warning: Model issue on line 5 :\n  .model m d(foo=1) ...\nunrecognized parameter (foo) - ignored", true);

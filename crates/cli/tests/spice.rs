@@ -20,7 +20,7 @@ fn err(o: &Output) -> String {
 /// None without ngspice.
 fn simulated(dir: &Path, args: &[&str]) -> Option<Output> {
     let o = solder(dir, args);
-    if err(&o).contains("ngspice is not installed") {
+    if err(&o).contains("needs ngspice") {
         println!("SKIPPED: ngspice is not installed");
         return None;
     }

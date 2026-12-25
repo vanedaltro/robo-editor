@@ -84,8 +84,14 @@ pub fn fall_time(x: &[f64], y: &[f64]) -> Option<f64> {
     edge_time(x, y, Edge::Falling)
 }
 
-/// The mean time between edges through the middle. Noise around the middle does not count.
+/// The mean time between edges through the middle. Noise around the middle does not count, and
+/// neither does the start, if the curve only settles after it.
 pub fn period(x: &[f64], y: &[f64]) -> Option<f64> {
+    let half = x.partition_point(|v| *v < (x.first().unwrap_or(&0.) + x.last().unwrap_or(&0.)) / 2.);
+    steady_period(x, y).or_else(|| steady_period(x.get(half..)?, y.get(half..)?))
+}
+
+fn steady_period(x: &[f64], y: &[f64]) -> Option<f64> {
     let ((_, low), (_, high)) = extremes(x, y)?;
     if high - low <= 0. {
         return None;
