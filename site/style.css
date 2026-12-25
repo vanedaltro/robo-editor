@@ -33,6 +33,10 @@ pre b { color: var(--green); font-weight: 400; }
 nav { display: flex; gap: clamp(.9rem, 2.4vw, 1.9rem); }
 nav a { color: var(--quiet); text-decoration: none; padding: .35rem 0; }
 nav a:hover { color: var(--text); }
+.bar nav:first-of-type { margin-left: auto; }
+.langs { gap: .2rem; font-size: .9375rem; }
+.langs a { padding: .35rem .4rem; }
+.langs [aria-current] { color: var(--gold); }
 
 main > section, .shot { padding: clamp(2.75rem, 6vw, 5rem) var(--pad); max-width: 96rem; margin-inline: auto; }
 .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(2rem, 5vw, 5rem); align-items: center; }
@@ -84,15 +88,82 @@ figcaption { padding: .9rem 1.35rem 1.1rem; color: var(--quiet); font-size: .968
 footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem 2rem; padding: 2rem var(--pad); border-top: 1px solid var(--line); color: var(--quiet); }
 footer p:last-child a + a { margin-left: 1.25rem; }
 
+.who { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: 1rem; }
+.who button { font: inherit; color: var(--quiet); background: none; border: 1px solid var(--line); border-radius: 7px; padding: .5rem 1rem; cursor: pointer; }
+.who button:hover { color: var(--text); border-color: #4a6257; }
+.who [aria-pressed=true] { color: var(--text); background: var(--raised); border-color: var(--gold); }
+.who .again { margin-left: auto; min-width: 7.2rem; }
+.scene { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 1.5rem; align-items: start; padding: 1.4rem; background: #0a100d; border: 1px solid var(--line); border-radius: 12px; }
+.scene[hidden], .who[hidden] { display: none; }
+.scene + .scene { margin-top: 1rem; }
+.scene ~ .small, .scene ~ .two { margin-top: 1.2rem; }
+.talk { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; font-size: .9688rem; line-height: 1.45; }
+.talk li { transition: opacity .35s, transform .35s cubic-bezier(.2, .7, .2, 1); }
+.talk .off { opacity: 0; transform: translateY(8px); }
+.talk .you { justify-self: end; max-width: 85%; background: #26362f; border-radius: 10px 10px 2px 10px; padding: .55rem .85rem; }
+.talk .did, .talk .bad { padding-left: 1.4rem; position: relative; }
+.talk .did b { font-weight: 600; }
+.talk .did span { color: var(--quiet); }
+.talk .did::before, .talk .bad::before { content: ""; position: absolute; left: .2rem; top: .42rem; width: .6rem; height: .6rem; border-radius: 50%; background: var(--green); }
+.talk .bad { color: var(--red); }
+.talk .bad::before { background: var(--red); }
+.talk .ask { border: 1px solid var(--orange); border-radius: 8px; padding: .7rem .85rem; }
+.talk code { display: block; font-size: .8438rem; color: var(--quiet); padding: .05rem .5rem; overflow-wrap: anywhere; }
+.talk .plus { color: var(--green); }
+.talk .minus { color: var(--red); }
+.talk .plus::before { content: "+ "; }
+.talk .minus::before { content: "- "; }
+.answer { display: flex; gap: .5rem; margin-top: .5rem; font-size: .875rem; }
+.answer span { border: 1px solid var(--line); border-radius: 5px; padding: .15rem .8rem; color: var(--quiet); }
+.answer .yes { color: #0e1512; background: var(--green); border-color: var(--green); }
+.now .yes { animation: press 2.4s both; }
+.bench { display: grid; gap: .8rem; position: sticky; top: 5rem; }
+.bench svg { display: block; width: 100%; height: auto; }
+.bench text { font: 700 14px Mono, monospace; }
+.bench .tiny { font-size: 11px; font-weight: 400; }
+.bench [data-from], .bench [data-to] { transition: opacity .3s; }
+.bench .off { opacity: 0; }
+.wire { fill: none; stroke-width: 6; stroke-linecap: round; stroke-dasharray: 1; transition: stroke-dashoffset .9s ease-out, opacity .2s; }
+.wire.off { stroke-dashoffset: 1; }
+.wave { fill: none; stroke: var(--blue); stroke-width: 2.5; stroke-dasharray: 1; }
+.wave.thin { stroke-width: 1.5; }
+.playing .wave:not(.off) { animation: sweep 2.2s linear; }
+.glow { opacity: .35; filter: blur(8px); }
+.playing .glow, .playing .lit { opacity: 0; }
+.playing .blinks .glow { animation: blink 1s steps(1) infinite; --most: .5; }
+.playing .blinks .lit { animation: blink 1s steps(1) infinite; --most: 1; }
+.alarm { transform-box: fill-box; transform-origin: center; }
+.playing .alarm { animation: alarm .8s ease-out infinite; }
+.rotor { transform-box: fill-box; transform-origin: center; }
+.pulses { stroke-dasharray: 8 14; }
+.whine path { fill: none; stroke: var(--red); stroke-width: 5; stroke-linecap: round; }
+.playing .rotor { animation: turn 1.5s linear infinite; }
+.playing .pulses { animation: flow .5s linear infinite; }
+.playing .whine path { animation: whine .5s ease-in-out infinite alternate; }
+.playing .whine path:nth-child(2) { animation-delay: .12s; }
+.playing .whine path:nth-child(3) { animation-delay: .24s; }
+@keyframes press { 0%, 55% { color: var(--quiet); background: none; border-color: var(--line); transform: none; } 65% { transform: scale(.92); } 75%, 100% { transform: none; } }
+@keyframes sweep { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes blink { 0% { opacity: var(--most); } 50% { opacity: 0; } }
+@keyframes alarm { from { transform: scale(.7); opacity: 1; } to { transform: scale(1.35); opacity: 0; } }
+@keyframes turn { to { transform: rotate(360deg); } }
+@keyframes flow { to { stroke-dashoffset: -22; } }
+@keyframes whine { from { opacity: .25; } to { opacity: 1; } }
+
 @media (max-width: 60rem) {
-  .hero, .split, .lead, .two { grid-template-columns: minmax(0, 1fr); }
+  .hero, .split, .lead, .two, .scene { grid-template-columns: minmax(0, 1fr); }
   .pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .terminal img { order: 2; }
+  .bench { top: 3.6rem; z-index: 1; order: -1; background: #0a100d; padding-block: .6rem; }
 }
 @media (max-width: 38rem) {
-  nav a:not(:last-child) { display: none; }
+  nav:not(.langs) a:not(:last-child) { display: none; }
   .pairs, .facts { grid-template-columns: minmax(0, 1fr); }
   .code label { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
   .code code { font-size: .85rem; }
 }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+@media (max-width: 23rem) { nav:not(.langs) { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  #assistant * { animation: none !important; transition: none !important; }
+}

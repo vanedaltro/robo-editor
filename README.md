@@ -68,14 +68,31 @@ solder-cli scope --pins 21,22 --decode i2c
 
 ## Install
 
-There are no ready-made downloads yet. You need Rust 1.101 or newer.
+**[Download Solder](https://github.com/vanedaltro/robo-editor/releases/latest)** for Mac, Windows, Linux or a 64-bit Raspberry Pi. The desktop app and the terminal app, `solder-cli`, come together.
 
-**Desktop app**
+| | File | The first start |
+| --- | --- | --- |
+| **Mac** | `.dmg` | Close the warning, then press **Open Anyway** in System Settings, Privacy & Security |
+| **Windows** | `setup.exe` | Press **More info**, then **Run anyway** |
+| **Ubuntu, Debian, Raspberry Pi** | `.deb` | `sudo apt install ./solder-*.deb` |
+| **Other Linux** | `.tar.gz` | Unpack it and run `solder` |
+
+The warnings come because the programs are not signed with a paid certificate.
+
+To simulate, Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and MinGW-w64 on Windows (`winget install BrechtSanders.WinLibs.POSIX.UCRT`). To upload, it offers to install PlatformIO. For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
+
+**First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders.
+
+<details>
+<summary><b>Build it yourself</b></summary>
+
+You need Rust 1.101 or newer.
 
 ```sh
 git clone https://github.com/vanedaltro/robo-editor
 cd robo-editor
-cargo run --release
+cargo run --release                 # the desktop app
+cargo install --path crates/cli     # the terminal app
 ```
 
 On a Mac without full Xcode, add `--features gpui_platform/runtime_shaders`. On Debian or Ubuntu, install these first:
@@ -85,17 +102,7 @@ sudo apt install clang cmake pkg-config libudev-dev libxkbcommon-dev libxkbcommo
   libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan1
 ```
 
-For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
-
-**Terminal app**
-
-```sh
-cd crates/cli
-cargo install --path .
-solder-cli ~/robot
-```
-
-**First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders.
+</details>
 
 ## Works with
 
@@ -112,7 +119,7 @@ Solder is young, so here is what has been tried and what has not:
 - **Tried:** both apps and the simulator on macOS. On one real ESP32, from the terminal: the instrument, live pins and chip reading.
 - **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3, and wired to another board.
 - **The browser demo** was tried in Chromium on macOS only.
-- **Linux and Windows** have had little or no testing.
+- **Linux and Windows:** the tests run there on every change, and each download is installed, opened and simulated with. Nobody has worked with them for longer, or uploaded to a real board from there.
 
 The [guide](docs/guide.md#limits) lists every known limit.
 

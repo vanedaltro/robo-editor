@@ -33,6 +33,7 @@ jobs:
       - run: crates/app/web/build.sh site/demo
         env:
           TOOLCHAIN: +nightly
+      - run: python3 site/i18n/build.py site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

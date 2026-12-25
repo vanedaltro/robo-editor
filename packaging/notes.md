@@ -13,7 +13,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 - **Mac:** open Solder, close the warning, then press **Open Anyway** in System Settings, Privacy & Security.
 - **Windows:** press **More info**, then **Run anyway**.
 
-**To simulate,** Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and [LLVM](https://github.com/llvm/llvm-project/releases) with the Visual Studio Build Tools on Windows. To upload to a board, Solder offers to install PlatformIO.
+**To simulate,** Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and `winget install BrechtSanders.WinLibs.POSIX.UCRT` on Windows. To upload to a board, Solder offers to install PlatformIO.
 
 **Only the terminal app:** it is in every package as `solder-cli`. For a Mac there is also `solder-cli-…-macos.tar.gz`.
 

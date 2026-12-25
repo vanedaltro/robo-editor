@@ -12,6 +12,12 @@
 <meta property="og:url" content="https://vanedaltro.github.io/robo-editor/">
 <meta property="og:image" content="https://vanedaltro.github.io/robo-editor/img/scope.png">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://vanedaltro.github.io/robo-editor/">
+<link rel="alternate" hreflang="en" href="https://vanedaltro.github.io/robo-editor/">
+<link rel="alternate" hreflang="fr" href="https://vanedaltro.github.io/robo-editor/fr/">
+<link rel="alternate" hreflang="pt-BR" href="https://vanedaltro.github.io/robo-editor/pt-br/">
+<link rel="alternate" hreflang="es" href="https://vanedaltro.github.io/robo-editor/es/">
+<link rel="alternate" hreflang="x-default" href="https://vanedaltro.github.io/robo-editor/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/JetBrainsMono-Bold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
@@ -26,6 +32,12 @@
     <a href="#board">Board</a>
     <a href="#install">Install</a>
     <a href="https://github.com/vanedaltro/robo-editor">GitHub</a>
+  </nav>
+  <nav class="langs" aria-label="Language">
+    <a href="./" hreflang="en" lang="en" title="English" aria-current="page">EN</a>
+    <a href="fr/" hreflang="fr" lang="fr" title="Français">FR</a>
+    <a href="pt-br/" hreflang="pt-BR" lang="pt-BR" title="Português (Brasil)">PT</a>
+    <a href="es/" hreflang="es" lang="es" title="Español">ES</a>
   </nav>
 </header>
 
@@ -116,15 +128,73 @@
   </div>
 </section>
 
-<section class="split">
-  <div>
+<section id="assistant">
+  <div class="lead">
     <h2>Let an assistant hold the other wire</h2>
-    <p>Claude Code, Cursor and other MCP clients can read the code, wire parts, simulate, and measure the result. A built-in assistant works with your own OpenAI key.</p>
-    <p>In the desktop app you see each change before it happens. No assistant can touch the real board.</p>
+    <p>Claude Code, Codex, Cursor and other MCP clients can read the code, wire parts, simulate and measure the result. A built-in assistant works with your own OpenAI key. In the desktop app you allow each change. No assistant can touch the real board.</p>
   </div>
-  <pre tabindex="0"><code><b>$</b> solder-cli ask "Wire an LED to GPIO4 and make it blink"
-
-<b>$</b> claude mcp add solder -- solder-cli mcp ~/robot</code></pre>
+  <div class="who" hidden>
+    <button type="button" aria-pressed="true">Claude Code, over MCP</button>
+    <button type="button" aria-pressed="false">Built-in assistant</button>
+    <button type="button" class="again" data-play="Play" data-pause="Pause" data-again="Play again">Pause</button>
+  </div>
+  <div class="scene">
+    <ol class="talk">
+      <li class="you" data-wait="1500">Wire an LED to GPIO4 and make it blink.</li>
+      <li class="did" data-wait="1100"><b>Look at the project</b> <span>ESP32 DevKit V1, LED on GPIO2</span></li>
+      <li class="ask" data-wait="2600"><p>Claude Code wants to change circuit.json</p><code class="plus">LED, A in f24, K in f25</code><code class="plus">board.GPIO4 to led3.A</code><code class="plus">led3.K to board.GND</code><p class="answer"><span>Refuse</span><span class="yes">Allow</span></p></li>
+      <li class="did" data-wait="1500"><b>Change the circuit</b> <span>1 part, 2 wires</span></li>
+      <li class="bad" data-wait="2600"><b>Solder:</b> This LED has no resistor, so it and the pin are overloaded. Put 220 Ω in series.</li>
+      <li class="did" data-wait="1900"><b>Change the circuit</b> <code class="minus">led3.K to board.GND</code><code class="plus">Resistor 220 Ω, 1 in h25, 2 in h29</code></li>
+      <li class="did" data-wait="1700"><b>Edit src/main.cpp</b> <code class="minus">const int LED = 2;</code><code class="plus">const int LED = 4;</code></li>
+      <li class="did" data-wait="1200"><b>Check</b> <span>No pin or wiring problems found</span></li>
+      <li class="did" data-wait="3400"><b>Capture GPIO4</b> <span>1 Hz, high 50 % of the time</span></li>
+      <li class="said" data-wait="0">Done. The LED blinks once a second and draws at most 5.7 mA.</li>
+    </ol>
+    <div class="bench">
+      <svg class="drawing" viewBox="0 0 572 312" role="img" aria-label="A breadboard with an ESP32. An LED goes on GPIO4, first without and then with a 220 ohm resistor, and blinks.">
+        <rect width="572" height="312" rx="8" fill="#d9d6c8"/><path d="M0 171h572" stroke="#c3bfae" stroke-width="16"/>
+        <path d="M34 58h.01M58 58h.01M82 58h.01M106 58h.01M130 58h.01M154 58h.01M178 58h.01M202 58h.01M226 58h.01M250 58h.01M274 58h.01M298 58h.01M322 58h.01M346 58h.01M370 58h.01M394 58h.01M418 58h.01M442 58h.01M466 58h.01M490 58h.01M514 58h.01M538 58h.01M202 80h.01M226 80h.01M250 80h.01M274 80h.01M298 80h.01M322 80h.01M346 80h.01M370 80h.01M394 80h.01M418 80h.01M442 80h.01M466 80h.01M490 80h.01M514 80h.01M538 80h.01M202 102h.01M226 102h.01M250 102h.01M274 102h.01M298 102h.01M322 102h.01M346 102h.01M370 102h.01M394 102h.01M418 102h.01M442 102h.01M466 102h.01M490 102h.01M514 102h.01M538 102h.01M202 124h.01M226 124h.01M250 124h.01M274 124h.01M298 124h.01M322 124h.01M346 124h.01M370 124h.01M394 124h.01M418 124h.01M442 124h.01M466 124h.01M490 124h.01M514 124h.01M538 124h.01M202 146h.01M226 146h.01M250 146h.01M274 146h.01M298 146h.01M322 146h.01M346 146h.01M370 146h.01M394 146h.01M418 146h.01M442 146h.01M466 146h.01M490 146h.01M514 146h.01M538 146h.01M202 196h.01M226 196h.01M250 196h.01M274 196h.01M298 196h.01M322 196h.01M346 196h.01M370 196h.01M394 196h.01M418 196h.01M442 196h.01M466 196h.01M490 196h.01M514 196h.01M538 196h.01M202 218h.01M226 218h.01M250 218h.01M274 218h.01M298 218h.01M322 218h.01M346 218h.01M370 218h.01M394 218h.01M418 218h.01M442 218h.01M466 218h.01M490 218h.01M514 218h.01M538 218h.01M202 240h.01M226 240h.01M250 240h.01M274 240h.01M298 240h.01M322 240h.01M346 240h.01M370 240h.01M394 240h.01M418 240h.01M442 240h.01M466 240h.01M490 240h.01M514 240h.01M538 240h.01M202 262h.01M226 262h.01M250 262h.01M274 262h.01M298 262h.01M322 262h.01M346 262h.01M370 262h.01M394 262h.01M418 262h.01M442 262h.01M466 262h.01M490 262h.01M514 262h.01M538 262h.01M202 284h.01M226 284h.01M250 284h.01M274 284h.01M298 284h.01M322 284h.01M346 284h.01M370 284h.01M394 284h.01M418 284h.01M442 284h.01M466 284h.01M490 284h.01M514 284h.01M538 284h.01" stroke="#4d4b43" stroke-width="7" stroke-linecap="round"/>
+        <path d="M0 70h190q6 0 6 6v212q0 6-6 6H0z" fill="#17231e"/><rect x="0" y="128" width="112" height="108" rx="4" fill="#aeb4b1"/><text x="14" y="187" fill="#3b4440">ESP32</text>
+        <path d="M106 80h.01M178 80h.01" stroke="#e3b062" stroke-width="9" stroke-linecap="round"/><text x="106" y="102" text-anchor="middle" fill="#dde5dc">GPIO4</text><text x="178" y="102" text-anchor="middle" fill="#dde5dc">GND</text>
+        <path data-from="4" class="wire" pathLength="1" stroke="#d9a520" d="M106 58C126 -6 394 -6 394 218"/>
+        <path data-from="4" data-to="6" class="wire off" pathLength="1" stroke="#23282a" d="M178 58C198 28 418 28 418 218"/>
+        <path data-from="6" class="wire" pathLength="1" stroke="#23282a" d="M178 58C198 18 514 18 514 218"/>
+        <g data-from="6"><path d="M418 240H514" stroke="#7d827f" stroke-width="3"/><rect x="440" y="231" width="52" height="18" rx="8" fill="#d8b98a" stroke="#a58858"/><path d="M451 231v18m10 -18v18" stroke="#c0392b" stroke-width="5"/><path d="M471 231v18" stroke="#6b3f1d" stroke-width="5"/><path d="M483 231v18" stroke="#c9a227" stroke-width="4"/></g>
+        <g data-from="4" class="led"><path d="M394 196v-24m24 24v-24" stroke="#7d827f" stroke-width="3"/><circle class="glow" cx="406.0" cy="158" r="34" fill="#ff5a45"/><path d="M390.0 176v-20a16 16 0 0 1 32 0v20z" fill="#b8392c"/><path class="lit" d="M390.0 176v-20a16 16 0 0 1 32 0v20z" fill="#ff8d78"/></g>
+        <g data-from="5" data-to="6" class="off"><circle class="alarm" cx="406.0" cy="160" r="30" fill="none" stroke="#d6301c" stroke-width="4"/></g>
+      </svg>
+      <svg class="trace" viewBox="0 0 572 86" role="img" aria-label="The signal on GPIO4: three seconds, one pulse a second"><rect width="572" height="86" rx="8" fill="#0a100d"/><path d="M22 8v70M88 8v70M154 8v70M220 8v70M286 8v70M352 8v70M418 8v70M484 8v70M550 8v70M22 43h528" stroke="#1f2c26"/><path data-from="9" class="wave" pathLength="1" d="M22 66V20H110.0V66H198.0V20H286.0V66H374.0V20H462.0V66H550.0"/><text x="30" y="80" fill="#9fb0a6" class="tiny">GPIO4, 3 s</text></svg>
+    </div>
+  </div>
+  <div class="scene">
+    <ol class="talk">
+      <li class="you" data-wait="1500">Why does my motor whine?</li>
+      <li class="did" data-wait="1200"><b>Look at the project</b> <span>Motor driver on GPIO25, 26 and 27</span></li>
+      <li class="did" data-wait="2400"><b>Capture GPIO25</b> <span>1 kHz, high 48 % of the time</span></li>
+      <li class="said" data-wait="2600">The motor is switched 1000 times a second, and you can hear that. At 20 kHz most people cannot.</li>
+      <li class="ask" data-wait="2600"><p>The assistant wants to change src/main.cpp</p><code>pinMode(MOTOR_PWM, OUTPUT);</code><code class="plus">analogWriteFrequency(20000);</code><p class="answer"><span>Refuse</span><span class="yes">Allow</span></p></li>
+      <li class="did" data-wait="2400"><b>Capture GPIO25</b> <span>20 kHz, high 48 % of the time</span></li>
+      <li class="said" data-wait="0">It is at 20 kHz now, with the same power. Upload it to hear the difference: only you can do that.</li>
+    </ol>
+    <div class="bench">
+      <svg class="drawing" viewBox="0 0 572 312" role="img" aria-label="A motor that whines while its power is switched 1000 times a second, and is silent at 20000.">
+        <rect width="572" height="312" rx="8" fill="#141d19"/>
+        <rect x="24" y="96" width="112" height="108" rx="6" fill="#1f2f28" stroke="#3a5044"/><text x="80" y="146" text-anchor="middle" fill="#dde5dc">ESP32</text><text x="80" y="168" text-anchor="middle" fill="#e3b062">GPIO25</text>
+        <path d="M136 150H258" stroke="#d9a520" stroke-width="4"/><path class="pulses" d="M136 150H258" stroke="#fff3cf" stroke-width="4"/>
+        <circle cx="330" cy="150" r="74" fill="#aeb4b1"/><circle cx="330" cy="150" r="62" fill="#3b4440"/><g class="rotor"><path d="M330 150L388.0 150.0M330 150L359.0 200.2M330 150L301.0 200.2M330 150L272.0 150.0M330 150L301.0 99.8M330 150L359.0 99.8" stroke="#d9a520" stroke-width="7" stroke-linecap="round"/><circle cx="330" cy="150" r="13" fill="#dde5dc"/></g>
+        <g data-to="6" class="whine off"><path d="M424 118q18 32 0 64"/><path d="M448 100q30 50 0 100"/><path d="M472 82q42 68 0 136"/></g>
+        <text x="330" y="262" text-anchor="middle" fill="#dde5dc">120 rpm asked for</text>
+        <text data-to="6" class="off" x="470" y="262" text-anchor="middle" fill="#ef8a7a">whines</text><text data-from="6" x="470" y="156" text-anchor="middle" fill="#7fd39a">quiet</text>
+      </svg>
+      <svg class="trace" viewBox="0 0 572 86" role="img" aria-label="The signal on GPIO25, before at 1 kHz and after at 20 kHz"><rect width="572" height="86" rx="8" fill="#0a100d"/><path d="M22 8v70M88 8v70M154 8v70M220 8v70M286 8v70M352 8v70M418 8v70M484 8v70M550 8v70M22 43h528" stroke="#1f2c26"/><path data-from="3" data-to="6" class="wave off" pathLength="1" d="M22 66V20H148.7V66H286.0V20H412.7V66H550.0"/><path data-from="6" class="wave thin" pathLength="1" d="M22 66V20H28.3V66H35.2V20H41.5V66H48.4V20H54.7V66H61.6V20H67.9V66H74.8V20H81.1V66H88.0V20H94.3V66H101.2V20H107.5V66H114.4V20H120.7V66H127.6V20H133.9V66H140.8V20H147.1V66H154.0V20H160.3V66H167.2V20H173.5V66H180.4V20H186.7V66H193.6V20H199.9V66H206.8V20H213.1V66H220.0V20H226.3V66H233.2V20H239.5V66H246.4V20H252.7V66H259.6V20H265.9V66H272.8V20H279.1V66H286.0V20H292.3V66H299.2V20H305.5V66H312.4V20H318.7V66H325.6V20H331.9V66H338.8V20H345.1V66H352.0V20H358.3V66H365.2V20H371.5V66H378.4V20H384.7V66H391.6V20H397.9V66H404.8V20H411.1V66H418.0V20H424.3V66H431.2V20H437.5V66H444.4V20H450.7V66H457.6V20H463.9V66H470.8V20H477.1V66H484.0V20H490.3V66H497.2V20H503.5V66H510.4V20H516.7V66H523.6V20H529.9V66H536.8V20H543.1V66H550.0"/><text x="30" y="80" fill="#9fb0a6" class="tiny">GPIO25, 2 ms</text></svg>
+    </div>
+  </div>
+  <p class="small">The conversations are written for this page. Solder's warnings and measurements come from running these steps in its simulator.</p>
+  <div class="two">
+    <div><h3>Connect your own</h3><pre tabindex="0"><code><b>$</b> claude mcp add solder -- solder-cli mcp ~/robot</code></pre></div>
+    <div><h3>Or ask from the terminal</h3><pre tabindex="0"><code><b>$</b> solder-cli ask "Why does my motor whine?" ~/robot</code></pre></div>
+  </div>
 </section>
 
 <section class="split terminal">
@@ -140,23 +210,22 @@
 
 <section id="install" class="install">
   <h2>Install</h2>
-  <p>There are no ready-made downloads yet, so you build it with Rust 1.101 or newer.</p>
+  <p class="go"><a class="button" href="https://github.com/vanedaltro/robo-editor/releases/latest">Download Solder</a> <span>For Mac, Windows, Linux and 64-bit Raspberry Pi. Free and open source.</span></p>
   <div class="two">
     <div>
-      <h3>Desktop app</h3>
-      <pre tabindex="0"><code>git clone https://github.com/vanedaltro/robo-editor
-cd robo-editor
-cargo run --release</code></pre>
-      <p class="small">On a Mac without full Xcode, add <code>--features gpui_platform/runtime_shaders</code>. Linux needs <a href="https://github.com/vanedaltro/robo-editor#install">a few packages</a>.</p>
+      <h3>The first start</h3>
+      <p>The programs are not signed with a paid certificate, so your computer warns you once.</p>
+      <p><b>Mac:</b> close the warning, then press Open Anyway in System Settings, Privacy &amp; Security.</p>
+      <p><b>Windows:</b> press More info, then Run anyway.</p>
     </div>
     <div>
-      <h3>Terminal app</h3>
-      <pre tabindex="0"><code>cd robo-editor/crates/cli
-cargo install --path .
-solder-cli ~/robot</code></pre>
-      <p class="small">Solder is developed on macOS. Linux and Windows have had little or no testing.</p>
+      <h3>To simulate</h3>
+      <p>Solder needs a C++ compiler. The <a href="https://github.com/vanedaltro/robo-editor#install">README</a> has one command for each system.</p>
+      <p>To upload, Solder offers to install PlatformIO for you.</p>
+      <p>Or <a href="https://github.com/vanedaltro/robo-editor#install">build it yourself</a> with Rust.</p>
     </div>
   </div>
+  <!-- app language -->
   <p>Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1 and C3 SuperMini.</p>
 </section>
 </main>
@@ -166,5 +235,6 @@ solder-cli ~/robot</code></pre>
   <p><a href="https://github.com/vanedaltro/robo-editor">Source</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md">Guide</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/ROADMAP.md">Roadmap</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/LICENSE">MIT license</a></p>
 </footer>
 <script src="tune.js"></script>
+<script src="assistant.js"></script>
 </body>
 </html>
