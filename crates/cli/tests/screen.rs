@@ -252,17 +252,23 @@ fn ten_thousand_lines_stay_quick() {
         let text: String = (0..10_000).map(|n| format!("int value_{n} = {n}; // line {n}\n")).collect();
         std::fs::write(robot.join("src/main.cpp"), text).unwrap();
     });
-    let mut slowest = Duration::ZERO;
-    for keys in ["\x1b[1;5F", "x", "\x1b[5~", "\x1b[1;5H", "y"] {
-        let from = Instant::now();
-        t.send(keys);
-        assert!(t.take(Duration::from_secs(20)), "{keys:?} does nothing");
-        slowest = slowest.max(from.elapsed());
-        println!("{keys:?}: {:?}", from.elapsed());
-        t.quiet();
+    // Just after the start, a busy computer let the editor wait ten times as long as it
+    // worked. What is slow in Solder is so every time, so the best of three counts.
+    const KEYS: [&str; 5] = ["\x1b[1;5F", "x", "\x1b[5~", "\x1b[1;5H", "y"];
+    let mut best = [Duration::MAX; KEYS.len()];
+    for _ in 0..3 {
+        for (keys, best) in KEYS.iter().zip(&mut best) {
+            let from = Instant::now();
+            t.send(keys);
+            assert!(t.take(Duration::from_secs(20)), "{keys:?} does nothing");
+            let took = from.elapsed();
+            println!("{keys:?}: {took:?}");
+            *best = took.min(*best);
+            t.quiet();
+        }
     }
-    // Far from good, but a build without optimisation on a busy computer.
-    assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+    // Far from good, but a build without optimisation.
+    assert!(best.iter().all(|b| *b < Duration::from_secs(1)), "{best:?}");
 }
 
 #[test]
