@@ -24,6 +24,10 @@ regex = "1"
 opt-level = 1
 debug = false
 
+# Without it, the voltages for the scope take longer to compute than the time they show.
+[profile.dev.package.solder-core]
+opt-level = 1
+
 [profile.dev]
 debug = "line-tables-only"
 
