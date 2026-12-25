@@ -105,10 +105,13 @@ impl Waves {
     /// Takes a new result. Traces, zoom and cursors stay if they still make sense.
     pub fn show(&mut self, results: Arc<Results>) {
         let before = self.whole();
+        let had = self.kinds();
         self.results = Some(results);
         let kinds = self.kinds();
-        if self.kind.is_none_or(|k| !kinds.contains(&k)) {
-            self.kind = kinds.first().copied();
+        // Who adds an analysis wants to see what it says.
+        let new = kinds.iter().find(|k| !had.is_empty() && !had.contains(k)).copied();
+        if new.is_some() || self.kind.is_none_or(|k| !kinds.contains(&k)) {
+            self.kind = new.or(kinds.first().copied());
             self.range = None;
             self.cursors = [None; 2];
         }
@@ -332,8 +335,8 @@ impl Waves {
         if self.is_spectrum() {
             low = low.max(high - 140.);
         }
-        // Noise of the calculation is not a signal.
-        let least = (high.abs().max(low.abs()) * 1e-6).max(1e-15);
+        // Noise of the calculation is not a signal, and its numbers would not fit beside the plot.
+        let least = (high.abs().max(low.abs()) * 2e-5).max(1e-15);
         let room = if high - low < least { least.max(high.abs() * 0.05) } else { (high - low) * 0.07 };
         (low - room, high + room)
     }

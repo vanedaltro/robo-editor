@@ -39,12 +39,16 @@ fn traces_stay_for_every_kind_of_plot() {
     assert!(w.trouble.contains_key(&1) && w.trouble.contains_key(&3) && w.log_axis());
     let out = w.panes()[0].curves[0];
     assert!((w.value(out, 1000.).unwrap() + 3.01).abs() < 0.02);
-    assert!(w.measure(out).iter().any(|(m, t)| *m == Measure::HighCorner && t.starts_with("9") || t.starts_with("1")));
+    assert!(w.measure(out).iter().any(|(m, t)| *m == Measure::HighCorner && (t.starts_with("9") || t.starts_with("1"))));
     // The next result keeps everything.
     w.show(Arc::new(Results { plots: vec![ac(), tran(11, Vec::new())], ..Results::default() }));
     assert_eq!((w.kind, w.traces.len()), (Some(PlotKind::Ac), 3));
     assert!(!w.toggle(" V( out ) ").unwrap(), "a second click takes it away");
     assert!(w.add("v(nowhere)").is_err() && w.traces.len() == 2);
+    // An analysis that is new opens.
+    let noise = Plot { kind: PlotKind::Noise, ..ac() };
+    w.show(Arc::new(Results { plots: vec![ac(), tran(11, Vec::new()), noise], ..Results::default() }));
+    assert_eq!(w.kind, Some(PlotKind::Noise));
 }
 
 #[test]
