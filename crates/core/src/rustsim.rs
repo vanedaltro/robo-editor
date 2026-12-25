@@ -370,7 +370,7 @@ impl Compiler {
             Some((release(field("release:")?)?, field("host:")?.to_string()))
         };
         let mut seen = Vec::new();
-        if let Some(rustup) = find(&["rustup"], &[".cargo/bin"]) {
+        if let Some(rustup) = find(&["rustup"], &[".cargo/bin"]).map(unwrapped) {
             let list = ask(&rustup, &["toolchain", "list"]).unwrap_or_default();
             for name in preferred(&list, wanted_channel(&project.root).as_deref()) {
                 let Some((found, host)) = ask(&rustup, &["run", &name, "rustc", "-vV"]).as_deref().and_then(about) else { continue };
@@ -392,6 +392,13 @@ impl Compiler {
             oldest.0, oldest.1
         )))
     }
+}
+
+/// Homebrew's `rustup` is a script around the real one. An assistant's sandbox starts no
+/// shell, so it could not run that.
+fn unwrapped(rustup: PathBuf) -> PathBuf {
+    let real = rustup.canonicalize().ok().and_then(|p| Some(p.parent()?.parent()?.join("libexec/bin/rustup")));
+    real.filter(|p| p.is_file()).unwrap_or(rustup)
 }
 
 /// A folder without Cargo or rustup settings of its own.
@@ -674,6 +681,21 @@ mod tests {
             Event::Frame(f) if f.parts.get(&led).is_some_and(|s| ok(s.level)) => Some(()),
             _ => None,
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn homebrews_script_around_rustup_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for d in ["Cellar/rustup/1/bin", "Cellar/rustup/1/libexec/bin", "bin"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("Cellar/rustup/1/bin/rustup"), "#!/bin/bash\n").unwrap();
+        std::os::unix::fs::symlink("../Cellar/rustup/1/bin/rustup", root.join("bin/rustup")).unwrap();
+        assert_eq!(unwrapped(root.join("bin/rustup")), root.join("bin/rustup"));
+        std::fs::write(root.join("Cellar/rustup/1/libexec/bin/rustup"), "").unwrap();
+        assert_eq!(unwrapped(root.join("bin/rustup")), root.join("Cellar/rustup/1/libexec/bin/rustup"));
     }
 
     #[test]
