@@ -179,7 +179,7 @@ pub fn install_platformio() -> Result<bool> {
 
 /// Opens with a full path, so names and compiler messages resolve.
 pub fn open(folder: &Path) -> Result<Project> {
-    let root = folder.canonicalize().with_context(|| format!("cannot open {}", folder.display()))?;
+    let root = solder_core::disk::canonicalize(folder).with_context(|| format!("cannot open {}", folder.display()))?;
     Project::open(&root)
 }
 

@@ -168,7 +168,7 @@ impl Session {
             rx,
             hurry: hurry.clone(),
             on_event: Box::new(on_event),
-            root: root.canonicalize().unwrap_or_else(|_| root.into()),
+            root: crate::disk::canonicalize(root).unwrap_or_else(|_| root.into()),
             token: 0,
             line: String::new(),
             queue: VecDeque::new(),

@@ -2,7 +2,9 @@
 
 use crate::toolchain::{Missing, Step, find};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[cfg(test)]
+use std::process::Command;
 
 /// The steps that install PlatformIO into its own folder, `~/.platformio/penv`,
 /// where Solder and PlatformIO's other tools look for it. Run them only after

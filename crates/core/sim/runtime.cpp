@@ -839,6 +839,15 @@ static void onCrash(int number) {
 }
 #endif
 
+#if defined(_WIN32)  // Written differently, because a test tries the other parts elsewhere.
+// <windows.h> would bring names that sketches use, such as INPUT.
+extern "C" __declspec(dllimport) void *__stdcall SetUnhandledExceptionFilter(long(__stdcall *)(void *));
+static long __stdcall onCrash(void *) {
+  if (!current->inside && chip.try_lock()) put(text.data(), text.size()), put("\n", 1);
+  return 0;  // Windows goes on with ending the program.
+}
+#endif
+
 // Ends a deleted task that is stopped in the middle of its code, as on the chip. Not
 // one that may hold the lock of a library, which others would then wait for.
 static bool bury(Task *t, int halted) {
@@ -1417,6 +1426,9 @@ int main() {
   for (int number : {SIGSEGV, SIGBUS, SIGFPE, SIGABRT, SIGILL, SIGTRAP}) signal(number, onCrash);
   arduino.thread = pthread_self();
 #endif
+#if defined(_WIN32)
+  SetUnhandledExceptionFilter(onCrash);
+#endif
   current = &arduino;
   chip.lock();
   take(current);
@@ -1449,6 +1461,7 @@ int main() {
     // Solder closed the link, so this process must not linger.
     std::_Exit(0);
   }).detach();
+  put("\x01H\n", 3);
   {
     // A chip starts in a circuit that is already powered.
     std::unique_lock<std::mutex> l(mailLock);

@@ -676,6 +676,7 @@ pub fn start(program: fn() -> !) -> ! {
         std::process::exit(0);
     });
     std::thread::spawn(hardware);
+    println!("\x01H");
     // A chip starts in a circuit that is already powered.
     // The steps from while this program was loading come all at once.
     let mut seen = 0;

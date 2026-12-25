@@ -12,6 +12,7 @@ use crate::toolchain::{Missing, Step, find};
 use anyhow::{Context, Result};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 use std::sync::LazyLock;
 use regex::Regex;
@@ -730,6 +731,7 @@ mod tests {
         r.sim.send("scale=much");
         let why = r.until("panics", |e| match e { Event::Ended(why) => Some(why.clone()), _ => None });
         let line = include_str!("../sim/rust/controls.rs").lines().position(|l| l.contains("a number after")).unwrap() + 1;
+        let why = why.replace('\\', "/");
         assert!(why.contains(&format!("src/main.rs:{line}")) && why.contains("a number after scale="), "{why}");
     }
 
@@ -775,7 +777,7 @@ mod tests {
         check(good.replace("    let delay", "    let twice = peripherals.GPIO4; // HERE\n    let delay"), "moved value");
         check(good.replace("use esp_println", "use esp_hal::spi::master::Spi; // HERE\nuse esp_println"), "spi");
         let plan = sim::plan(&p).unwrap_or_else(|_| panic!());
-        assert!(plan.notes.iter().any(|n| n.contains("src/main.rs:13 uses esp_hal::spi")), "{:?}", plan.notes);
+        assert!(plan.notes.iter().any(|n| n.replace('\\', "/").contains("src/main.rs:13 uses esp_hal::spi")), "{:?}", plan.notes);
         check(good.replace("fn main() -> !", "async fn main() -> ! /* HERE */"), "async");
     }
 
@@ -796,6 +798,7 @@ mod tests {
         let r = run(dir, &p);
         r.line("counts in twos", |l| l == "blinks:4");
         let why = r.until("panics", |e| match e { Event::Ended(why) => Some(why.clone()), _ => None });
+        let why = why.replace('\\', "/");
         assert!(why.contains("src/bin/main.rs:") && why.contains("too many"), "{why}");
     }
 

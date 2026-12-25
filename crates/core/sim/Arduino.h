@@ -12,6 +12,11 @@
 #include <string>
 #include <type_traits>
 
+// Some computers have these only in std, and <cmath> takes away the ones of C.
+using std::isfinite;
+using std::isinf;
+using std::isnan;
+
 typedef uint8_t byte;
 typedef bool boolean;
 typedef uint16_t word;
@@ -215,6 +220,9 @@ class Print {
   size_t print(double v, int digits = 2) { return print(String(v, digits)); }
   template <class T> auto print(const T &v) -> decltype(v.toString(), size_t()) { return print(v.toString()); }
   size_t println() { return print("\r\n"); }
+  // By value, because a constant of a class has no address on the chip either.
+  template <class T, class = typename std::enable_if<std::is_arithmetic<T>::value || std::is_enum<T>::value>::type>
+  size_t println(T v) { size_t n = print(v); return n + println(); }
   template <class... A> size_t println(const A &...a) { size_t n = print(a...); return n + println(); }
   size_t printf(const char *format, ...) __attribute__((format(printf, 2, 3))) {
     va_list args, again;

@@ -502,6 +502,9 @@ mod tests {
 
     /// `set -m` gives a background job a process group of its own, as
     /// arduino-cli does with the tool that writes to the board.
+    #[cfg(target_os = "linux")]
+    const OWN_GROUP: &str = "setsid sh -c 'echo $$; exec sleep 30' & sleep 1; echo up; wait";
+    #[cfg(not(target_os = "linux"))]
     const OWN_GROUP: &str = "set -m; sh -c 'echo $$; exec sleep 30' & sleep 1; echo up; wait";
     const STUBBORN: &str = "trap '' TERM; echo $$; echo up; while :; do sleep 1; done";
 

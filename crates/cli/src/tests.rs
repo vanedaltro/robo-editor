@@ -206,7 +206,7 @@ fn quitting_with_changes_needs_a_second_press() {
     b.type_text("x");
     b.control('q');
     assert!(!b.app.quit);
-    assert!(b.screen().contains("Not saved: src/main.cpp"));
+    assert!(b.screen().replace('\\', "/").contains("Not saved: src/main.cpp"));
     // Typing again takes the first press back.
     b.type_text("y");
     b.control('q');
@@ -266,7 +266,7 @@ fn a_file_in_the_background_that_changed_elsewhere_is_shown_and_can_be_saved() {
     assert_ne!(b.app.buffers[b.app.active].path, path);
     b.key(KeySymbol::Function(5));
     assert_eq!(b.app.buffers[b.app.active].path, path, "the question is about this file");
-    assert!(b.screen().contains("src/m.h was changed by another program") && b.app.job.is_none());
+    assert!(b.screen().replace('\\', "/").contains("src/m.h was changed by another program") && b.app.job.is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "// theirs\n");
     b.control('s');
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "// mine\n");

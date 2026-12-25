@@ -599,7 +599,7 @@ fn the_helper_is_shown_first_then_added_and_removed_without_a_trace() {
     let go = |add: bool, typed: &str| {
         let mut out = Vec::new();
         let done = change_helper(&p, add, false, &mut typed.as_bytes(), &mut out);
-        (done, String::from_utf8(out).unwrap())
+        (done, String::from_utf8(out).unwrap().replace('\\', "/"))
     };
     let (done, said) = go(true, "no\n");
     assert!(!done.unwrap() && read() == code && !header.exists());

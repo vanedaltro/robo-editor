@@ -118,8 +118,10 @@ void loop() {{}}
             }
             Sensed::default()
         });
-        r.line("the reason", |l| l == "No display found");
-        r.line("the C way", |l| l == "by printf");
+        // On Windows printf() does not wait for what Serial has collected.
+        let (first, second) = if cfg!(windows) { ("by printf", "No display found") } else { ("No display found", "by printf") };
+        r.line("the first message", |l| l == first);
+        r.line("the second", |l| l == second);
         r.line("even without the end of the line", |l| l == "stopped");
         assert_eq!(motor.load(SeqCst), 1, "the pin is low");
     }
@@ -328,6 +330,7 @@ void loop() { delay(50); Serial.printf("loop beats:%d\n", beats); }
 }
 
 #[test]
+#[cfg(unix)]
 fn other_tasks_run_while_a_sketch_polls_or_spins() {
     for (wait, name) in [("while (millis() - from < 500) {}", "polls"), ("while (!done) {}", "spins"), ("while (!done) { for (volatile int i = 0; i < 1000; i++) {} Serial.available(); }", "both")] {
         let r = run(&format!(r#"
@@ -346,7 +349,7 @@ void setup() {{
 void loop() {{}}
 "#), |_, _| Sensed::default());
         let l = r.line(name, |l| l.starts_with("beats"));
-        assert!(field(&l, "beats") >= if cfg!(windows) { 0. } else { 15. }, "{name}: {l}");
+        assert!(field(&l, "beats") >= 15., "{name}: {l}");
     }
 }
 

@@ -22,7 +22,9 @@ use record::{Recorder, Report, Shown};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
+#[cfg(test)]
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -337,6 +339,8 @@ fn reads_high(volts: f64, before: Option<bool>) -> bool {
 /// What the sketch does with its pins.
 #[derive(Default)]
 struct Pins {
+    /// The program is there and waits for its first step.
+    loaded: bool,
     held: BTreeMap<u8, Pin>,
     /// The level now of outputs that the sketch switches itself.
     levels: BTreeMap<u8, bool>,
@@ -386,6 +390,12 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Bus>>, recorder: 
         };
         move || read(output, &pins, &reports, answer, &*on_event)
     });
+    // Its time begins when it is loaded, which can take Windows a second. One that hangs
+    // before that gets its steps all the same, and the warnings that come with them.
+    let patience = Instant::now() + Duration::from_secs(5);
+    while !pins.lock().unwrap().loaded && !stop.load(Ordering::SeqCst) && child.0.try_wait()?.is_none() && Instant::now() < patience {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let mut known = 0;
     let mut last: BTreeMap<u8, i64> = BTreeMap::new();
     let mut echoes: BTreeMap<u8, (u8, u32)> = BTreeMap::new();
@@ -507,6 +517,16 @@ fn crash(status: std::process::ExitStatus) -> String {
         };
         return format!("The sketch crashed: {why}. A real board would restart here.");
     }
+    #[cfg(windows)]
+    if let Some(why) = match status.code().unwrap_or(0) as u32 {
+        0xC000_0005 => Some("it used a bad pointer or an array index out of range"),
+        0xC000_0094 => Some("it divided an integer by zero"),
+        0xC000_00FD => Some("it ran out of stack, often from a function that calls itself"),
+        0xC000_0409 | 3 => Some("it aborted, often from an uncaught exception or a double free"),
+        _ => None,
+    } {
+        return format!("The sketch crashed: {why}. A real board would restart here.");
+    }
     format!("The sketch ended ({status}).")
 }
 
@@ -570,6 +590,7 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
                     pins.moved.insert(gpio);
                 }
             }
+            "H" => pins.loaded = true,
             "B" => on_event(Event::Started),
             "L" => pins.owed += Duration::from_micros(number(1).max(0.) as u64),
             "V" => drop(pins.held.insert(gpio, Pin::Volts(number(2)))),
@@ -637,7 +658,9 @@ pub(crate) mod tests {
         let out = Command::new(&step.program).args(&step.args).current_dir(&plan.dir).output().unwrap();
         let log = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{log}");
-        assert!(!log.contains("warning"), "{log}");
+        // The sketches that `sketch::tests` compares are careless on purpose.
+        let careless = std::fs::read_to_string(p.root.join("src/main.cpp")).is_ok_and(|s| s.contains("-Weverything"));
+        assert!(careless || !log.contains("warning"), "{log}");
         let circuit = Circuit::load(&p.root, board).unwrap();
         let (tx, rx) = channel();
         let sim = Simulation::start_with(plan.program, make(circuit.clone(), board), Bus::new(&circuit, board), move |e| drop(tx.send(e)));
@@ -807,8 +830,9 @@ void loop() {
   Wire.beginTransmission(0x3C);
   int kept = Wire.write(big, sizeof big);
   Wire.beginTransmission(0x3C);
-  Serial.printf("who %d nobody %d kept %d many %d left %d\n", reg(0x68, 0x75), reg(0x50, 0), kept,
-                (int)Wire.requestFrom(0x68, 14), Wire.available());
+  int who = reg(0x68, 0x75), nobody = reg(0x50, 0);
+  int many = Wire.requestFrom(0x68, 14);
+  Serial.printf("who %d nobody %d kept %d many %d left %d\n", who, nobody, kept, many, Wire.available());
   delay(20);
 }
 "#;

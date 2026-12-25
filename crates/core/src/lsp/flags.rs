@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Relative to the project.
 pub const DIR: &str = ".solder/lsp";
@@ -174,7 +174,7 @@ fn read(path: &Path, root: &Path) -> Vec<Entry> {
 fn is_esp_compiler(path: &Path, root: &Path) -> bool {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let known = (name.starts_with("xtensa-esp") || name.starts_with("riscv32-esp")) && (name.ends_with("-gcc") || name.ends_with("-g++"));
-    let outside = path.canonicalize().is_ok_and(|p| !p.starts_with(root));
+    let outside = crate::disk::canonicalize(path).is_ok_and(|p| !p.starts_with(root));
     path.is_absolute() && known && outside
 }
 

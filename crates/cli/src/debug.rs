@@ -63,7 +63,7 @@ fn place(text: &str, project: &Project) -> Result<(PathBuf, u32)> {
     let line: u32 = line.trim().parse().ok().filter(|l| *l > 0)
         .with_context(|| format!("\"{text}\" is not a place. Write it like src/main.cpp:12"))?;
     let path = if file.is_empty() { project.main_file().context("the project has no source file")? } else { project.root.join(file) };
-    let path = path.canonicalize().with_context(|| format!("there is no {file} in the project"))?;
+    let path = solder_core::disk::canonicalize(&path).with_context(|| format!("there is no {file} in the project"))?;
     Ok((path, line - 1))
 }
 

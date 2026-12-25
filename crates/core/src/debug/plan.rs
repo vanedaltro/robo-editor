@@ -7,7 +7,7 @@ use crate::toolchain::{self, Missing, Step};
 use anyhow::{Context, Result, bail};
 use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// A debug adapter that PlatformIO knows for the ESP32.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
