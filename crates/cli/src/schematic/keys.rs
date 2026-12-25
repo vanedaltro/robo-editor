@@ -1,7 +1,7 @@
 //! What keys and mouse do in a schematic.
 
 use super::card::{Card, NEW_ANALYSES};
-use super::{Desk, Doc};
+use super::{Desk, Doc, Pane};
 use crate::actions;
 use crate::app::{App, Prompt, Tone};
 use crate::picker::{Item, Pick};
@@ -153,6 +153,10 @@ impl App {
     /// Everything the drawing received since the last call.
     pub fn schematic_input(&mut self, session: &mut Session) -> Result<()> {
         for input in self.desk.drawing.update(|d| std::mem::take(&mut d.inputs)) {
+            if self.desk.pane != Pane::Drawing {
+                self.take_code();
+                self.desk.pane = Pane::Drawing;
+            }
             match input {
                 WidgetInput::Key { key, modifiers, .. } => self.schematic_key(key, modifiers, session)?,
                 WidgetInput::Pointer { column, row, kind, modifiers } => self.schematic_mouse(column, row, kind, modifiers, session)?,
@@ -360,6 +364,7 @@ impl App {
             'f' => self.next_finding(),
             'F' => return self.list_findings(session),
             'A' => doc.card = Some(Card::analyses(&doc.ed.schematic().analyses)),
+            't' => return self.toggle_code(session),
             '?' => doc.card = Some(Card::Help(0)),
             _ => {}
         }
@@ -383,7 +388,7 @@ impl App {
         }
     }
 
-    fn schematic_history(&mut self, back: bool) {
+    pub fn schematic_history(&mut self, back: bool) {
         let Some(doc) = self.desk.doc() else { return };
         let done = if back { doc.ed.undo() } else { doc.ed.redo() };
         doc.held = false;
@@ -847,6 +852,10 @@ impl App {
     pub fn schematic_hints(&self) -> Vec<(&'static str, &'static str)> {
         let Desk { docs, at, .. } = &self.desk;
         let Some(doc) = docs.get(*at) else { return vec![("^P", "Commands"), ("F2", "Code")] };
+        if self.desk.pane == Pane::Code {
+            let back = if doc.code.waits() { "Old text" } else { "Drawing" };
+            return vec![("type", "Change values"), ("Tab", "Next value"), ("^Z", "Undo"), ("Esc", back), ("^S", "Save")];
+        }
         match (&doc.card, &doc.tool) {
             (Some(Card::Add { .. }), _) => vec![("type", "10k, npn .."), ("↑↓", "Choose"), ("Enter", "Take"), ("Esc", "Close")],
             (Some(Card::Form { .. }), _) => vec![("↑↓", "Field"), ("←→", "Choice"), ("Enter", "Take over"), ("Esc", "Drop")],
@@ -863,14 +872,15 @@ impl App {
                 if part {
                     keys.extend([("e", "Values"), ("m", "Move"), ("r", "Rotate"), ("d", "Delete")]);
                 }
-                keys.extend([("Tab", "Next"), ("u", "Undo"), ("+-0", "Zoom"), ("^S", "Save"), ("F2", "Code")]);
+                keys.extend([("Tab", "Next"), ("t", "SPICE"), ("u", "Undo"), ("+-0", "Zoom"), ("^S", "Save"), ("F2", "Code")]);
                 keys
             }
         }
     }
 
     pub fn schematic_action(&mut self, action: u64) {
-        self.schematic_jump(action == actions::NEXT_PIN);
+        let forward = action == actions::NEXT_PIN;
+        if self.desk.pane == Pane::Code { self.next_value(forward) } else { self.schematic_jump(forward) }
     }
 }
 

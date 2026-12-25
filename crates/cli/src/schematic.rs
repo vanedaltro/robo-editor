@@ -7,6 +7,7 @@ mod drawing;
 pub mod keys;
 mod pen;
 mod scene;
+mod text;
 
 use crate::actions;
 use crate::app::{App, Prompt, Tone, View};
@@ -41,13 +42,14 @@ pub struct Doc {
     above: Vec<(usize, u32)>,
     /// The drawing of this revision and sheet.
     drawn: Option<(u64, usize, Arc<Vec<Drawn>>)>,
+    pub code: text::Side,
 }
 
 impl Doc {
     fn new(path: PathBuf, schematic: Schematic, on_disk: Option<String>) -> Self {
         let ed = Editor::new(schematic);
         let saved = ed.schematic().clone();
-        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None };
+        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None, code: Default::default() };
         doc.start();
         doc
     }
@@ -62,7 +64,7 @@ impl Doc {
     }
 
     pub fn dirty(&self) -> bool {
-        !Arc::ptr_eq(self.ed.schematic(), &self.saved) && **self.ed.schematic() != *self.saved
+        self.code.waits() || !Arc::ptr_eq(self.ed.schematic(), &self.saved) && **self.ed.schematic() != *self.saved
     }
 
     /// Everything on the sheet, or a little room if it is empty.
@@ -104,11 +106,26 @@ impl Doc {
     }
 }
 
+/// What the keys go to.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Pane {
+    #[default]
+    Drawing,
+    Code,
+}
+
+/// From this width on, drawing and code stand side by side.
+const WIDE: u16 = 100;
+
 /// All open schematics, and how they are shown.
 pub struct Desk {
     pub docs: Vec<Doc>,
     pub at: usize,
     drawing: WidgetHandle<Drawing>,
+    code: WidgetHandle<text::Code>,
+    pub pane: Pane,
+    /// Shows the code beside the drawing.
+    beside: bool,
     /// What was copied, also for another drawing.
     clip: String,
     plain: bool,
@@ -120,13 +137,30 @@ pub struct Desk {
 
 impl Default for Desk {
     fn default() -> Self {
-        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), clip: String::new(), plain: false, find: String::new(), pressed: None, clicked: None }
+        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), code: WidgetHandle::new(Default::default()), pane: Pane::Drawing, beside: true, clip: String::new(), plain: false, find: String::new(), pressed: None, clicked: None }
     }
 }
 
 impl Desk {
     pub fn doc(&mut self) -> Option<&mut Doc> {
         self.docs.get_mut(self.at)
+    }
+
+    /// The panes there is room for.
+    fn shown(&self, width: u16) -> Vec<Pane> {
+        if width >= WIDE && self.beside { vec![Pane::Drawing, Pane::Code] } else { vec![self.pane] }
+    }
+
+    fn key_of(pane: Pane) -> u64 {
+        match pane {
+            Pane::Drawing => view::SCHEMATIC,
+            Pane::Code => view::SPICE,
+        }
+    }
+
+    /// The widget that gets the keys.
+    pub fn key(&self) -> u64 {
+        Self::key_of(self.pane)
     }
 
     /// Terminals such as the Linux console have no braille.
@@ -164,8 +198,10 @@ impl App {
 
     fn show_doc(&mut self, at: usize, session: &mut Session) -> Result<()> {
         self.stash(session);
-        self.finish_move();
+        self.settle_move();
+        self.take_code();
         self.desk.at = at;
+        self.desk.pane = Pane::Drawing;
         (self.view, self.prompt) = (View::Schematic, None);
         self.fit_drawing();
         self.show(session)?;
@@ -182,6 +218,8 @@ impl App {
     /// The schematic, or back to the code. Without one, the choice of a new one.
     pub fn toggle_schematic(&mut self, session: &mut Session) -> Result<()> {
         if self.view == View::Schematic {
+            self.settle_move();
+            self.take_code();
             self.view = View::Code;
             self.prompt = None;
             self.show(session)?;
@@ -276,6 +314,10 @@ impl App {
 
     /// Returns whether it is safely on disk.
     pub fn save_schematic(&mut self, at: usize) -> bool {
+        if at == self.desk.at && !self.take_code() {
+            self.say("Not saved: the marked line of the code does not fit the drawing. Esc in the code brings the old text back.", Tone::Error);
+            return false;
+        }
         let Some(doc) = self.desk.docs.get(at) else { return true };
         let (path, name) = (doc.path.clone(), self.relative(&doc.path));
         let now = std::fs::read_to_string(&path).ok();
@@ -358,6 +400,7 @@ impl App {
     /// The part of the screen between the title and the key hints.
     pub fn schematic_panes(&mut self) -> Vec<Node> {
         self.show_drawing();
+        self.show_code();
         let title = match self.desk.docs.get(self.desk.at) {
             Some(d) => {
                 let s = d.ed.schematic();
@@ -366,7 +409,44 @@ impl App {
             }
             None => " Schematic ".into(),
         };
-        vec![self.desk.drawing.node(view::SCHEMATIC).with_id("code").with_border_title(RichText::plain(title))]
+        let drawing = self.desk.drawing.node(view::SCHEMATIC).with_id("code").with_border_title(RichText::plain(title));
+        let id = match self.width {
+            0..WIDE => "spice-alone",
+            WIDE..160 => "spice",
+            _ => "spice-wide",
+        };
+        let code = self.desk.code.node(view::SPICE).with_id(id).with_border_title(RichText::plain(" SPICE "));
+        let shown = self.desk.shown(self.width);
+        [(Pane::Drawing, drawing), (Pane::Code, code)].into_iter().filter(|p| shown.contains(&p.0)).map(|p| p.1).collect()
+    }
+
+    /// Puts the keys into a pane, and shows it if there was no room for it.
+    pub fn go_to_pane(&mut self, pane: Pane, session: &mut Session) -> Result<()> {
+        // What was typed is taken over on the way out, or says why not.
+        if self.desk.pane == Pane::Code && pane != Pane::Code && !self.take_code() {
+            self.say("The marked lines were not taken over. F6 goes back to them, and the next change in the drawing drops them.", Tone::Warning);
+        }
+        self.settle_move();
+        self.desk.pane = pane;
+        self.show(session)?;
+        self.focus_editor(session)
+    }
+
+    /// F6.
+    pub fn next_pane(&mut self, session: &mut Session) -> Result<()> {
+        let next = if self.desk.pane == Pane::Drawing { Pane::Code } else { Pane::Drawing };
+        self.desk.beside |= next == Pane::Code;
+        self.go_to_pane(next, session)
+    }
+
+    /// Shows or hides the code. Without room for both, it takes the place of the drawing.
+    fn toggle_code(&mut self, session: &mut Session) -> Result<()> {
+        if self.width < WIDE {
+            return self.go_to_pane(Pane::Code, session);
+        }
+        self.desk.beside ^= true;
+        self.fit_drawing();
+        self.go_to_pane(Pane::Drawing, session)
     }
 
     fn show_drawing(&mut self) {
@@ -394,6 +474,9 @@ impl App {
 
     /// The line below the drawing: what is under the cursor, and what goes on.
     pub fn schematic_info(&mut self) -> Vec<(String, Color)> {
+        if self.desk.pane == Pane::Code {
+            return self.code_info();
+        }
         let Some(doc) = self.desk.docs.get_mut(self.desk.at) else { return Vec::new() };
         if let Some(text) = doc.tool_text() {
             return vec![(text, view::COPPER)];
@@ -435,10 +518,12 @@ impl App {
 }
 
 /// Keys that termite would use to change the focus. Binding them again changes nothing.
-pub fn bind(session: &mut Session) -> Result<(), termite::Error> {
+pub fn bind(session: &mut Session, app: &App) -> Result<(), termite::Error> {
     for (modifiers, action, name) in [(Modifiers::NONE, actions::NEXT_PIN, "Next part or pin"), (Modifiers::SHIFT, actions::LAST_PIN, "Previous part or pin")] {
         let shortcut = Shortcut { key: KeySymbol::Tab, modifiers };
-        session.bind_key(BindingScope::Component(view::SCHEMATIC), KeyBinding::new(shortcut, action, name).with_repeat(true))?;
+        for pane in app.desk.shown(app.width) {
+            session.bind_key(BindingScope::Component(Desk::key_of(pane)), KeyBinding::new(shortcut.clone(), action, name).with_repeat(true))?;
+        }
     }
     Ok(())
 }

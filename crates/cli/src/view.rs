@@ -35,6 +35,7 @@ pub const QUESTION: u64 = 211;
 const TALK: u64 = 212;
 pub const SCREENS: u64 = 213;
 pub const SCHEMATIC: u64 = 214;
+pub const SPICE: u64 = 215;
 pub const OFFERS: u64 = 240;
 pub const SYMBOLS: u64 = 241;
 pub const ITEMS: u64 = 1_000;
@@ -59,7 +60,10 @@ const CSS: &str = "
     #work { height: 1fr; }
     #files { width: 24; height: 1fr; border: round #2a6a50; border-title-color: #8aa396; }
     #code { width: 1fr; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
-    #files:focus, #code:focus { border: round #e3b062; }
+    #spice { width: 42; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
+    #spice-wide { width: 66; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
+    #spice-alone { width: 1fr; height: 1fr; border: round #2a6a50; border-title-color: #e8efe6; }
+    #files:focus, #code:focus, #spice:focus, #spice-wide:focus, #spice-alone:focus { border: round #e3b062; }
     .m4 { padding: 0 0 0 4; }
     .m5 { padding: 0 0 0 5; }
     .m6 { padding: 0 0 0 6; }
@@ -137,18 +141,24 @@ pub fn prepare(session: &mut Session) -> Result<(), Error> {
     Ok(())
 }
 
+const SYNTAX: [(&[&str], Color); 6] = [
+    (&["comment"], DIM),
+    (&["string", "string.special"], GREEN),
+    (&["number", "constant", "constant.builtin", "boolean"], Color::Rgb(0xf0, 0xa0, 0x75)),
+    (&["keyword"], COPPER),
+    (&["function", "function.special", "function.macro", "function.method"], BLUE),
+    (&["type", "type.builtin", "property"], Color::Rgb(0x8f, 0xd6, 0xc8)),
+];
+
+/// The colour of a kind of word, outside the editor.
+pub fn syntax_color(name: &str) -> Option<Color> {
+    SYNTAX.iter().find(|(names, _)| names.contains(&name)).map(|s| s.1)
+}
+
 fn syntax_theme() -> SyntaxTheme {
     let style = |c: Color| termite::SyntaxStyle::new().foreground(c);
     let mut theme = SyntaxTheme::termite();
-    let groups: [(&[&str], Color); 6] = [
-        (&["comment"], DIM),
-        (&["string", "string.special"], GREEN),
-        (&["number", "constant", "constant.builtin", "boolean"], Color::Rgb(0xf0, 0xa0, 0x75)),
-        (&["keyword"], COPPER),
-        (&["function", "function.special", "function.macro", "function.method"], BLUE),
-        (&["type", "type.builtin", "property"], Color::Rgb(0x8f, 0xd6, 0xc8)),
-    ];
-    for (captures, color) in groups {
+    for (captures, color) in SYNTAX {
         for c in captures {
             theme = theme.style(*c, style(color));
         }
@@ -223,7 +233,7 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let editor = app.buffers.get(app.active).map(|b| b.key).filter(|k| app.view == View::Code && session.widget(*k).is_none());
     session.submit(root)?;
     if app.view == View::Schematic {
-        crate::schematic::bind(session)?;
+        crate::schematic::bind(session, app)?;
     }
     if let Some(key) = editor {
         actions::bind_editor(session, key)?;
@@ -583,7 +593,7 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
         Some(SYMBOLS) => vec![("↑↓", "Choose"), ("Enter", "Go there"), ("Esc", "Cancel")],
         Some(CIRCUIT) => app.circuit_hints(),
         Some(SCREENS) => app.screens_hints(),
-        Some(SCHEMATIC) => app.schematic_hints(),
+        Some(SCHEMATIC | SPICE) => app.schematic_hints(),
         Some(SCOPE) => app.scope_hints(),
         Some(SLIDERS) => vec![
             ("↑↓", "Choose"),

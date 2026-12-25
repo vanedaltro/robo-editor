@@ -163,6 +163,8 @@ fn copies_turns_and_mistakes() {
 #[test]
 fn the_mouse_chooses_moves_and_wires() {
     let mut b = Bench::schematic("rc-low-pass", 120, 40);
+    // The code would have the same names.
+    b.keys("t");
     let at = |b: &mut Bench, name: &str| {
         let screen = b.screen();
         screen.lines().enumerate().find_map(|(row, l)| Some((l[..l.find(name)?].chars().count() as u16 - 1, row as u16 - 2))).unwrap()
@@ -227,4 +229,73 @@ fn plain_characters_are_enough() {
     let drawing: String = screen.lines().skip(4).take(18).map(|l| l.trim_matches(['|', '│'])).collect();
     assert!(drawing.is_ascii(), "{drawing}");
     assert!(b.screen().contains("2N3904"));
+}
+
+#[test]
+fn the_code_and_the_drawing_follow_each_other() {
+    let mut b = Bench::schematic("amplifier", 120, 40);
+    b.go("R1");
+    b.shoot("beside");
+    let line = |b: &mut Bench, start: &str| b.doc().ed.netlist().text.lines().position(|l| l.starts_with(start)).unwrap();
+    // Moving in the code marks the part in the drawing.
+    b.key(KeySymbol::Function(6));
+    let at = line(&mut b, "R3 ");
+    b.app.go_in_code(at, 0);
+    let r3 = b.doc().ed.sheet().parts.iter().find(|p| p.name == "R3").unwrap().id;
+    assert_eq!(b.doc().ed.selection.iter().copied().collect::<Vec<_>>(), [r3]);
+    // Tab goes to the value, and typing changes the part after a pause.
+    b.key(KeySymbol::Tab);
+    b.key(KeySymbol::End);
+    for _ in 0..4 {
+        b.key(KeySymbol::Backspace);
+    }
+    b.keys("5.6k");
+    assert_eq!(b.doc().ed.sheet().part(r3).unwrap().value, "4.7k");
+    b.wait(5, |app| !app.desk.docs[0].code.waits());
+    assert_eq!(b.doc().ed.sheet().part(r3).unwrap().value, "5.6k");
+    b.control('z');
+    assert_eq!(b.doc().ed.sheet().part(r3).unwrap().value, "4.7k");
+
+    // Another net is a matter for the drawing: the line is marked and says so.
+    b.key(KeySymbol::Home);
+    b.key(KeySymbol::Right);
+    b.key(KeySymbol::Right);
+    b.key(KeySymbol::Right);
+    b.keys("X");
+    b.key(KeySymbol::Down);
+    b.shoot("refused");
+    assert!(b.doc().code.waits());
+    assert!(b.screen().contains("not to XVCC"), "{}", b.screen());
+    b.control('s');
+    assert!(b.app.status.as_ref().is_some_and(|s| s.0.starts_with("Not saved")));
+    b.key(KeySymbol::Escape);
+    assert!(!b.doc().code.waits());
+    b.key(KeySymbol::Escape);
+
+    // An edit of the drawing shows at once.
+    b.go("R1");
+    b.key(KeySymbol::Enter);
+    b.keys("1");
+    b.key(KeySymbol::Enter);
+    assert!(b.screen().contains("68.1k"), "{}", b.screen());
+}
+
+#[test]
+fn a_small_terminal_shows_one_pane_at_a_time() {
+    let mut b = Bench::schematic("amplifier", 80, 24);
+    assert!(!b.screen().contains(" SPICE ╌") && !b.screen().contains(".model"));
+    b.keys("t");
+    let screen = b.screen();
+    assert!(screen.contains("R1 ") && screen.contains("SPICE"), "{screen}");
+    b.key(KeySymbol::Escape);
+    assert!(b.screen().contains("amplifier.schem"));
+    // Nothing breaks where there is no room at all.
+    for (columns, rows) in [(20, 6), (1, 1), (101, 5), (99, 24), (100, 24)] {
+        let mut b = Bench::schematic("amplifier", columns, rows);
+        for key in ["t", "+", "-", "a", "?"] {
+            b.keys(key);
+            b.screen();
+            b.key(KeySymbol::Escape);
+        }
+    }
 }

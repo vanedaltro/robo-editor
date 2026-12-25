@@ -484,6 +484,7 @@ impl App {
             self.on_incoming(at, epoch, event, session)?;
         }
         changed |= self.poll_language(session)?;
+        changed |= self.follow_code();
         changed |= self.watch_circuit() | self.follow_circuit_file(session)?;
         if self.changed_at.is_some_and(|t| t.elapsed() >= SETTLE) {
             self.changed_at = None;
@@ -600,7 +601,7 @@ impl App {
             View::Code => key,
             View::Circuit => view::CIRCUIT,
             View::Screens => view::SCREENS,
-            View::Schematic => view::SCHEMATIC,
+            View::Schematic => self.desk.key(),
         };
         Ok(session.focus(key)?)
     }
@@ -818,6 +819,7 @@ impl App {
                 Some(Connection::Simulation(s)) => s.reset(),
                 None => self.say("Nothing is connected to restart.", Tone::Hint),
             },
+            actions::NEXT_PANEL if self.view == View::Schematic => self.next_pane(session)?,
             actions::NEXT_PANEL => {
                 let ix = Panel::ALL.iter().position(|p| *p == self.panel).unwrap_or(0);
                 self.panel = Panel::ALL[(ix + 1) % Panel::ALL.len()];
@@ -1093,6 +1095,7 @@ impl App {
             WidgetOutcome::CustomMessage { .. } if key == view::PICKER => self.picker_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::QUESTION => self.question_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SCHEMATIC => self.schematic_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::SPICE => self.code_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SCREENS => self.screens_input(),
             WidgetOutcome::CustomMessage { .. } if key == view::DEBUGGER => self.debug_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::CIRCUIT => self.circuit_input(session)?,
