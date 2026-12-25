@@ -119,3 +119,7 @@ The [guide](docs/guide.md#limits) lists every known limit.
 ## Contributing
 
 `crates/core` has everything without a screen, `crates/app` the desktop app and `crates/cli` the terminal app. The [guide](docs/guide.md#code-layout) explains the files. Run `cargo test -p solder-core` for the core tests; they simulate in real time and take a few minutes.
+
+## License
+
+[MIT](LICENSE). The bundled fonts, JetBrains Mono and IBM Plex Sans, have their own [open font](crates/app/assets/JetBrainsMono-LICENSE.txt) [licenses](crates/app/assets/IBMPlexSans-LICENSE.txt).
