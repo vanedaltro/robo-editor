@@ -32,6 +32,7 @@ pub const DEBUGGER: u64 = 210;
 pub const QUESTION: u64 = 211;
 const TALK: u64 = 212;
 pub const SCREENS: u64 = 213;
+pub const SCHEMATIC: u64 = 214;
 pub const OFFERS: u64 = 240;
 pub const ITEMS: u64 = 1_000;
 pub const PATHS: u64 = 100_000;
@@ -210,22 +211,28 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let views = match app.view {
         View::Code => vec![files(app), code(app)],
         View::Circuit => vec![drawing(app)],
+        View::Schematic => app.schematic_panes(),
         View::Screens => {
             app.show_screens();
             vec![app.screens.view.node(SCREENS).with_id("code").with_border_title(RichText::plain(" Displays and pins "))]
         }
     };
     let work = Node::row(2, views).with_id("work");
-    let screen = Node::column(
-        1,
-        vec![title(app), work, tabs(app), panel(app), status(app, caret), keys(app, session.focused_key())],
-    )
-    .with_id("app");
+    let mut parts = vec![title(app), work];
+    // A schematic has the whole height, because its panes stand beside it.
+    if app.view != View::Schematic {
+        parts.extend([tabs(app), panel(app)]);
+    }
+    parts.extend([status(app, caret), keys(app, session.focused_key())]);
+    let screen = Node::column(1, parts).with_id("app");
     // Always in layers, so that opening the list does not mount the editor anew.
     let root = Node::layers(14, screen, app.layer().into_iter().collect());
     let had_bench = session.widget(BENCH).is_some();
     let editor = app.buffers.get(app.active).map(|b| b.key).filter(|k| app.view == View::Code && session.widget(*k).is_none());
     session.submit(root)?;
+    if app.view == View::Schematic {
+        crate::schematic::bind(session)?;
+    }
     if let Some(key) = editor {
         actions::bind_editor(session, key)?;
     }
@@ -242,6 +249,10 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
 /// Brings the mounted log up to date with new lines only.
 fn follow(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let (key, log): (u64, &Log) = match app.panel {
+        _ if app.view == View::Schematic => {
+            app.shown = None;
+            return Ok(());
+        }
         Panel::Output => (OUTPUT, &app.output),
         Panel::Monitor => (MONITOR, &app.monitor),
         Panel::Ask => (TALK, &app.talked),
@@ -513,7 +524,7 @@ fn bench(app: &App) -> Node {
     list(rows(app), BENCH, items)
 }
 
-fn status(app: &App, caret: Option<(u32, u32)>) -> Node {
+fn status(app: &mut App, caret: Option<(u32, u32)>) -> Node {
     if let Some(prompt) = app.prompt {
         let (label, hint) = match prompt {
             Prompt::Find => (" Find: ".into(), "Enter finds, F3 finds the next, Esc cancels".into()),
@@ -530,7 +541,7 @@ fn status(app: &App, caret: Option<(u32, u32)>) -> Node {
             Prompt::Watch => (" Watch: ".into(), "a value, such as speed or buffer[0]".into()),
             Prompt::NewProject => (" Folder of the new project: ".into(), "a name such as my-robot, or a path; Esc cancels".into()),
             Prompt::Folder => (" Open folder: ".into(), "a path such as ~/robots/arm".into()),
-            _ => circuit::question(app, prompt).unwrap_or_default(),
+            _ => circuit::question(app, prompt).or_else(|| crate::schematic::keys::question(app, prompt)).unwrap_or_default(),
         };
         let mut field = Editor::new(EditMode::Field, "");
         // The reason an answer was refused matters more than the hint.
@@ -548,6 +559,10 @@ fn status(app: &App, caret: Option<(u32, u32)>) -> Node {
     match (&app.status, here) {
         (Some((text, tone)), _) => spans.push(span(text.as_str(), tone_color(*tone))),
         (_, Some(p)) if app.view == View::Code => spans.push(span(p.message.as_str(), severity_color(p.severity))),
+        _ if app.view == View::Schematic => {
+            spans.push(span(" ", DIM));
+            spans.extend(app.schematic_info().into_iter().map(|(text, color)| span(text, color)));
+        }
         _ if app.view == View::Code => spans.extend(app.language.hint(line, column).map(|h| span(h, DIM))),
         _ => {}
     }
@@ -569,6 +584,7 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
         }
         Some(CIRCUIT) => app.circuit_hints(),
         Some(SCREENS) => app.screens_hints(),
+        Some(SCHEMATIC) => app.schematic_hints(),
         Some(SCOPE) => app.scope_hints(),
         Some(SLIDERS) => vec![
             ("↑↓", "Choose"),

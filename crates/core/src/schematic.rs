@@ -21,6 +21,7 @@ pub mod nets;
 pub mod netlist;
 pub mod route;
 pub mod symbols;
+pub mod typed;
 
 pub use apply::apply;
 pub use check::{Finding, check};

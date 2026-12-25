@@ -152,7 +152,7 @@ impl App {
         if self.sheet.looked_at.elapsed() < WATCH {
             return false;
         }
-        self.sync_circuit()
+        self.sync_schematics() | self.sync_circuit()
     }
 
     /// Takes a newer circuit.json, unless there are changes here that it would replace.

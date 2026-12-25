@@ -1,0 +1,444 @@
+//! Schematics in the terminal: the open drawings, their files and what the screen shows of
+//! them. `schematic/keys.rs` has what the keys do, `scene.rs` and `pen.rs` draw. All that
+//! knows about circuits is in `solder_core::schematic`.
+
+mod card;
+mod drawing;
+pub mod keys;
+mod pen;
+mod scene;
+
+use crate::actions;
+use crate::app::{App, Prompt, Tone, View};
+use crate::picker::{Item, Pick};
+use crate::view::{self, DIM, SILK, severity_color};
+use anyhow::Result;
+use card::Card;
+use drawing::Drawing;
+use keys::Tool;
+use solder_core::schematic::draw::{self, Drawn};
+use solder_core::schematic::edit::{Hit, Ids};
+use solder_core::schematic::{Editor, Point, Schematic, examples, pt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+use termite::widget_api::WidgetHandle;
+use termite::{BindingScope, Color, KeyBinding, KeySymbol, Modifiers, Node, RichText, Session, Shortcut};
+
+/// An open schematic.
+pub struct Doc {
+    pub path: PathBuf,
+    pub ed: Editor,
+    /// As last read or written.
+    saved: Arc<Schematic>,
+    on_disk: Option<String>,
+    pub cursor: Point,
+    tool: Tool,
+    card: Option<Card>,
+    /// The user put this selection together, so it does not follow the cursor.
+    held: bool,
+    /// The sheets above the open one, each with the part that led here.
+    above: Vec<(usize, u32)>,
+    /// The drawing of this revision and sheet.
+    drawn: Option<(u64, usize, Arc<Vec<Drawn>>)>,
+}
+
+impl Doc {
+    fn new(path: PathBuf, schematic: Schematic, on_disk: Option<String>) -> Self {
+        let ed = Editor::new(schematic);
+        let saved = ed.schematic().clone();
+        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None };
+        doc.start();
+        doc
+    }
+
+    /// Puts the cursor on the first part.
+    fn start(&mut self) {
+        let sheet = self.ed.sheet();
+        let first = sheet.parts.iter().map(|p| p.at).min_by_key(|p| (p.x + p.y, p.y));
+        self.cursor = first.or(sheet.labels.first().map(|l| l.at)).unwrap_or_default();
+        self.held = false;
+        self.pick_here();
+    }
+
+    pub fn dirty(&self) -> bool {
+        !Arc::ptr_eq(self.ed.schematic(), &self.saved) && **self.ed.schematic() != *self.saved
+    }
+
+    /// Everything on the sheet, or a little room if it is empty.
+    fn all(&self) -> (f32, f32, f32, f32) {
+        let mut ids: Ids = self.ed.sheet().ids().collect();
+        let of = |ids: &Ids| solder_core::schematic::edit::bounds(self.ed.sheet(), self.ed.library(), ids);
+        let whole = of(&ids);
+        // Notes can be long, so the circuit alone has to do where both do not fit.
+        ids.retain(|id| !self.ed.sheet().notes.iter().any(|n| n.id == *id));
+        let circuit = of(&ids);
+        match (whole, circuit) {
+            (Some(w), Some(c)) => (c.0, c.1, c.2 + 2., c.3.max(w.3.min(c.3 + 4.))),
+            (Some(w), None) => w,
+            _ => (-10., -5., 10., 5.),
+        }
+    }
+
+    fn drawn(&mut self) -> Arc<Vec<Drawn>> {
+        let now = (self.ed.revision(), self.ed.sheet_index());
+        match &self.drawn {
+            Some((r, s, d)) if (*r, *s) == now => d.clone(),
+            _ => {
+                let d = Arc::new(draw::sheet(self.ed.sheet(), self.ed.library()));
+                self.drawn = Some((now.0, now.1, d.clone()));
+                d
+            }
+        }
+    }
+
+    fn pick_here(&mut self) {
+        if !self.held {
+            let hits = self.ed.hits(self.cursor.x as f32, self.cursor.y as f32, 0.3);
+            self.ed.selection = hits.first().map(|h| h.id()).into_iter().collect();
+        }
+    }
+
+    fn name(&self) -> String {
+        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
+/// All open schematics, and how they are shown.
+pub struct Desk {
+    pub docs: Vec<Doc>,
+    pub at: usize,
+    drawing: WidgetHandle<Drawing>,
+    /// What was copied, also for another drawing.
+    clip: String,
+    plain: bool,
+    find: String,
+    /// Where the mouse went down, with what is there.
+    pressed: Option<(Point, Option<Hit>)>,
+    pub clicked: Option<(Point, Instant)>,
+}
+
+impl Default for Desk {
+    fn default() -> Self {
+        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), clip: String::new(), plain: false, find: String::new(), pressed: None, clicked: None }
+    }
+}
+
+impl Desk {
+    pub fn doc(&mut self) -> Option<&mut Doc> {
+        self.docs.get_mut(self.at)
+    }
+
+    /// Terminals such as the Linux console have no braille.
+    pub fn suit(&mut self, term: &str) {
+        self.plain = term == "dumb" || term == "linux" || term.starts_with("vt");
+    }
+}
+
+pub fn is_schematic(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(solder_core::schematic::EXTENSION))
+}
+
+impl App {
+    // ---- Files ----
+
+    /// Opens a schematic, or shows it if it is open.
+    pub fn open_schematic(&mut self, path: &Path, session: &mut Session) -> Result<()> {
+        let at = match self.desk.docs.iter().position(|d| d.path == path) {
+            Some(at) => at,
+            None => {
+                let name = self.relative(path);
+                let read = std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|t| Ok((Schematic::from_text(&t)?, t)));
+                match read {
+                    Ok((s, text)) => self.desk.docs.push(Doc::new(path.into(), s, Some(text))),
+                    Err(e) => {
+                        self.say(format!("Cannot open {name}: {e:#}"), Tone::Error);
+                        return Ok(());
+                    }
+                }
+                self.desk.docs.len() - 1
+            }
+        };
+        self.show_doc(at, session)
+    }
+
+    fn show_doc(&mut self, at: usize, session: &mut Session) -> Result<()> {
+        self.stash(session);
+        self.finish_move();
+        self.desk.at = at;
+        (self.view, self.prompt) = (View::Schematic, None);
+        self.fit_drawing();
+        self.show(session)?;
+        self.focus_editor(session)
+    }
+
+    fn fit_drawing(&mut self) {
+        if let Some(doc) = self.desk.docs.get(self.desk.at) {
+            let all = doc.all();
+            self.desk.drawing.update(|d| d.fit(all));
+        }
+    }
+
+    /// The schematic, or back to the code. Without one, the choice of a new one.
+    pub fn toggle_schematic(&mut self, session: &mut Session) -> Result<()> {
+        if self.view == View::Schematic {
+            self.view = View::Code;
+            self.prompt = None;
+            self.show(session)?;
+            return self.focus_editor(session);
+        }
+        if !self.desk.docs.is_empty() {
+            return self.show_doc(self.desk.at, session);
+        }
+        let files: Vec<PathBuf> = self.paths.iter().filter(|p| is_schematic(p) && p.is_file()).cloned().collect();
+        match &files[..] {
+            [] => self.choose_schematic(session),
+            [one] => self.open_schematic(one, session),
+            _ => {
+                let items = files.into_iter().map(|p| Item::new(self.relative(&p), "", Pick::File(p))).collect();
+                self.pick("Open schematic", items, session)
+            }
+        }
+    }
+
+    /// The list for a new schematic: an empty one, or an example.
+    pub fn choose_schematic(&mut self, session: &mut Session) -> Result<()> {
+        let empty = Item::new("Empty schematic", "", Pick::Schematic(None));
+        let examples = examples::EXAMPLES.iter().map(|e| Item::new(e.name, e.description, Pick::Schematic(Some(e.slug))));
+        self.pick("New schematic", std::iter::once(empty).chain(examples).collect(), session)
+    }
+
+    pub fn ask_schematic(&mut self, example: Option<&'static str>, session: &mut Session) -> Result<()> {
+        self.ask(Prompt::NewSchematic(example), session)
+    }
+
+    /// The first free name for a new one.
+    pub fn schematic_name(&self, example: Option<&str>) -> String {
+        let base = example.unwrap_or("circuit");
+        let free = |n: &String| !self.project.root.join(n).exists();
+        std::iter::once(format!("{base}.schem")).chain((2..).map(|i| format!("{base}-{i}.schem"))).find(free).expect("numbers do not end")
+    }
+
+    /// Writes a new file and opens it. Returns whether that worked.
+    pub fn create_schematic(&mut self, name: &str, example: Option<&'static str>, session: &mut Session) -> Result<bool> {
+        let name = if name.trim().is_empty() { self.schematic_name(example) } else { name.trim().to_string() };
+        let name = if is_schematic(Path::new(&name)) { name } else { format!("{name}.schem") };
+        let plain = Path::new(&name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        let path = self.project.root.join(&name);
+        if !plain || path.exists() {
+            let why = if plain { format!("{name} is there already. Type another name.") } else { "Type a name inside the project, such as amplifier".into() };
+            self.say(why, Tone::Error);
+            return Ok(false);
+        }
+        let schematic = example.and_then(examples::by_slug).map_or_else(Schematic::default, |e| (e.build)());
+        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(anyhow::Error::from).and_then(|_| schematic.save(&path));
+        if let Err(e) = made {
+            self.say(format!("Cannot create {name}: {e:#}"), Tone::Error);
+            return Ok(false);
+        }
+        self.read_tree();
+        self.open_schematic(&path, session)?;
+        if self.desk.doc().is_some_and(|d| d.ed.sheet().is_empty()) {
+            self.say("a adds a part: type 10k, npn or V sin. ? lists all keys.", Tone::Hint);
+        }
+        Ok(true)
+    }
+
+    /// Makes a drawing from the SPICE file in the editor.
+    pub fn import_schematic(&mut self, session: &mut Session) -> Result<()> {
+        let Some(path) = self.buffers.get(self.active).map(|b| b.path.clone()).filter(|_| self.view == View::Code) else {
+            self.say("Open a SPICE file first, such as filter.cir. This command makes a schematic from it.", Tone::Hint);
+            return Ok(());
+        };
+        let text = self.text(self.active, Some(session));
+        let made = solder_core::schematic::import(&text);
+        if made.schematic.sheets[0].is_empty() {
+            self.say("This file has no SPICE parts. A part is a line such as: R1 in out 1k", Tone::Error);
+            return Ok(());
+        }
+        let to = path.with_extension(solder_core::schematic::EXTENSION);
+        if to.exists() {
+            self.say(format!("{} is there already. Rename or delete it first.", self.relative(&to)), Tone::Error);
+            return Ok(());
+        }
+        if let Err(e) = made.schematic.save(&to) {
+            self.say(format!("Cannot create {}: {e:#}", self.relative(&to)), Tone::Error);
+            return Ok(());
+        }
+        self.read_tree();
+        self.open_schematic(&to, session)?;
+        let left: Vec<&str> = made.problems.iter().map(|p| p.message.as_str()).collect();
+        if !left.is_empty() {
+            self.say(left.join(" "), Tone::Warning);
+        }
+        Ok(())
+    }
+
+    /// Returns whether it is safely on disk.
+    pub fn save_schematic(&mut self, at: usize) -> bool {
+        let Some(doc) = self.desk.docs.get(at) else { return true };
+        let (path, name) = (doc.path.clone(), self.relative(&doc.path));
+        let now = std::fs::read_to_string(&path).ok();
+        if now.is_some() && now != doc.on_disk && !self.confirmed_overwrite(&path) {
+            self.ask_overwrite(path);
+            self.say(format!("{name} was changed by another program. Ctrl+S again replaces it with yours."), Tone::Warning);
+            return false;
+        }
+        self.clear_confirm();
+        let doc = &mut self.desk.docs[at];
+        if let Err(e) = doc.ed.schematic().save(&path) {
+            self.say(format!("Cannot save {name}: {e:#}"), Tone::Error);
+            return false;
+        }
+        doc.saved = doc.ed.schematic().clone();
+        doc.on_disk = std::fs::read_to_string(&path).ok();
+        self.say(format!("Saved {name}"), Tone::Success);
+        true
+    }
+
+    /// Saves all, and stops at the first that needs an answer.
+    pub fn save_schematics(&mut self, session: &mut Session) -> Result<bool> {
+        for at in 0..self.desk.docs.len() {
+            if self.desk.docs[at].dirty() && !self.save_schematic(at) {
+                let why = self.status.take();
+                self.show_doc(at, session)?;
+                self.status = why;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Takes over what another program wrote, for drawings without changes.
+    pub fn sync_schematics(&mut self) -> bool {
+        let mut changed = false;
+        for at in 0..self.desk.docs.len() {
+            let doc = &self.desk.docs[at];
+            let now = std::fs::read_to_string(&doc.path).ok();
+            if now.is_none() || now == doc.on_disk || doc.dirty() || doc.card.is_some() || !matches!(doc.tool, Tool::None) {
+                continue;
+            }
+            let Some(Ok(s)) = now.as_ref().map(|t| Schematic::from_text(t)) else { continue };
+            let (path, cursor) = (doc.path.clone(), doc.cursor);
+            self.desk.docs[at] = Doc { cursor, ..Doc::new(path, s, now) };
+            let name = self.desk.docs[at].name();
+            self.say(format!("{name} was changed by another program. This is the new version."), Tone::Hint);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Ctrl+W. Losing changes needs a second press.
+    pub fn close_schematic(&mut self, session: &mut Session) -> Result<()> {
+        let Some(doc) = self.desk.docs.get(self.desk.at) else { return self.toggle_schematic(session) };
+        if doc.dirty() && !self.confirmed_discard(&doc.path) {
+            let path = doc.path.clone();
+            self.say(format!("{} is not saved. Ctrl+W again closes it without its changes.", self.relative(&path)), Tone::Warning);
+            self.ask_discard(path);
+            return Ok(());
+        }
+        self.clear_confirm();
+        self.desk.docs.remove(self.desk.at);
+        self.desk.at = self.desk.at.min(self.desk.docs.len().saturating_sub(1));
+        if self.desk.docs.is_empty() { self.toggle_schematic(session) } else { self.show_doc(self.desk.at, session) }
+    }
+
+    /// F4 goes through the files of code, then through the drawings.
+    pub fn next_schematic(&mut self, session: &mut Session) -> Result<bool> {
+        let next = if self.view == View::Schematic { self.desk.at + 1 } else { 0 };
+        if next < self.desk.docs.len() {
+            self.show_doc(next, session)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    // ---- Screen ----
+
+    /// The part of the screen between the title and the key hints.
+    pub fn schematic_panes(&mut self) -> Vec<Node> {
+        self.show_drawing();
+        let title = match self.desk.docs.get(self.desk.at) {
+            Some(d) => {
+                let s = d.ed.schematic();
+                let sheets: String = d.above.iter().map(|a| a.0).chain([d.ed.sheet_index()]).skip(1).map(|i| format!(" ▸ {}", s.sheets[i].name)).collect();
+                format!(" {}{sheets}{} ", self.relative(&d.path), if d.dirty() { " *" } else { "" })
+            }
+            None => " Schematic ".into(),
+        };
+        vec![self.desk.drawing.node(view::SCHEMATIC).with_id("code").with_border_title(RichText::plain(title))]
+    }
+
+    fn show_drawing(&mut self) {
+        let (mono, plain) = (self.screens.dots, self.desk.plain);
+        let words = self.schematic_info().iter().map(|s| s.0.as_str()).collect::<String>();
+        let Some(doc) = self.desk.docs.get_mut(self.desk.at) else {
+            return self.desk.drawing.update(|d| {
+                d.scene = Default::default();
+                (d.card, d.hint) = (None, "No schematic is open. Ctrl+P, \"New schematic\" makes one.".into());
+            });
+        };
+        let sheet = doc.ed.sheet_index();
+        let faults = doc.ed.findings().iter().filter(|f| f.sheet == sheet).filter_map(|f| Some((f.at?, f.severity))).collect();
+        let (drawn, ghost) = doc.picture();
+        let empty = doc.ed.sheet().is_empty() && doc.card.is_none() && matches!(doc.tool, Tool::None);
+        let card = doc.card.as_ref().map(|c| c.shown(doc.ed.library()));
+        let corner = if let Tool::Box(from) = doc.tool { Some(from) } else { None };
+        self.desk.drawing.update(|d| {
+            d.scene = scene::Scene { drawn, ghost, chosen: doc.ed.selection.clone(), cursor: doc.cursor, corner, faults, readings: Vec::new(), mono, plain };
+            d.card = card;
+            d.hint = if empty { "This sheet is empty.\na adds a part: type 10k, 100n, npn or V sin, then Enter.\nw draws a wire, ? shows all keys.".into() } else { String::new() };
+            d.words = words;
+        });
+    }
+
+    /// The line below the drawing: what is under the cursor, and what goes on.
+    pub fn schematic_info(&mut self) -> Vec<(String, Color)> {
+        let Some(doc) = self.desk.docs.get_mut(self.desk.at) else { return Vec::new() };
+        if let Some(text) = doc.tool_text() {
+            return vec![(text, view::COPPER)];
+        }
+        let mut out = Vec::new();
+        let (at, sheet) = (doc.cursor, doc.ed.sheet_index());
+        let hits = doc.ed.hits(at.x as f32, at.y as f32, 0.3);
+        let c = doc.ed.connections();
+        let findings = doc.ed.findings();
+        let chosen = &doc.ed.selection;
+        let fault = findings.iter().find(|f| f.sheet == sheet && (f.at == Some(at) || chosen.len() == 1 && f.ids.iter().any(|id| chosen.contains(id))));
+        if chosen.len() > 1 {
+            out.push((format!("{} chosen  ", chosen.len()), view::YELLOW));
+        }
+        if let Some(f) = fault {
+            out.push((format!("{}  ", f.message), severity_color(f.severity)));
+        }
+        let (s, library) = (doc.ed.sheet(), doc.ed.library());
+        if let Some(p) = chosen.first().filter(|_| chosen.len() == 1).and_then(|id| s.part(*id)) {
+            let symbol = library.get(&p.symbol);
+            let caption = symbol.map(|s| s.caption(p)).unwrap_or_default();
+            out.push((format!("{} {} ", p.name, symbol.map_or(p.symbol.as_str(), |s| &s.name)), view::COPPER));
+            out.push((format!("{caption}  "), SILK));
+            if let Some(Hit::Pin { pin, .. }) = hits.iter().find(|h| matches!(h, Hit::Pin { part, .. } if *part == p.id)) {
+                out.push((format!("pin {}  ", symbol.map_or("", |s| &s.pins[*pin].name)), SILK));
+            }
+        }
+        if let Some(n) = c.at(s, library, at).map(|n| &c.nets[n]) {
+            let name = if n.name == "0" { "ground".into() } else { format!("net {}", n.name) };
+            let pins: Vec<String> = n.pins.iter().take(6).filter_map(|(id, pin)| Some(format!("{}.{}", s.part(*id)?.name, library.get(&s.part(*id)?.symbol)?.pins.get(*pin)?.name))).collect();
+            out.push((format!("{name}: {}{}", pins.join(" "), if n.pins.len() > 6 { " .." } else { "" }), DIM));
+        }
+        if out.is_empty() {
+            let errors = findings.len();
+            out.push((if errors == 0 { "No mistakes found.".into() } else { format!("{errors} mistake{}: f goes to the next one", if errors == 1 { "" } else { "s" }) }, DIM));
+        }
+        out
+    }
+}
+
+/// Keys that termite would use to change the focus. Binding them again changes nothing.
+pub fn bind(session: &mut Session) -> Result<(), termite::Error> {
+    for (modifiers, action, name) in [(Modifiers::NONE, actions::NEXT_PIN, "Next part or pin"), (Modifiers::SHIFT, actions::LAST_PIN, "Previous part or pin")] {
+        let shortcut = Shortcut { key: KeySymbol::Tab, modifiers };
+        session.bind_key(BindingScope::Component(view::SCHEMATIC), KeyBinding::new(shortcut, action, name).with_repeat(true))?;
+    }
+    Ok(())
+}

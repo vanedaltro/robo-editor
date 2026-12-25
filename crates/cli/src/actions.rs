@@ -55,6 +55,13 @@ pub const ASK_PROBLEM: u64 = 61;
 pub const STOP_ASK: u64 = 62;
 pub const NEW_TALK: u64 = 63;
 pub const UNDO_ASK: u64 = 64;
+pub const SHOW_SCHEMATIC: u64 = 70;
+pub const NEW_SCHEMATIC: u64 = 71;
+pub const IMPORT_SCHEMATIC: u64 = 72;
+pub const NEW_SHEET: u64 = 73;
+/// Tab and Shift+Tab in a schematic.
+pub const NEXT_PIN: u64 = 74;
+pub const LAST_PIN: u64 = 75;
 
 type Key = (KeySymbol, Modifiers);
 
@@ -117,6 +124,10 @@ pub fn all() -> Vec<Action> {
         a(HOVER, "Explain the name under the cursor", "Alt+H", &[alt('h')]),
         a(SHOW_CIRCUIT, "Circuit, or back to the code", "F2", &[function(2)]),
         a(SHOW_SCREENS, "Displays and live pins, or back to the code", "Alt+D", &[alt('d')]),
+        a(SHOW_SCHEMATIC, "Schematic, or back to the code", "Alt+C", &[alt('c')]),
+        a(NEW_SCHEMATIC, "New schematic, empty or from an example", "", &[]),
+        a(IMPORT_SCHEMATIC, "Schematic: make one from this SPICE file", "", &[]),
+        a(NEW_SHEET, "Schematic: new sheet to use as a part", "", &[]),
         a(NEXT_PANEL, "Next panel", "F6", &[function(6)]),
         a(PORT, "Choose the port", "", &[]),
         a(BAUD, "Choose the monitor's speed (baud)", "", &[]),

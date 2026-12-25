@@ -75,6 +75,11 @@ pub fn rescue(app: &App, session: &Session) -> Option<PathBuf> {
     if app.circuit_dirty() && let Some(text) = app.circuit.as_ref().and_then(|c| serde_json::to_string_pretty(c).ok()) {
         keep(Path::new(Circuit::FILE), &text);
     }
+    for d in app.desk.docs.iter().filter(|d| d.dirty()) {
+        if let Ok(name) = d.path.strip_prefix(&app.project.root) {
+            keep(name, &d.ed.schematic().to_text());
+        }
+    }
     let ignore = app.project.root.join(".solder/.gitignore");
     if some && !ignore.exists() {
         let _ = std::fs::write(ignore, "*\n");

@@ -18,6 +18,7 @@ mod marks;
 mod panel;
 mod picker;
 mod projects;
+mod schematic;
 mod scope;
 mod spice;
 mod screens;
