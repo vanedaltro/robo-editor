@@ -223,7 +223,13 @@ impl Drop for Running {
 #[cfg(unix)]
 pub(crate) fn kill_tree(pid: u32) {
     // Each step leads its own process group, so compilers it started go too.
-    unsafe { libc::killpg(pid as i32, libc::SIGTERM) };
+    // A process that is born at this very moment misses the signal, so it is sent again.
+    for _ in 0..3 {
+        if unsafe { libc::killpg(pid as i32, libc::SIGTERM) } != 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[cfg(not(unix))]
@@ -515,6 +521,27 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let _running = run(steps, std::env::temp_dir(), move |e| drop(tx.send(e)));
         rx.iter().collect()
+    }
+
+    /// One signal alone misses about three of a hundred.
+    #[test]
+    #[cfg(unix)]
+    fn a_process_that_is_just_born_ends_too() {
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        for n in 0..200 {
+            let script = "echo here; [ -e /nowhere ] || sleep 20; exit 0";
+            let mut child = command("/bin/sh").args(["-c", script]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
+            let mut out = child.stdout.take().unwrap();
+            assert_eq!(out.read(&mut [0; 16]).unwrap(), 5);
+            std::thread::sleep(Duration::from_micros(n * 20));
+            kill_tree(child.id());
+            // The pipe ends when nobody is left who could write to it.
+            let from = Instant::now();
+            out.read_to_end(&mut Vec::new()).unwrap();
+            child.wait().unwrap();
+            assert!(from.elapsed() < Duration::from_secs(10), "try {n}");
+        }
     }
 
     #[test]
