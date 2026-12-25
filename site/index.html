@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Solder: an ESP32 IDE that simulates your circuit</title>
-<meta name="description" content="Write ESP32 code, wire the circuit, simulate both, and look at the signals. An open IDE for robotics and hobby electronics, written in Rust.">
+<meta name="description" content="Write ESP32 code, wire the circuit, simulate both, and look at the signals. Draw schematics with their SPICE code beside them. An open IDE for robotics and hobby electronics, written in Rust.">
 <meta name="theme-color" content="#0e1512">
 <meta property="og:title" content="Solder: an ESP32 IDE that simulates your circuit">
 <meta property="og:description" content="Write ESP32 code, wire the circuit, simulate both, and look at the signals. Written in Rust.">
@@ -29,6 +29,7 @@
   <nav aria-label="Main">
     <a href="#simulate">Simulate</a>
     <a href="#signals">Signals</a>
+    <a href="#schematics">Schematics</a>
     <a href="#board">Board</a>
     <a href="#install">Install</a>
     <a href="https://github.com/vanedaltro/robo-editor">GitHub</a>
@@ -106,7 +107,7 @@
     <p>Draw a circuit, and its SPICE code grows next to it. Change a value on either side and the other follows. Then ngspice simulates it, and a click on a wire shows its curve.</p>
   </div>
   <img src="img/schematic.png" width="1440" height="900" loading="lazy" alt="A transistor amplifier drawn as a schematic, with voltages and currents on it, its SPICE code beside it, and the simulated curves with two cursors below">
-  <p class="small">Frequency response, sweeps, FFT and measurements are there too. Verilog, SystemVerilog, Verilog-A and Verilog-AMS files get colours and mistakes in the editor. Simulating needs ngspice, which is free, and does not run in the browser demo.</p>
+  <p class="small">Frequency response, sweeps, FFT and measurements are there too, in the desktop app and in the terminal. Verilog, SystemVerilog, Verilog-A and Verilog-AMS files get colours and mistakes in the editor. Simulating needs ngspice, which is free. In the browser demo you can draw schematics, but not simulate them.</p>
 </section>
 
 <section id="board" class="pairs">
@@ -132,8 +133,8 @@
     <p>Solder reads the chip type, flash and radio, and looks for I2C parts. It asks before it restarts anything.</p>
   </div>
   <div>
-    <h3>Debug on the chip</h3>
-    <p>Breakpoints, stepping, threads and values over JTAG. Tested on emulated chips so far, not yet on a real board.</p>
+    <h3>Debug</h3>
+    <p>Step through your code in the simulator, and the circuit and motors stop with it. On a real chip it works over JTAG, tested only on emulated chips so far.</p>
   </div>
 </section>
 
@@ -213,7 +214,8 @@
     <p>Edit, wire, simulate and measure over SSH. Every tool is also a command, so your CI can fail when a part would burn.</p>
     <pre tabindex="0"><code><b>$</b> solder-cli check
 <b>$</b> solder-cli simulate --seconds 5
-<b>$</b> solder-cli scope --pins 32,33</code></pre>
+<b>$</b> solder-cli scope --pins 32,33
+<b>$</b> solder-cli spice run amplifier.schem</code></pre>
   </div>
 </section>
 
@@ -230,6 +232,7 @@
     <div>
       <h3>To simulate</h3>
       <p>Solder needs a C++ compiler. The <a href="https://github.com/vanedaltro/robo-editor#install">README</a> has one command for each system.</p>
+      <p>Schematics are simulated by ngspice: <code>brew install ngspice</code> or <code>sudo apt install ngspice</code>.</p>
       <p>To upload, Solder offers to install PlatformIO for you.</p>
       <p>Or <a href="https://github.com/vanedaltro/robo-editor#install">build it yourself</a> with Rust.</p>
     </div>

@@ -1,6 +1,6 @@
 {
  "Solder: an ESP32 IDE that simulates your circuit": "Solder: uma IDE para ESP32 que simula o seu circuito",
- "Write ESP32 code, wire the circuit, simulate both, and look at the signals. An open IDE for robotics and hobby electronics, written in Rust.": "Escreva código para ESP32, monte o circuito, simule os dois e veja os sinais. Uma IDE aberta para robótica e eletrônica, escrita em Rust.",
+ "Write ESP32 code, wire the circuit, simulate both, and look at the signals. Draw schematics with their SPICE code beside them. An open IDE for robotics and hobby electronics, written in Rust.": "Escreva código para ESP32, monte o circuito, simule os dois e veja os sinais. Desenhe esquemas com o código SPICE ao lado. Uma IDE aberta para robótica e eletrônica, escrita em Rust.",
  "Write ESP32 code, wire the circuit, simulate both, and look at the signals. Written in Rust.": "Escreva código para ESP32, monte o circuito, simule os dois e veja os sinais. Escrita em Rust.",
  "Skip to content": "Ir para o conteúdo",
  "Main": "Principal",
@@ -45,8 +45,8 @@
  "Levels, volts and PWM appear on the board drawing, from the simulation or from the robot itself.": "Níveis, volts e PWM aparecem no desenho da placa, vindos da simulação ou do próprio robô.",
  "Ask what is on the board": "Perguntar o que há na placa",
  "Solder reads the chip type, flash and radio, and looks for I2C parts. It asks before it restarts anything.": "O Solder lê o tipo do chip, a flash e o rádio, e procura componentes I2C. Ele pergunta antes de reiniciar qualquer coisa.",
- "Debug on the chip": "Depurar no chip",
- "Breakpoints, stepping, threads and values over JTAG. Tested on emulated chips so far, not yet on a real board.": "Pontos de parada, passo a passo, threads e valores por JTAG. Testado até agora em chips emulados, ainda não em uma placa real.",
+ "Debug": "Depurar",
+ "Step through your code in the simulator, and the circuit and motors stop with it. On a real chip it works over JTAG, tested only on emulated chips so far.": "Execute o seu código passo a passo no simulador, e o circuito e os motores param junto. Em um chip real funciona por JTAG, testado até agora só em chips emulados.",
  "Let an assistant hold the other wire": "Deixe um assistente segurar o outro fio",
  "Claude Code, Codex, Cursor and other MCP clients can read the code, wire parts, simulate and measure the result. A built-in assistant works with your own OpenAI key. In the desktop app you allow each change. No assistant can touch the real board.": "Claude Code, Codex, Cursor e outros clientes MCP podem ler o código, ligar componentes, simular e medir o resultado. Um assistente integrado funciona com a sua própria chave da OpenAI. No aplicativo, você autoriza cada mudança. Nenhum assistente pode mexer na placa real.",
  "Claude Code, over MCP": "Claude Code, via MCP",
@@ -111,5 +111,7 @@
  "Schematics with SPICE beside them": "Esquemas com o SPICE ao lado",
  "Draw a circuit, and its SPICE code grows next to it. Change a value on either side and the other follows. Then ngspice simulates it, and a click on a wire shows its curve.": "Desenhe um circuito e o código SPICE cresce ao lado. Mude um valor de um lado e o outro acompanha. Depois o ngspice simula tudo, e um clique em um fio mostra a curva dele.",
  "A transistor amplifier drawn as a schematic, with voltages and currents on it, its SPICE code beside it, and the simulated curves with two cursors below": "Um amplificador com transistor desenhado como esquema, com tensões e correntes indicadas, o código SPICE ao lado e, embaixo, as curvas simuladas com dois cursores",
- "Frequency response, sweeps, FFT and measurements are there too. Verilog, SystemVerilog, Verilog-A and Verilog-AMS files get colours and mistakes in the editor. Simulating needs ngspice, which is free, and does not run in the browser demo.": "Resposta em frequência, varreduras, FFT e medições também estão lá. Arquivos Verilog, SystemVerilog, Verilog-A e Verilog-AMS têm cores e avisos de erro no editor. Para simular é preciso o ngspice, que é gratuito e não roda na demonstração do navegador."
+ "Frequency response, sweeps, FFT and measurements are there too, in the desktop app and in the terminal. Verilog, SystemVerilog, Verilog-A and Verilog-AMS files get colours and mistakes in the editor. Simulating needs ngspice, which is free. In the browser demo you can draw schematics, but not simulate them.": "Resposta em frequência, varreduras, FFT e medições também estão lá, no aplicativo e no terminal. Arquivos Verilog, SystemVerilog, Verilog-A e Verilog-AMS têm cores e avisos de erro no editor. Para simular é preciso o ngspice, que é gratuito. Na demonstração do navegador você pode desenhar esquemas, mas não simulá-los.",
+ "Schematics": "Esquemas",
+ "Schematics are simulated by ngspice: <code>brew install ngspice</code> or <code>sudo apt install ngspice</code>.": "Os esquemas são simulados pelo ngspice: <code>brew install ngspice</code> ou <code>sudo apt install ngspice</code>."
 }
