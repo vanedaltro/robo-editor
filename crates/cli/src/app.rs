@@ -166,6 +166,7 @@ pub enum Incoming {
     Planned(Result<Planned, debug::Unavailable>),
     Debugger(debug::Event),
     Assistant(assistant::Say),
+    Spice(solder_core::spice::Event),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -264,7 +265,7 @@ pub struct App {
     /// What the mounted log shows: its panel, how often it was cleared, and the line count.
     pub shown: Option<(Panel, usize, usize)>,
     /// Number of the running job or connection; older events are dropped.
-    epoch: [usize; 4],
+    epoch: [usize; 5],
     tx: Sender<(Instant, usize, Incoming)>,
     rx: Receiver<(Instant, usize, Incoming)>,
     pub changed_at: Option<Instant>,
@@ -397,7 +398,7 @@ impl App {
             next_key: view::EDITORS,
             input: view::INPUTS,
             shown: None,
-            epoch: [0; 4],
+            epoch: [0; 5],
             tx,
             rx,
             changed_at: None,
@@ -807,6 +808,7 @@ impl App {
             }
             actions::BUILD => self.start(Action::Build, session)?,
             actions::UPLOAD => self.start(Action::Upload, session)?,
+            actions::SIMULATE if self.view == View::Schematic => self.simulate_schematic(),
             actions::SIMULATE if self.busy_debugging() => self.debug(session)?,
             actions::SIMULATE => self.simulate(session)?,
             actions::CLEAN => self.start(Action::Clean, session)?,
@@ -1468,6 +1470,7 @@ impl App {
             Incoming::Serial(_) | Incoming::Simulation(_) => 1,
             Incoming::Planned(_) | Incoming::Debugger(_) => 2,
             Incoming::Assistant(_) => 3,
+            Incoming::Spice(_) => 4,
         };
         if epoch != self.epoch[slot] {
             if let Incoming::Assistant(assistant::Say::Result(tool, _, wrong)) = event {
@@ -1477,6 +1480,7 @@ impl App {
         }
         match event {
             Incoming::Assistant(say) => self.on_assistant(say, session)?,
+            Incoming::Spice(e) => self.on_simulated(e, session)?,
             Incoming::Planned(p) => self.on_planned(p, session)?,
             Incoming::Debugger(e) => self.on_debugger(e, session)?,
             Incoming::Tool(toolchain::Event::Line(l)) => self.on_output(l),

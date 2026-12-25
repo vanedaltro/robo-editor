@@ -7,6 +7,7 @@ mod drawing;
 pub mod keys;
 mod pen;
 mod scene;
+pub mod simulate;
 mod text;
 
 use crate::actions;
@@ -20,6 +21,7 @@ use keys::Tool;
 use solder_core::schematic::draw::{self, Drawn};
 use solder_core::schematic::edit::{Hit, Ids};
 use solder_core::schematic::{Editor, Point, Schematic, examples, pt};
+use solder_core::spice::Simulator;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -43,13 +45,15 @@ pub struct Doc {
     /// The drawing of this revision and sheet.
     drawn: Option<(u64, usize, Arc<Vec<Drawn>>)>,
     pub code: text::Side,
+    pub done: Option<simulate::Done>,
+    allowed: simulate::Allowed,
 }
 
 impl Doc {
     fn new(path: PathBuf, schematic: Schematic, on_disk: Option<String>) -> Self {
         let ed = Editor::new(schematic);
         let saved = ed.schematic().clone();
-        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None, code: Default::default() };
+        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None, code: Default::default(), done: None, allowed: Default::default() };
         doc.start();
         doc
     }
@@ -126,10 +130,17 @@ pub struct Desk {
     pub pane: Pane,
     /// Shows the code beside the drawing.
     beside: bool,
+    /// Another one can be put here, as the tests do.
+    pub simulator: Arc<dyn Simulator>,
+    pub run: Option<simulate::Run>,
+    /// 1 shows voltages at rest in the drawing, 2 also currents.
+    rest: u8,
     /// What was copied, also for another drawing.
     clip: String,
     plain: bool,
     find: String,
+    /// The mistake shown last, and where that was.
+    fault: Option<(usize, (usize, Point))>,
     /// Where the mouse went down, with what is there.
     pressed: Option<(Point, Option<Hit>)>,
     pub clicked: Option<(Point, Instant)>,
@@ -137,7 +148,7 @@ pub struct Desk {
 
 impl Default for Desk {
     fn default() -> Self {
-        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), code: WidgetHandle::new(Default::default()), pane: Pane::Drawing, beside: true, clip: String::new(), plain: false, find: String::new(), pressed: None, clicked: None }
+        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), code: WidgetHandle::new(Default::default()), pane: Pane::Drawing, beside: true, simulator: solder_core::spice::builtin(), run: None, rest: 1, clip: String::new(), plain: false, find: String::new(), fault: None, pressed: None, clicked: None }
     }
 }
 
@@ -450,7 +461,7 @@ impl App {
     }
 
     fn show_drawing(&mut self) {
-        let (mono, plain) = (self.screens.dots, self.desk.plain);
+        let (mono, plain, rest) = (self.screens.dots, self.desk.plain, self.desk.rest);
         let words = self.schematic_info().iter().map(|s| s.0.as_str()).collect::<String>();
         let Some(doc) = self.desk.docs.get_mut(self.desk.at) else {
             return self.desk.drawing.update(|d| {
@@ -458,14 +469,14 @@ impl App {
                 (d.card, d.hint) = (None, "No schematic is open. Ctrl+P, \"New schematic\" makes one.".into());
             });
         };
-        let sheet = doc.ed.sheet_index();
-        let faults = doc.ed.findings().iter().filter(|f| f.sheet == sheet).filter_map(|f| Some((f.at?, f.severity))).collect();
+        let faults = simulate::faults(doc);
+        let readings = if rest > 0 && matches!(doc.tool, Tool::None) { doc.readings(rest > 1) } else { Vec::new() };
         let (drawn, ghost) = doc.picture();
         let empty = doc.ed.sheet().is_empty() && doc.card.is_none() && matches!(doc.tool, Tool::None);
         let card = doc.card.as_ref().map(|c| c.shown(doc.ed.library()));
         let corner = if let Tool::Box(from) = doc.tool { Some(from) } else { None };
         self.desk.drawing.update(|d| {
-            d.scene = scene::Scene { drawn, ghost, chosen: doc.ed.selection.clone(), cursor: doc.cursor, corner, faults, readings: Vec::new(), mono, plain };
+            d.scene = scene::Scene { drawn, ghost, chosen: doc.ed.selection.clone(), cursor: doc.cursor, corner, faults, readings, mono, plain };
             d.card = card;
             d.hint = if empty { "This sheet is empty.\na adds a part: type 10k, 100n, npn or V sin, then Enter.\nw draws a wire, ? shows all keys.".into() } else { String::new() };
             d.words = words;
@@ -481,6 +492,7 @@ impl App {
         if let Some(text) = doc.tool_text() {
             return vec![(text, view::COPPER)];
         }
+        let rest = doc.ed.selection.first().copied().filter(|_| doc.ed.selection.len() == 1).and_then(|id| doc.at_rest(id));
         let mut out = Vec::new();
         let (at, sheet) = (doc.cursor, doc.ed.sheet_index());
         let hits = doc.ed.hits(at.x as f32, at.y as f32, 0.3);
@@ -500,6 +512,9 @@ impl App {
             let caption = symbol.map(|s| s.caption(p)).unwrap_or_default();
             out.push((format!("{} {} ", p.name, symbol.map_or(p.symbol.as_str(), |s| &s.name)), view::COPPER));
             out.push((format!("{caption}  "), SILK));
+            if let Some(rest) = rest {
+                out.push((format!("{rest}  "), scene::READING));
+            }
             if let Some(Hit::Pin { pin, .. }) = hits.iter().find(|h| matches!(h, Hit::Pin { part, .. } if *part == p.id)) {
                 out.push((format!("pin {}  ", symbol.map_or("", |s| &s.pins[*pin].name)), SILK));
             }

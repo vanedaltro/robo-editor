@@ -1,5 +1,6 @@
 use super::*;
 use solder_core::schematic::{Schematic, pt};
+use solder_core::spice;
 
 impl Bench {
     /// A project with one of the examples open.
@@ -298,4 +299,140 @@ fn a_small_terminal_shows_one_pane_at_a_time() {
             b.key(KeySymbol::Escape);
         }
     }
+}
+
+/// Says what a real one would, without one.
+struct Fake(std::sync::Mutex<Vec<spice::Job>>);
+
+impl spice::Simulator for Fake {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+    fn check(&self) -> Result<String, spice::Unavailable> {
+        Ok("1".into())
+    }
+    fn run(&self, job: &spice::Job, progress: &(dyn Fn(spice::Progress) + Sync), stop: &spice::Stop) -> Result<spice::Results, spice::Failure> {
+        self.0.lock().unwrap().push(job.clone());
+        progress(spice::Progress { done: 0.4, what: ".tran".into() });
+        if job.text.contains("nowhere") {
+            return Err(spice::Failure::Unavailable(spice::Unavailable { what: "This needs fake".into(), install: "Install it with: brew install fake".into() }));
+        }
+        if job.text.contains("wait") {
+            while !stop.asked() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            return Err(spice::Failure::Stopped);
+        }
+        let deck = spice::deck::prepare(&job.text, &job.folder, job.trust);
+        let real = |name: &str, unit: &str, x: f64| spice::Vector { name: name.into(), unit: unit.into(), data: spice::Data::Real(vec![x]) };
+        let vectors = vec![real("v(in)", "V", 0.), real("v(out)", "V", 2.5), real("@r1[i]", "A", 0.001)];
+        let op = spice::Plot { kind: spice::PlotKind::Op, title: ".op".into(), step: Vec::new(), axis: None, vectors };
+        Ok(spice::Results { plots: vec![op], problems: deck.problems, log: String::new() })
+    }
+}
+
+fn simulate(b: &mut Bench) {
+    b.key(KeySymbol::Function(5));
+    b.wait(60, |app| app.desk.run.is_none());
+}
+
+#[test]
+fn a_circuit_from_somebody_else_asks_before_it_starts_programs() {
+    let mut b = Bench::schematic("rc-low-pass", 120, 40);
+    let fake = Arc::new(Fake(Mutex::new(Vec::new())));
+    b.app.desk.simulator = fake.clone();
+    simulate(&mut b);
+    assert!(b.app.status.as_ref().is_some_and(|s| s.0.starts_with("Simulated")), "{:?}", b.app.status);
+    assert!(b.screen().contains("2.5V"), "{}", b.screen());
+
+    b.doc().ed.place_directive(".control\nshell touch /tmp/harm\n.endc", pt(0, 12));
+    simulate(&mut b);
+    b.settle();
+    let screen = b.screen();
+    assert!(screen.contains("start programs?") && screen.contains("| shell touch /tmp/harm"), "{screen}");
+    b.shoot("question");
+    // A key that was meant for something else is no answer.
+    b.keys("y");
+    assert_eq!(fake.0.lock().unwrap().len(), 2);
+    b.keys("n");
+    assert!(!b.screen().contains("start programs?"));
+    assert!(fake.0.lock().unwrap().iter().all(|j| !j.trust.programs));
+
+    simulate(&mut b);
+    b.settle();
+    std::thread::sleep(crate::assistant::PAUSE);
+    b.keys("y");
+    b.wait(60, |app| app.desk.run.is_none());
+    let trust = |f: &Fake| f.0.lock().unwrap().last().unwrap().trust;
+    assert!(trust(&fake).programs && !trust(&fake).files);
+    // A value is harmless, another command is not.
+    b.go("R1");
+    let id = *b.doc().ed.selection.first().unwrap();
+    b.doc().ed.set(id, "value", "47k");
+    simulate(&mut b);
+    assert!(trust(&fake).programs);
+    b.doc().ed.place_directive(".control\nshell touch /tmp/other\n.endc", pt(0, 16));
+    simulate(&mut b);
+    assert!(!trust(&fake).programs, "what was not shown is not allowed");
+    b.settle();
+    assert!(b.screen().contains("/tmp/other"), "{}", b.screen());
+    b.key(KeySymbol::Escape);
+    // Nothing of it is in the file.
+    b.control('s');
+    let saved = std::fs::read_to_string(b.doc().path.clone()).unwrap();
+    assert!(!saved.to_lowercase().contains("trust") && !saved.contains("allow"));
+}
+
+#[test]
+fn a_simulation_can_be_stopped_and_a_missing_simulator_is_explained() {
+    let mut b = Bench::schematic("rc-low-pass", 120, 40);
+    b.app.desk.simulator = Arc::new(Fake(Mutex::new(Vec::new())));
+    b.doc().ed.place_directive(".param wait=1", pt(0, 12));
+    b.key(KeySymbol::Function(5));
+    std::thread::sleep(Duration::from_millis(50));
+    b.settle();
+    assert!(b.screen().contains("Simulating 40%"), "{}", b.screen());
+    b.key(KeySymbol::Function(5));
+    b.wait(5, |app| app.desk.run.is_none());
+    assert!(b.app.status.as_ref().is_some_and(|s| s.0.contains("stopped")));
+
+    b.doc().ed.place_directive(".param nowhere=1", pt(0, 16));
+    simulate(&mut b);
+    b.shoot("missing");
+    assert!(b.screen().contains("brew install fake"), "{}", b.screen());
+    b.key(KeySymbol::Escape);
+    b.keys("r");
+    assert!(b.doc().dirty(), "everything else goes on");
+}
+
+#[test]
+fn the_amplifier_is_simulated_with_ngspice() {
+    if spice::builtin().check().is_err() {
+        println!("skipped: ngspice is not installed. SOLDER_NGSPICE can name it.");
+        return;
+    }
+    let mut b = Bench::schematic("amplifier", 120, 40);
+    simulate(&mut b);
+    b.settle();
+    b.shoot("rest");
+    b.keys("V");
+    b.shoot("rest2");
+    let screen = b.screen();
+    assert!(screen.contains("12V"), "{screen}");
+    // Values belong to the circuit that was simulated.
+    b.go("R1");
+    let r1 = *b.doc().ed.selection.first().unwrap();
+    b.key(KeySymbol::Enter);
+    b.keys("+{nope}");
+    b.key(KeySymbol::Enter);
+    b.settle();
+    assert!(!b.screen().contains("12V"), "{}", b.screen());
+    simulate(&mut b);
+    b.settle();
+    b.shoot("wrong");
+    // The mistake is in the list, and leads to the part.
+    b.keys("0");
+    b.go("C3");
+    b.keys("f");
+    assert_eq!(b.doc().ed.selection.iter().copied().collect::<Vec<_>>(), [r1], "{:?}", b.app.status);
 }

@@ -91,6 +91,8 @@ pub enum Card {
     Form { id: u32, title: String, entries: Vec<Entry>, at: usize },
     /// The analyses. A line that is being typed is in `line`.
     Analyses { all: Vec<(bool, String)>, at: usize, line: Option<Line>, wrong: Option<String> },
+    /// Something to read, such as how to install the simulator.
+    Read { title: String, text: String },
     /// The keys, from this row on.
     Help(usize),
 }
@@ -260,6 +262,10 @@ impl Card {
                 let title = if line.is_some() { "Enter takes the line, Esc drops it" } else { "Analyses: Space on/off, e edit, a add, d delete" };
                 Shown { title: title.into(), rows, at: *at, reads: all.is_empty() }
             }
+            Card::Read { title, text } => {
+                let rows = text.lines().flat_map(|l| crate::assistant::wrap(l, 56)).map(|left| Row { left, ..Row::default() }).collect();
+                Shown { title: title.clone(), rows, at: 0, reads: true }
+            }
             Card::Help(top) => {
                 let rows = HELP.iter().skip(*top).map(|(k, what)| Row { left: format!("{k:<14}{what}"), ..Row::default() }).collect();
                 Shown { title: "Keys. Up and Down for more, Esc closes".into(), rows, at: 0, reads: true }
@@ -328,6 +334,7 @@ impl Card {
                     _ => {}
                 }
             }
+            Card::Read { .. } => return None,
             Card::Help(top) => match key {
                 KeySymbol::Up => *top = top.saturating_sub(1),
                 KeySymbol::Down => *top = (*top + 1).min(HELP.len() - 1),

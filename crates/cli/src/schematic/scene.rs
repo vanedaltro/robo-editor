@@ -14,7 +14,7 @@ use termite::Color;
 const SYMBOL: Color = Color::Rgb(0xf0, 0xa0, 0x75);
 const CHOSEN: Color = Color::Rgb(0x6a, 0x4a, 0x12);
 const FAR: Color = Color::Rgb(0x3a, 0x50, 0x46);
-const READING: Color = Color::Rgb(0xc3, 0x9b, 0xf0);
+pub const READING: Color = Color::Rgb(0xc3, 0x9b, 0xf0);
 
 /// Everything that is drawn. The app fills it before each frame.
 #[derive(Clone, Default)]
@@ -99,8 +99,8 @@ impl Scene {
         for (x, y, text) in &self.readings {
             let (x, y) = pen.cell(*x, *y);
             let long = text.chars().count() as i32;
-            let ways = [(0, -1), (0, 1), (2, -1), (-long, -1), (2, 1), (-long, 1), (0, -2), (0, 2)];
-            let (dx, dy) = ways.into_iter().min_by_key(|(dx, dy)| pen.cost(x + dx, y + dy, long)).unwrap_or_default();
+            let ways = [(0, 0), (1, 0), (0, -1), (0, 1), (2, -1), (-long, -1), (2, 1), (-long, 1), (0, -2), (0, 2)];
+            let (dx, dy) = ways.into_iter().min_by_key(|(dx, dy)| pen.cost(x + dx - 1, y + dy, long + 2)).unwrap_or_default();
             pen.text(x + dx, y + dy, text, Look { back: None, ..Look::new(READING) });
         }
         for (at, severity) in &self.faults {

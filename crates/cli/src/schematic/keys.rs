@@ -11,7 +11,7 @@ use solder_core::schematic::draw::{self, Drawn};
 use solder_core::schematic::edit::{self, Hit};
 use solder_core::schematic::route::Router;
 use solder_core::schematic::typed::Thing;
-use solder_core::schematic::{Label, LabelKind, Part, Point, Setup, Sheet, Wire, pt};
+use solder_core::schematic::{Finding, Label, LabelKind, Part, Point, Setup, Sheet, Wire, pt};
 use solder_core::spice::Analysis;
 use std::sync::Arc;
 use termite::widget_api::WidgetInput;
@@ -71,7 +71,7 @@ impl Doc {
                 Card::Add { .. } => "Type a value, a part or a name: 10k, 100n, npn, V sin 5 1k, gnd, +5V, net out, .param r=1k, \"note".into(),
                 Card::Form { .. } => "Up and Down choose, Enter takes all of it over, Esc drops it. Empty means the usual value.".into(),
                 Card::Analyses { .. } => "F5 simulates those that are on.".into(),
-                Card::Help(_) => return None,
+                Card::Help(_) | Card::Read { .. } => return None,
             },
             Tool::Wire { .. } => "Wire: Enter sets a corner, or ends it at a pin or wire. Tab goes to the next pin, Space turns the corner, Esc stops.".into(),
             Tool::Place { thing: Thing::Part { .. }, part } => format!("{}: Enter puts it here, r rotates, x mirrors, Esc stops. On a wire it goes into the wire.", part.name),
@@ -364,6 +364,7 @@ impl App {
             'f' => self.next_finding(),
             'F' => return self.list_findings(session),
             'A' => doc.card = Some(Card::analyses(&doc.ed.schematic().analyses)),
+            'V' => self.next_readings(),
             't' => return self.toggle_code(session),
             '?' => doc.card = Some(Card::Help(0)),
             _ => {}
@@ -715,16 +716,29 @@ impl App {
         let Some(doc) = self.desk.doc() else { return };
         let all = doc.ed.findings();
         let here = (doc.ed.sheet_index(), doc.cursor);
-        let now = all.iter().position(|f| f.at.is_some_and(|at| (f.sheet, at) == here)).map_or(0, |i| i + 1);
-        if all.is_empty() {
+        let count = all.len() + doc.problems().len();
+        if count == 0 {
             return self.say("No mistakes found.", Tone::Success);
         }
-        self.show_finding(now % all.len());
+        // Goes on from the last one, and starts anew from anywhere else.
+        let next = match self.desk.fault {
+            Some((i, at)) if at == here => (i + 1) % count,
+            _ => all.iter().position(|f| f.at.is_some_and(|at| (f.sheet, at) == here)).map_or(0, |i| (i + 1) % count),
+        };
+        self.show_finding(next);
     }
 
     pub fn show_finding(&mut self, ix: usize) {
         self.desk.drawing.read(|d| d.follow());
-        let Some(f) = self.desk.doc().and_then(|d| d.ed.findings().get(ix).cloned()) else { return };
+        let all = self.desk.doc().map(|d| d.ed.findings()).unwrap_or_default();
+        match all.get(ix) {
+            Some(f) => self.go_to_finding(f.clone()),
+            None => self.show_problem(ix - all.len()),
+        }
+        self.desk.fault = self.desk.doc().map(|d| (ix, (d.ed.sheet_index(), d.cursor)));
+    }
+
+    fn go_to_finding(&mut self, f: Finding) {
         self.open_sheet(f.sheet);
         let Some(doc) = self.desk.doc() else { return };
         doc.held = false;
@@ -737,12 +751,14 @@ impl App {
     pub fn list_findings(&mut self, session: &mut Session) -> Result<()> {
         let Some(doc) = self.desk.doc() else { return Ok(()) };
         let all = doc.ed.findings();
-        if all.is_empty() {
+        let more = doc.problems();
+        if all.is_empty() && more.is_empty() {
             self.say("No mistakes found.", Tone::Success);
             return Ok(());
         }
         let word = |s| if s == Severity::Error { "error" } else { "warning" };
-        let items = all.iter().enumerate().map(|(i, f)| Item::new(f.message.clone(), word(f.severity), Pick::Finding(i))).collect();
+        let lines = all.iter().map(|f| (&f.message, f.severity)).chain(more.iter().map(|(p, _)| (&p.message, p.severity)));
+        let items = lines.enumerate().map(|(i, (m, s))| Item::new(m.clone(), word(s), Pick::Finding(i))).collect();
         self.pick("Mistakes", items, session)
     }
 
@@ -854,13 +870,14 @@ impl App {
         let Some(doc) = docs.get(*at) else { return vec![("^P", "Commands"), ("F2", "Code")] };
         if self.desk.pane == Pane::Code {
             let back = if doc.code.waits() { "Old text" } else { "Drawing" };
-            return vec![("type", "Change values"), ("Tab", "Next value"), ("^Z", "Undo"), ("Esc", back), ("^S", "Save")];
+            return vec![("type", "Change values"), ("Tab", "Next value"), ("^Z", "Undo"), ("Esc", back), ("^S", "Save"), ("F5", "Simulate")];
         }
         match (&doc.card, &doc.tool) {
             (Some(Card::Add { .. }), _) => vec![("type", "10k, npn .."), ("↑↓", "Choose"), ("Enter", "Take"), ("Esc", "Close")],
             (Some(Card::Form { .. }), _) => vec![("↑↓", "Field"), ("←→", "Choice"), ("Enter", "Take over"), ("Esc", "Drop")],
             (Some(Card::Analyses { line: Some(_), .. }), _) => vec![("Enter", "Take the line"), ("Esc", "Drop")],
             (Some(Card::Analyses { .. }), _) => vec![("Space", "On or off"), ("a", "Add"), ("e", "Edit"), ("d", "Delete"), ("Esc", "Close")],
+            (Some(Card::Read { .. }), _) => vec![("Esc", "Close")],
             (Some(Card::Help(_)), _) => vec![("↑↓", "More"), ("Esc", "Close")],
             (_, Tool::Wire { .. }) => vec![("Enter", "Corner or end"), ("Tab", "Next pin"), ("Space", "Other way"), ("Esc", "Stop")],
             (_, Tool::Place { .. }) => vec![("Enter", "Put here"), ("r", "Rotate"), ("x", "Mirror"), ("Esc", "Stop")],
@@ -868,7 +885,7 @@ impl App {
             (_, Tool::Box(_)) => vec![("Enter", "Choose"), ("Esc", "Stop")],
             _ => {
                 let part = !doc.ed.selection.is_empty();
-                let mut keys = vec![("?", "Keys"), ("a", "Add"), ("w", "Wire")];
+                let mut keys = vec![("?", "Keys"), ("a", "Add"), ("w", "Wire"), ("F5", "Simulate")];
                 if part {
                     keys.extend([("e", "Values"), ("m", "Move"), ("r", "Rotate"), ("d", "Delete")]);
                 }

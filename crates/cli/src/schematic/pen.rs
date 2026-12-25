@@ -264,7 +264,7 @@ impl Pen {
                 return 0;
             }
             let c = &self.cells[(y * self.wide + x) as usize];
-            if c.text { 20 } else if c.sign.is_some() && !c.under { 8 } else { u32::from(c.line | c.dots != 0) * 4 }
+            if c.text { 20 } else if c.sign.is_some() && !c.under { 30 } else { u32::from(c.line | c.dots != 0) * 4 }
         }).sum()
     }
 
