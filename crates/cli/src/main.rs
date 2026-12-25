@@ -4,6 +4,7 @@
 mod actions;
 mod ai;
 mod app;
+mod assistant;
 mod batch;
 mod canvas;
 mod circuit;
@@ -170,8 +171,10 @@ fn main() -> ExitCode {
 
 fn run(args: Args) -> Result<bool> {
     let Some(command) = args.command else {
+        // First, while there is one thread and nothing has been opened.
+        let start = assistant::Start::begin();
         let project = open(args.folder.unwrap_or_else(|| ".".into()))?;
-        app::run(project, args.port)?;
+        app::run(project, args.port, start)?;
         return Ok(true);
     };
     match command {

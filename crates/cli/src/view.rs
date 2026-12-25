@@ -28,10 +28,15 @@ pub const SLIDERS: u64 = 207;
 pub const SCOPE: u64 = 208;
 pub const PICKER: u64 = 209;
 pub const DEBUGGER: u64 = 210;
+/// The assistant asks before it does something.
+pub const QUESTION: u64 = 211;
+const TALK: u64 = 212;
 pub const OFFERS: u64 = 240;
 pub const ITEMS: u64 = 1_000;
 pub const PATHS: u64 = 100_000;
 pub const INPUTS: u64 = 1_000_000;
+/// Fields to ask the assistant in.
+pub const QUESTIONS: u64 = 1_500_000;
 pub const EDITORS: u64 = 2_000_000;
 
 pub const COPPER: Color = Color::Rgb(0xe3, 0xb0, 0x62);
@@ -182,6 +187,7 @@ pub fn panel_focus(app: &App) -> Option<u64> {
         Panel::Scope => Some(SCOPE),
         Panel::Tune if !app.knobs.is_empty() => Some(SLIDERS),
         Panel::Debug => Some(DEBUGGER),
+        Panel::Ask => Some(app.assistant.field),
         _ => None,
     }
 }
@@ -211,7 +217,7 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
     )
     .with_id("app");
     // Always in layers, so that opening the list does not mount the editor anew.
-    let root = Node::layers(14, screen, app.popup.layer(app.width, app.height).into_iter().collect());
+    let root = Node::layers(14, screen, app.layer().into_iter().collect());
     let had_bench = session.widget(BENCH).is_some();
     let editor = app.buffers.get(app.active).map(|b| b.key).filter(|k| app.view == View::Code && session.widget(*k).is_none());
     session.submit(root)?;
@@ -233,6 +239,7 @@ fn follow(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let (key, log): (u64, &Log) = match app.panel {
         Panel::Output => (OUTPUT, &app.output),
         Panel::Monitor => (MONITOR, &app.monitor),
+        Panel::Ask => (TALK, &app.talked),
         _ => {
             app.shown = None;
             return Ok(());
@@ -331,6 +338,7 @@ fn tabs(app: &App) -> Node {
         let label = match p {
             Panel::Problems if app.problems.is_empty() => "Problems".into(),
             Panel::Problems => format!("Problems {}", app.problems.len()),
+            Panel::Ask if app.assistant.waits() => "Ask !".into(),
             p => format!("{p:?}"),
         };
         let key = TABS + i as u64;
@@ -401,6 +409,12 @@ fn panel(app: &App) -> Node {
             field.placeholder = "Type a line to send, such as kp=1.5".into();
             let input = Node::widget(app.input, Widget::editor(field, 1)).with_class("field");
             Node::column(7, vec![log(MONITOR), input]).with_class("fill")
+        }
+        Panel::Ask => {
+            let mut field = Editor::new(EditMode::Field, app.assistant.draft.as_str());
+            field.placeholder = app.assistant.placeholder();
+            let input = Node::widget(app.assistant.field, Widget::editor(field, 1)).with_class("field");
+            Node::column(7, vec![log(TALK), input]).with_class("fill")
         }
         Panel::Plot => plot(app),
         Panel::Scope => {
@@ -541,6 +555,13 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
         Some(OFFERS) => vec![("↑↓", "Choose"), ("Enter", "Insert"), ("Esc", "Cancel")],
         Some(PICKER) => vec![("type", "Search"), ("↑↓", "Choose"), ("Enter", "Take"), ("Esc", "Cancel")],
         Some(DEBUGGER) => app.debug_hints(),
+        Some(QUESTION) => vec![("y", "Yes"), ("n", "No"), ("↑↓", "Scroll")],
+        Some(k) if k == app.assistant.field => {
+            let mut keys = vec![("Enter", "Ask")];
+            keys.extend(app.assistant.is_working().then_some(("Alt+S", "Stop")));
+            keys.extend([("^P", "Commands"), ("Esc", "Editor"), ("F6", "Panel")]);
+            keys
+        }
         Some(CIRCUIT) => app.circuit_hints(),
         Some(SCOPE) => app.scope_hints(),
         Some(SLIDERS) => vec![

@@ -1,4 +1,5 @@
 mod commands;
+mod assistant;
 mod editor;
 
 use crate::app::{App, Panel, View, press, press_with};

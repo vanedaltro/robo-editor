@@ -49,6 +49,11 @@ pub const STEP_OUT: u64 = 54;
 pub const PAUSE: u64 = 55;
 pub const STOP_DEBUG: u64 = 56;
 pub const WATCH: u64 = 57;
+pub const ASK: u64 = 60;
+pub const ASK_PROBLEM: u64 = 61;
+pub const STOP_ASK: u64 = 62;
+pub const NEW_TALK: u64 = 63;
+pub const UNDO_ASK: u64 = 64;
 
 type Key = (KeySymbol, Modifiers);
 
@@ -91,6 +96,11 @@ pub fn all() -> Vec<Action> {
         a(PAUSE, "Debug: pause", "", &[]),
         a(WATCH, "Debug: watch a value", "", &[]),
         a(STOP_DEBUG, "Debug: end", "", &[]),
+        a(ASK, "Assistant: ask, or answer its question", "Alt+A", &[alt('a')]),
+        a(ASK_PROBLEM, "Assistant: explain the problem on this line", "", &[]),
+        a(STOP_ASK, "Assistant: stop", "Alt+S", &[alt('s')]),
+        a(NEW_TALK, "Assistant: new conversation", "", &[]),
+        a(UNDO_ASK, "Assistant: take back its last change", "", &[]),
         a(OPEN_FILE, "Open a file of the project by name", "Ctrl+O", &[control('o')]),
         a(NEXT_FILE, "Next open file", "F4", &[function(4)]),
         a(CLOSE_FILE, "Close this file", "Ctrl+W", &[control('w')]),

@@ -1,5 +1,6 @@
 //! Another board, a new project and the ones opened before, without leaving the editor.
 
+use crate::assistant::Assistant;
 use crate::app::{App, Connection, Prompt, Tone};
 use crate::batch;
 use crate::picker::{Item, Pick};
@@ -160,6 +161,11 @@ pub fn switch(app: &mut App, folder: &Path, session: &mut Session) -> Result<()>
     new.remembers = app.remembers;
     app.wipe_marks(session)?;
     let language = app.language.running();
+    app.assistant.leave();
+    let mut assistant = Assistant::new(app.assistant.start.clone(), app.assistant.file.clone());
+    // Its fields too.
+    (assistant.store, assistant.field) = (app.assistant.store.clone(), app.assistant.field + 1);
+    new.assistant = assistant;
     *app = new;
     if language {
         app.start_language();

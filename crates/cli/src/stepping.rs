@@ -260,7 +260,7 @@ impl App {
                 self.output.push(format!("$ {}", plan.debugger.display()), Tone::Command);
                 self.output.push("Writing the program to the board and connecting the debugger.", Tone::Hint);
                 let send = self.sender(2, Incoming::Debugger);
-                Debugger::start(&plan.debugger, &plan.root, breakpoints, watches, send)
+                Debugger::start_with(&self.assistant.start.rest.kept.clone(), &plan.debugger, &plan.root, breakpoints, watches, send)
             }
             Planned::Simulated(plan) => {
                 let Some(circuit) = self.circuit.clone() else {

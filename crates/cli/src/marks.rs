@@ -88,7 +88,7 @@ fn paint(foreground: Color, background: Color, bold: bool) -> Style {
     style
 }
 
-fn width(text: &str) -> usize {
+pub fn width(text: &str) -> usize {
     str_width(text, WidthProfile::default())
 }
 
@@ -117,7 +117,7 @@ impl App {
         let problems: Vec<_> = self.problems.iter().filter(about).collect();
         let (text, area) = (e.editor.value(), view::text_area(self));
         let (margin, left, top) = (margin(text), e.scroll_x as i32, e.scroll_y as usize);
-        let popup = self.popup.layer(self.width, self.height).map(|l| Rect::new(l.x as i32, l.y as i32, l.size.columns, l.size.rows));
+        let popup = self.layer().map(|l| Rect::new(l.x as i32, l.y as i32, l.size.columns, l.size.rows));
         let mut out = Vec::new();
         let mut put = |x: i32, y: i32, text: String, style: Style| {
             let bounds = Rect::new(area.x + x, area.y + y, width(&text) as u16, 1);

@@ -131,7 +131,7 @@ impl App {
         self.language = Language::default();
         let (tx, rx) = channel();
         let events = tx.clone();
-        self.language.client = Some(Client::start(self.project.clone(), move |e| drop(events.send(Answer::Event(e)))));
+        self.language.client = Some(Client::start_for_builds_with(self.assistant.start.rest.kept.clone(), self.project.clone(), move |e| drop(events.send(Answer::Event(e)))));
         self.language.channel = Some((tx, rx));
         for ix in 0..self.buffers.len() {
             self.language.sync(&self.buffers[ix].path, &self.text(ix, None));

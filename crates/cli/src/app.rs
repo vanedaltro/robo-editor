@@ -1,6 +1,7 @@
 //! State and behaviour of the interactive editor.
 
 use crate::actions;
+use crate::assistant::{self, Assistant};
 use crate::batch::{self, Problem};
 use crate::circuit::Sheet;
 use crate::knobs::{Knob, Sliders};
@@ -32,7 +33,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use termite::widget_api::WidgetHandle;
 use termite::{
-    EditEvent, EditMode, Editor, Event as Outcome, InputModes, InteractionInput, KeyPhase, KeySymbol, Modifiers, PointerKind, Session,
+    EditEvent, EditMode, Editor, Event as Outcome, InputModes, InteractionInput, KeyPhase, KeySymbol, Layer, Modifiers, PointerKind, Session,
     SessionOptions, Size, Theme, WidgetOutcome,
 };
 
@@ -53,11 +54,12 @@ pub enum Panel {
     Bench,
     Tune,
     Debug,
+    Ask,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 8] =
-        [Panel::Problems, Panel::Output, Panel::Monitor, Panel::Plot, Panel::Scope, Panel::Bench, Panel::Tune, Panel::Debug];
+    pub const ALL: [Panel; 9] =
+        [Panel::Problems, Panel::Output, Panel::Monitor, Panel::Plot, Panel::Scope, Panel::Bench, Panel::Tune, Panel::Debug, Panel::Ask];
 }
 
 /// What fills the screen above the panel.
@@ -88,7 +90,7 @@ pub struct Log {
 }
 
 impl Log {
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.lines.clear();
         self.cleared += 1;
     }
@@ -157,6 +159,7 @@ pub enum Incoming {
     Simulation(sim::Event),
     Planned(Result<Planned, debug::Unavailable>),
     Debugger(debug::Event),
+    Assistant(assistant::Say),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,10 +202,15 @@ pub struct App {
     pub active: usize,
     pub panel: Panel,
     pub report: Report,
-    compiler: Vec<Diagnostic>,
+    pub compiler: Vec<Diagnostic>,
     pub problems: Vec<Problem>,
     pub output: Log,
     pub monitor: Log,
+    /// Lines of the monitor before this connection.
+    pub begun: usize,
+    /// The conversation with the assistant.
+    pub talked: Log,
+    pub assistant: Assistant,
     pub telemetry: Telemetry,
     pub job: Option<Job>,
     pub link: Option<Connection>,
@@ -242,7 +250,7 @@ pub struct App {
     /// What the mounted log shows: its panel, how often it was cleared, and the line count.
     pub shown: Option<(Panel, usize, usize)>,
     /// Number of the running job or connection; older events are dropped.
-    epoch: [usize; 3],
+    epoch: [usize; 4],
     tx: Sender<(Instant, usize, Incoming)>,
     rx: Receiver<(Instant, usize, Incoming)>,
     pub changed_at: Option<Instant>,
@@ -263,8 +271,12 @@ pub fn press_with(key: KeySymbol, modifiers: Modifiers) -> InteractionInput {
     InteractionInput::Key { key, phase: KeyPhase::Press, modifiers }
 }
 
-pub fn run(project: Project, port: Option<String>) -> Result<()> {
+pub fn run(project: Project, port: Option<String>, start: assistant::Start) -> Result<()> {
     let mut app = App::new(project, port)?;
+    if !start.rest.lost.is_empty() {
+        app.output.push(format!("Too long to pass on from your environment: {}.", start.rest.lost.join(", ")), Tone::Hint);
+    }
+    app.assistant = Assistant::of_user(start);
     app.start_language();
     app.remembers = true;
     app.remember();
@@ -279,6 +291,7 @@ pub fn run(project: Project, port: Option<String>) -> Result<()> {
     // Stop the sketch and free the port before the terminal is restored.
     app.disconnect();
     app.debugging_over();
+    app.assistant.leave();
     let left = app.end_job();
     let closed = session.close();
     // After a lost connection there is nobody to read this, which is no error.
@@ -333,6 +346,9 @@ impl App {
             problems: Vec::new(),
             output: Log::default(),
             monitor: Log::default(),
+            begun: 0,
+            talked: Log::default(),
+            assistant: Assistant::new(Default::default(), None),
             telemetry: Telemetry::new(POINTS),
             job: None,
             link: None,
@@ -364,7 +380,7 @@ impl App {
             next_key: view::EDITORS,
             input: view::INPUTS,
             shown: None,
-            epoch: [0; 3],
+            epoch: [0; 4],
             tx,
             rx,
             changed_at: None,
@@ -382,6 +398,11 @@ impl App {
         }
         app.analyze(None);
         Ok(app)
+    }
+
+    /// What lies over the screen: a question first, or a list to choose from.
+    pub fn layer(&self) -> Option<Layer> {
+        self.assistant.layer(self.width, self.height).or_else(|| self.popup.layer(self.width, self.height))
     }
 
     pub fn show(&mut self, session: &mut Session) -> Result<()> {
@@ -569,7 +590,7 @@ impl App {
     }
 
     /// Returns whether the file is safely on disk.
-    fn save(&mut self, ix: usize, session: &Session) -> bool {
+    pub fn save(&mut self, ix: usize, session: &Session) -> bool {
         let text = self.text(ix, Some(session));
         let b = &self.buffers[ix];
         let path = b.path.clone();
@@ -735,6 +756,9 @@ impl App {
             self.confirm = None;
         }
         self.close_picker(session)?;
+        if !matches!(action, actions::ASK | actions::STOP_ASK) {
+            self.put_aside(session)?;
+        }
         if !self.language.offers.is_empty() {
             // The list had the focus, which would otherwise fall to the file tree.
             self.language.offers.clear();
@@ -829,6 +853,11 @@ impl App {
             actions::PAUSE => self.step(Command::Pause),
             actions::STOP_DEBUG => self.stop_debugging(),
             actions::WATCH => self.ask(Prompt::Watch, session)?,
+            actions::ASK => self.show_assistant(session)?,
+            actions::ASK_PROBLEM => self.ask_about_problem(session)?,
+            actions::STOP_ASK => self.stop_assistant(session)?,
+            actions::NEW_TALK => self.new_conversation(session)?,
+            actions::UNDO_ASK => self.undo_assistant(session)?,
             actions::RAISE => self.adjust(0.05, session),
             actions::LOWER => self.adjust(-0.05, session),
             actions::NEXT_VALUE => {
@@ -929,6 +958,7 @@ impl App {
                         None => {}
                     }
                 }
+                _ if key == self.assistant.field => self.ask_assistant(&text, session)?,
                 _ => {
                     match &self.link {
                         Some(Connection::Serial(l)) => l.send(&text),
@@ -986,6 +1016,7 @@ impl App {
                 session.copy_to_clipboard(text)?;
             }
             WidgetOutcome::CustomMessage { .. } if key == view::PICKER => self.picker_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::QUESTION => self.question_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::DEBUGGER => self.debug_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::CIRCUIT => self.circuit_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SLIDERS => self.slider_input(session)?,
@@ -1219,7 +1250,7 @@ impl App {
             self.language.build_starts();
         }
         let send = self.sender(0, Incoming::Tool);
-        let running = toolchain::run(steps, dir, send);
+        let running = self.run_tools(steps, &dir, send);
         self.job = Some(Job { task, label, progress: None, started: Instant::now(), running, written: Flashing::default() });
     }
 
@@ -1278,6 +1309,7 @@ impl App {
         self.warned.clear();
         self.pressed.clear();
         self.opened_at = Instant::now();
+        self.begun = self.monitor.total;
         self.panel = Panel::Monitor;
     }
 
@@ -1348,11 +1380,16 @@ impl App {
             Incoming::Tool(_) => 0,
             Incoming::Serial(_) | Incoming::Simulation(_) => 1,
             Incoming::Planned(_) | Incoming::Debugger(_) => 2,
+            Incoming::Assistant(_) => 3,
         };
         if epoch != self.epoch[slot] {
+            if let Incoming::Assistant(assistant::Say::Result(tool, _, wrong)) = event {
+                self.changed_by(tool, wrong, session)?;
+            }
             return Ok(());
         }
         match event {
+            Incoming::Assistant(say) => self.on_assistant(say, session)?,
             Incoming::Planned(p) => self.on_planned(p, session)?,
             Incoming::Debugger(e) => self.on_debugger(e, session)?,
             Incoming::Tool(toolchain::Event::Line(l)) => self.on_output(l),
