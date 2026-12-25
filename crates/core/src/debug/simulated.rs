@@ -48,6 +48,7 @@ pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
     Ok(Plan { build, program, adapter, dialect, root: plan.dir, notes })
 }
 
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 const MISSING: Missing = Missing {
     tool: "A debugger for this computer",
     install: if cfg!(target_os = "macos") {
@@ -96,8 +97,9 @@ pub(crate) fn for_debugging(mut steps: Vec<Step>, program: &Path) -> (Vec<Step>,
 #[cfg(target_os = "macos")]
 fn adapter() -> Option<(Step, Dialect)> {
     // Not through xcrun, which opens a window when the tools are missing.
-    let chosen = crate::toolchain::command("xcode-select").arg("-p").stdin(Stdio::null()).output().ok();
-    let chosen = chosen.map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).unwrap_or_default();
+    let mut ask = crate::toolchain::command("xcode-select");
+    ask.arg("-p");
+    let chosen = crate::toolchain::answer(ask, PATIENCE).map(|o| PathBuf::from(o.trim())).unwrap_or_default();
     let at = ["usr/bin/lldb-dap", "Toolchains/XcodeDefault.xctoolchain/usr/bin/lldb-dap"].map(|p| chosen.join(p));
     let found = at.into_iter().chain(["/Library/Developer/CommandLineTools/usr/bin/lldb-dap".into()]).find(|p| p.is_absolute() && p.is_file());
     found.or_else(|| find(&["lldb-dap"], &[])).map(|p| (Step { program: p, args: Vec::new() }, Dialect::Lldb))
@@ -110,7 +112,7 @@ fn adapter() -> Option<(Step, Dialect)> {
         let mut ask = crate::toolchain::command(p);
         ask.args(["-nx", "-batch", "-ex", "python print(gdb.VERSION)"]);
         // Some that come with a compiler for Windows never answer.
-        crate::toolchain::answer(ask, std::time::Duration::from_secs(10)).is_some_and(|v| speaks(&v))
+        crate::toolchain::answer(ask, PATIENCE).is_some_and(|v| speaks(&v))
     });
     if let Some(program) = gdb {
         return Some((Step { program, args: ["-q", "-nx", "-i", "dap"].map(Into::into).into() }, Dialect::Gdb));
