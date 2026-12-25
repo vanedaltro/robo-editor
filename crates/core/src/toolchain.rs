@@ -231,6 +231,29 @@ pub(crate) fn kill_tree(pid: u32) {
     let _ = command("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
 }
 
+/// What a program prints when it is asked something short. `None` if it fails or does not
+/// answer in time: a broken installation can wait forever.
+pub(crate) fn answer(mut cmd: Command, patience: Duration) -> Option<String> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = out.read_to_end(&mut said);
+        let _ = tx.send(said);
+    });
+    let said = rx.recv_timeout(patience).ok();
+    if said.is_none() {
+        kill_tree(child.id());
+        let _ = child.kill();
+    }
+    let fine = child.wait().is_ok_and(|s| s.success());
+    said.filter(|_| fine).map(|s| String::from_utf8_lossy(&s).into_owned())
+}
+
 /// Asks every 20 ms until the answer is yes. Returns whether it came in time.
 fn wait_until(time: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + time;
@@ -517,6 +540,21 @@ mod tests {
         let mut long = part("");
         long.args = ["-w", "-c", "Servo.cpp", "-o", "x.o"].map(String::from).to_vec();
         assert_eq!(long.display(), "sh -c Servo.cpp");
+    }
+
+    #[test]
+    fn a_program_that_never_answers_is_given_up() {
+        let ask = |script: &str| {
+            let mut c = command("/bin/sh");
+            c.args(["-c", script]);
+            answer(c, Duration::from_millis(500))
+        };
+        assert_eq!(ask("echo 15.1").as_deref(), Some("15.1\n"));
+        assert_eq!(ask("echo 15.1; exit 1"), None);
+        // It hangs in another program, as the GDB of some compilers does.
+        let t = Instant::now();
+        assert_eq!(ask("sleep 30 & wait"), None);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     }
 
     #[test]

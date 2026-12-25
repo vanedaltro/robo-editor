@@ -304,6 +304,7 @@ pub fn run(project: Project, port: Option<String>, start: assistant::Start) -> R
     // A closed terminal must not leave an upload running that nobody sees.
     let _held = Interrupts::catch();
     let mut session = Session::open(options, Theme::default()).context("this needs an interactive terminal")?;
+    terminal::watch();
     let ran = terminal::guarded(|| app.live(&mut session));
     // Nobody could be asked, as after a lost connection or a crash.
     let rescued = if app.quit { None } else { terminal::rescue(&app, &session) };
@@ -336,7 +337,7 @@ impl App {
         self.show(session)?;
         self.focus_editor(session)?;
         let mut draw = true;
-        while !self.quit && toolchain::interrupted().is_none() {
+        while !self.quit && !terminal::gone() && toolchain::interrupted().is_none() {
             // Every drawing moves the terminal's cursor, so an idle editor
             // draws nothing: over a slow connection even that adds up.
             if draw {
@@ -826,6 +827,12 @@ impl App {
                 None => self.say("Nothing is connected to restart.", Tone::Hint),
             },
             actions::NEXT_PANEL if self.view == View::Schematic => self.next_pane(session)?,
+            // It opens by itself at a stop, so the first press goes into it, not past it.
+            actions::NEXT_PANEL if self.panel == Panel::Debug && self.stopped() && session.focused_key() != view::panel_focus(self) => {
+                if let Some(key) = view::panel_focus(self) {
+                    session.focus(key)?;
+                }
+            }
             actions::NEXT_PANEL => {
                 let ix = Panel::ALL.iter().position(|p| *p == self.panel).unwrap_or(0);
                 self.panel = Panel::ALL[(ix + 1) % Panel::ALL.len()];
