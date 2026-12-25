@@ -3,7 +3,7 @@
 use super::*;
 use crate::actions;
 use crate::stepping::State;
-use solder_core::debug::simulated;
+use solder_core::debug::{Unavailable, simulated};
 use solder_core::engine::Frame;
 use solder_core::live::Pin;
 use solder_core::spi::Picture;
@@ -185,6 +185,10 @@ fn a_simulated_sketch_is_debugged_step_by_step() {
         return;
     }
     let mut b = Bench::with_sketch(LOOP);
+    if let Err(Unavailable::Missing(m)) = simulated::plan(&b.app.project) {
+        eprintln!("skipped: {} is not installed", m.tool);
+        return;
+    }
     b.app.port = Some(solder_core::serial::SIMULATED_BOARD.into());
     b.control('g');
     b.answer("9");
@@ -201,7 +205,9 @@ fn a_simulated_sketch_is_debugged_step_by_step() {
     // Into the function, where its argument is.
     b.key(KeySymbol::Function(11));
     b.wait(20, |a| a.stopped() && a.debug.snapshot.selected().is_some_and(|f| f.function.contains("twice")));
-    b.panel(Panel::Debug);
+    assert_ne!(b.session.focused_key(), Some(view::DEBUGGER));
+    b.key(KeySymbol::Function(6));
+    assert_eq!((b.app.panel, b.session.focused_key()), (Panel::Debug, Some(view::DEBUGGER)));
     b.keys("w");
     b.answer("v + 100");
     b.wait(20, |a| a.debug.snapshot.watches.iter().any(|w| w.1.is_ok()));

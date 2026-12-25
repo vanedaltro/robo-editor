@@ -793,6 +793,12 @@ impl App {
                 Some(Connection::Simulation(s)) => s.reset(),
                 None => self.say("Nothing is connected to restart.", Tone::Hint),
             },
+            // It opens by itself at a stop, so the first press goes into it, not past it.
+            actions::NEXT_PANEL if self.panel == Panel::Debug && self.stopped() && session.focused_key() != view::panel_focus(self) => {
+                if let Some(key) = view::panel_focus(self) {
+                    session.focus(key)?;
+                }
+            }
             actions::NEXT_PANEL => {
                 let ix = Panel::ALL.iter().position(|p| *p == self.panel).unwrap_or(0);
                 self.panel = Panel::ALL[(ix + 1) % Panel::ALL.len()];

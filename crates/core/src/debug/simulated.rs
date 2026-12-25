@@ -6,6 +6,7 @@ use crate::project::{Kind, Project};
 use crate::sim;
 use crate::toolchain::{Missing, Step, find};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Stdio;
 
 /// The two debuggers that speak the Debug Adapter Protocol, which editors use too.
@@ -52,7 +53,7 @@ const MISSING: Missing = Missing {
     install: if cfg!(target_os = "macos") {
         "It comes with the Xcode command line tools. If xcode-select --install says that they are there, update them in the System Settings."
     } else if cfg!(windows) {
-        "Install MSYS2's mingw-w64 gdb package, version 14 or newer, and add it to the PATH."
+        "Install MSYS2's mingw-w64 gdb package, version 14 or newer, and put it first on the PATH. The GDB that comes with some compilers does not work for this."
     } else {
         "Install GDB 14 or newer, for example: sudo apt install gdb. On an older system, install LLDB instead: sudo apt install lldb"
     },
@@ -106,8 +107,10 @@ fn adapter() -> Option<(Step, Dialect)> {
 fn adapter() -> Option<(Step, Dialect)> {
     // GDB's side of the protocol is written in Python, which not every GDB has.
     let gdb = find(&["gdb"], &[]).filter(|p| {
-        let asked = crate::toolchain::command(p).args(["-nx", "-batch", "-ex", "python print(gdb.VERSION)"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-        asked.is_ok_and(|o| speaks(&String::from_utf8_lossy(&o.stdout)))
+        let mut ask = crate::toolchain::command(p);
+        ask.args(["-nx", "-batch", "-ex", "python print(gdb.VERSION)"]);
+        // Some that come with a compiler for Windows never answer.
+        crate::toolchain::answer(ask, std::time::Duration::from_secs(10)).is_some_and(|v| speaks(&v))
     });
     if let Some(program) = gdb {
         return Some((Step { program, args: ["-q", "-nx", "-i", "dap"].map(Into::into).into() }, Dialect::Gdb));

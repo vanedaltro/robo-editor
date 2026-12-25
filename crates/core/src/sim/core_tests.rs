@@ -124,6 +124,7 @@ Ticker ticker;
 EventGroupHandle_t group;
 void setup() {
   Serial.begin(115200);
+  unsigned long began = millis();
   xTimerStart(xTimerCreate("t", pdMS_TO_TICKS(20), pdTRUE, nullptr, [](TimerHandle_t) { soft++; }), 0);
   esp_timer_create_args_t args = {};
   args.callback = [](void *) { idf++; };
@@ -135,12 +136,14 @@ void setup() {
   auto bits = xEventGroupWaitBits(group, 3, pdTRUE, pdFALSE, portMAX_DELAY);
   int left = xEventGroupGetBits(group);
   delay(100);
-  Serial.printf("soft:%d idf:%d tick:%d bits:%d left:%d\n", soft, idf, tick, (int)bits, left);
+  Serial.printf("soft:%d idf:%d ms:%lu tick:%d bits:%d left:%d\n", soft, idf, millis() - began, tick, (int)bits, left);
 }
 void loop() { delay(10); }
 "#);
     let l = r.line("reports", |l| l.starts_with("soft:"));
-    assert!((7. ..=11.).contains(&field(&l, "soft")) && (15. ..=21.).contains(&field(&l, "idf")), "{l}");
+    // A busy computer makes the two waits longer, and the timers go on meanwhile.
+    let ms = field(&l, "ms");
+    assert!(ms >= 199. && (field(&l, "soft") - ms / 20.).abs() <= 3. && (field(&l, "idf") - ms / 10.).abs() <= 5., "{l}");
     assert!(l.contains("tick:1 bits:2 left:0"), "{l}");
 }
 
