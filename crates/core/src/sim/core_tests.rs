@@ -110,7 +110,9 @@ void setup() {
 void loop() { delay(10); }
 "#);
     let l = r.line("reports", |l| l.starts_with("fast:"));
-    assert!((290. ..=310.).contains(&field(&l, "fast")) && (28. ..=36.).contains(&field(&l, "slow")), "{l}");
+    // The last wait is longer on a busy computer, and the slow timer goes on meanwhile.
+    let whole = field(&l, "count");
+    assert!((290. ..=310.).contains(&field(&l, "fast")) && (field(&l, "slow") - whole / 10.).abs() <= 3., "{l}");
     assert!(field(&l, "once") == 1. && field(&l, "stopped") <= 2. && field(&l, "count") >= 340., "{l}");
 }
 

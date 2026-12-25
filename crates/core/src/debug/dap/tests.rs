@@ -424,18 +424,20 @@ void loop() {
 fn nothing_moves_while_the_program_stands_still() {
     // Without the mark, the sketch does not know how long it stood still. Then only what the
     // circuit has granted protects it, which is less exact.
-    for (mark, most) in [(true, 6.), (false, 25.)] {
+    for (mark, most) in [(true, 3.6), (false, 22.6)] {
         let rig = Rig::sketch(Template::MotorPid, STEADY, mark);
         let get = |l: &[(String, f64)], name: &str| l.iter().find(|f| f.0 == name).unwrap().1;
         let motor = rpm_of(&rig);
         while get(&rig.line(), "t") < 1.5e6 {}
-        let (mut jumps, mut speeds) = (Vec::new(), Vec::new());
+        let (mut jumps, mut speeds, mut usual) = (Vec::new(), Vec::new(), Vec::new());
         for stop in [2000, 300, 300, 300, 300] {
             // The speed of the last moments, from the pulses.
             let first = rig.line();
             let mut last = first.clone();
             while get(&last, "t") < get(&first, "t") + 3e5 {
-                last = rig.line();
+                let line = rig.line();
+                usual.push((get(&line, "t") - get(&last, "t")) / 1000.);
+                last = line;
             }
             rig.go(Command::Pause);
             // What was still on its way, which takes longer on a busy computer.
@@ -466,10 +468,13 @@ fn nothing_moves_while_the_program_stands_still() {
             let before = frames.last().copied().unwrap_or(after);
             assert!(before > 50. && (after - before).abs() < before * 0.02, "from {before} to {after} rpm");
         }
-        println!("marked {mark}: jumps of {jumps:.1?} ms, pulses a second before and after {speeds:.0?}");
+        // From one line to the next without a stop, which is not the same on every computer.
+        usual.sort_by(f64::total_cmp);
+        let usual = usual[usual.len() / 2];
+        println!("marked {mark}: {usual:.1} ms from line to line, jumps of {jumps:.1?} ms, pulses a second before and after {speeds:.0?}");
         assert!(jumps.iter().all(|j| *j < 100.), "{jumps:?} ms");
         jumps.sort_by(f64::total_cmp);
-        assert!(jumps[2] < most, "{jumps:?} ms");
+        assert!(jumps[2] < usual + most, "{jumps:?} ms, and usually {usual}");
         for (before, after) in speeds {
             assert!(before > 100. && (after - before).abs() < before * 0.1, "{before} pulses a second, then {after}");
         }
