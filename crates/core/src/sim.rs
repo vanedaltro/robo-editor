@@ -71,7 +71,7 @@ pub fn plan(project: &Project) -> Result<Plan, Unavailable> {
         install: if cfg!(target_os = "macos") {
             "Install it with: xcode-select --install"
         } else if cfg!(windows) {
-            "Install MSYS2 from msys2.org, then its mingw-w64 g++ package, and add it to the PATH."
+            "Install it with: winget install BrechtSanders.WinLibs.POSIX.UCRT and then start Solder again."
         } else {
             "Install it with your package manager, for example: sudo apt install g++"
         },

@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn a_compiler_inside_the_project_is_never_run() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = crate::disk::canonicalize(dir.path()).unwrap();
         let bin = root.join("riscv32-esp-elf-g++");
         std::fs::write(&bin, "").unwrap();
         assert!(!is_esp_compiler(&bin, &root));

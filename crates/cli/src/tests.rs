@@ -420,9 +420,16 @@ fn f1_completes_f12_opens_the_definition_and_mistakes_show() {
     assert!(b.app.buffers[0].dirty && b.app.language.offers.is_empty());
     b.wait(60, |a| a.problems.iter().any(|p| p.at.as_ref().is_some_and(|(_, line, _)| *line <= 4)));
 
-    b.key(KeySymbol::Left);
-    b.key(KeySymbol::Function(12));
-    b.wait(60, |a| a.buffers.len() == 2);
+    // Some versions of clangd find nothing in a line that is not finished.
+    b.type_text("1);");
+    (0..4).for_each(|_| b.key(KeySymbol::Left));
+    let end = Instant::now() + Duration::from_secs(60);
+    while b.app.buffers.len() < 2 {
+        assert!(Instant::now() < end, "no definition:\n{}", b.screen());
+        b.key(KeySymbol::Function(12));
+        std::thread::sleep(Duration::from_millis(200));
+        b.settle();
+    }
     assert!(b.app.buffers[1].path.ends_with(".solder/lsp/Arduino.h"));
     let before = text(&b);
     b.input(InteractionInput::Paste { text: "x".into() });

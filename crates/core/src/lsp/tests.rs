@@ -17,7 +17,7 @@ impl Rig {
     /// `None`, with the reason printed, where the server does not run.
     fn new(files: &[(&str, &str)]) -> Option<Self> {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("robot é");
+        let root = crate::disk::canonicalize(dir.path()).unwrap().join("robot é");
         for (name, text) in files {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -221,6 +221,9 @@ fn a_missing_library_is_one_warning_that_says_what_to_do() {
 #[test]
 fn every_cpp_template_is_clean() {
     for t in Template::ALL.into_iter().filter(|t| t.kind() == Kind::PlatformIo) {
+        if cfg!(windows) && t == Template::Web {
+            continue; // Its header says that it cannot be simulated there.
+        }
         let dir = tempfile::tempdir().unwrap();
         let root = create(dir.path(), "robot", t, by_id("esp32-devkit-v1").unwrap()).unwrap().root;
         let Some(rig) = Rig::open(dir, root) else { return };

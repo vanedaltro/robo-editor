@@ -678,11 +678,8 @@ pub fn start(program: fn() -> !) -> ! {
     std::thread::spawn(hardware);
     println!("\x01H");
     // A chip starts in a circuit that is already powered.
-    // The steps from while this program was loading come all at once.
-    let mut seen = 0;
-    while seen == 0 || seen != GRANTED.load(SeqCst) || !chip().inbox.is_empty() {
-        seen = GRANTED.load(SeqCst);
-        std::thread::sleep(Duration::from_millis(2));
+    while GRANTED.load(SeqCst) == 0 || !chip().inbox.is_empty() {
+        std::thread::sleep(Duration::from_millis(1));
     }
     chip().encoders.clear();
     BEGUN.store(true, SeqCst);

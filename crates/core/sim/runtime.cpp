@@ -1467,8 +1467,6 @@ int main() {
     std::unique_lock<std::mutex> l(mailLock);
     delivered.wait(l, [] { return granted > 0; });
   }
-  // The steps from while this program was loading come all at once.
-  for (unsigned n = 0; n != steps;) n = steps, std::this_thread::sleep_for(std::chrono::milliseconds(2));
   begun = true;
   chip.lock();
   collect();

@@ -28,9 +28,10 @@ pub const BUILD_WARNING: &str = "This runs the project's own build tool on this 
     The project's settings, scripts and libraries can start any program, read your files and use the network, and the assistant sees the messages. \
     Only go on if you trust everything in the project, including what the assistant wrote.";
 
-/// What a compiler needs of the system. No settings of the user are in there.
+/// What a compiler needs of the system. No settings of the user are in there. The file
+/// about Xcode says that its licence was accepted, without which it does not compile.
 const SYSTEM: &str = "(literal \"/\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library/Developer\") (subpath \"/Library/Apple\") \
-    (subpath \"/Applications\") (subpath \"/opt\") (subpath \"/nix\") (subpath \"/private/var/select\") (literal \"/private/var/db/xcode_select_link\") (subpath \"/private/etc/ssl\") \
+    (subpath \"/Applications\") (subpath \"/opt\") (subpath \"/nix\") (subpath \"/private/var/select\") (literal \"/private/var/db/xcode_select_link\") (literal \"/Library/Preferences/com.apple.dt.Xcode.plist\") (subpath \"/private/etc/ssl\") \
     (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (subpath \"/dev/fd\")";
 
 /// Every profile begins like this. Of the system's figures only those about the
