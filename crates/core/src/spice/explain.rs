@@ -140,6 +140,8 @@ pub fn problems(log: &[String], lines: &[Line], worked: bool) -> Vec<Problem> {
     if out.iter().any(|p| p.severity == Severity::Error && p.detail.as_ref().is_some_and(|d| d.to_lowercase().contains("singular matrix"))) {
         out.retain(|p| p.message != CONVERGENCE);
     }
+    // Only perhaps the reason, so after everything that is certain.
+    out.sort_by_key(|p| p.message == OWN_PART);
     // ngspice says both about a model that is missing, and the first is the better one.
     let missing: Vec<Option<usize>> = out.iter().filter(|p| p.message.contains("uses a model that is not there")).map(|p| p.line).collect();
     out.retain(|p| !(p.message.contains("has no model that fits") && missing.contains(&p.line)));
@@ -193,7 +195,7 @@ mod tests {
         let own = "Error: Library /ucrt64/lib/ngspice/spice2poly.cm couldn't be loaded!";
         assert_eq!(told(own, true), []);
         let p = told(&format!("{own}\nFatal error: something new"), false);
-        assert!(p[0].severity == Severity::Warning && p[0].message.contains("POLY") && p[1].message.contains("something new"), "{p:?}");
+        assert!(p[0].message.contains("something new") && p[1].severity == Severity::Warning && p[1].message.contains("POLY"), "{p:?}");
         assert_eq!(told("", false).len(), 1);
     }
 }
