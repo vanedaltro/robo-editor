@@ -107,5 +107,9 @@
  "Guide": "Guide (en anglais)",
  "Roadmap": "Feuille de route",
  "MIT license": "Licence MIT",
- "<!-- app language -->": "<p>Solder lui-même est en anglais pour l'instant.</p>"
+ "<!-- app language -->": "<p>Solder lui-même est en anglais pour l'instant.</p>",
+ "Schematics with SPICE beside them": "Des schémas avec le SPICE à côté",
+ "Draw a circuit, and its SPICE code grows next to it. Change a value on either side and the other follows. Then ngspice simulates it, and a click on a wire shows its curve.": "Dessinez un circuit et son code SPICE s’écrit à côté. Changez une valeur d’un côté et l’autre suit. Ensuite ngspice le simule, et un clic sur un fil affiche sa courbe.",
+ "A transistor amplifier drawn as a schematic, with voltages and currents on it, its SPICE code beside it, and the simulated curves with two cursors below": "Un amplificateur à transistor dessiné en schéma, avec ses tensions et ses courants, son code SPICE à côté et, en dessous, les courbes simulées avec deux curseurs",
+ "Frequency response, sweeps, FFT and measurements are there too. Verilog, SystemVerilog, Verilog-A and Verilog-AMS files get colours and mistakes in the editor. Simulating needs ngspice, which is free, and does not run in the browser demo.": "Réponse en fréquence, balayages, FFT et mesures sont là aussi. Les fichiers Verilog, SystemVerilog, Verilog-A et Verilog-AMS ont des couleurs et les erreurs signalées dans l’éditeur. La simulation demande ngspice, qui est gratuit et ne fonctionne pas dans la démo du navigateur."
 }

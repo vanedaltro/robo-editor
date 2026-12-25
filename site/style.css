@@ -167,3 +167,4 @@ footer p:last-child a + a { margin-left: 1.25rem; }
   html { scroll-behavior: auto; }
   #assistant * { animation: none !important; transition: none !important; }
 }
+.wide > img + .small { margin-top: 1.5rem; }
