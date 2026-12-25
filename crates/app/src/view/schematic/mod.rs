@@ -13,8 +13,8 @@ use crate::schematic::*;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, Render, SharedString, Window, canvas, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Input;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::input::{Editor as CodeEditor, Input};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit_assets::IconName;
 use paint::{Inks, Picture};
 use solder_core::pins::Severity;
@@ -59,8 +59,16 @@ impl Render for Schem {
             .on_action(cx.listener(Self::leave))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.move_quick(false, cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.move_quick(true, cx)))
+            .on_action(cx.listener(Self::toggle_code))
             .child(bar)
-            .child(div().flex_1().min_h_0().child(canvas))
+            .child(div().flex_1().min_h_0().child(if self.show_code == Some(true) {
+                h_resizable("schematic-and-code")
+                    .child(resizable_panel().child(canvas))
+                    .child(resizable_panel().size(px(400.)).size_range(px(220.)..px(900.)).child(self.render_code(cx)))
+                    .into_any_element()
+            } else {
+                canvas
+            }))
     }
 }
 
@@ -78,6 +86,60 @@ impl Schem {
             .border_color(theme.border)
             .child(path)
             .child(div().flex_1())
+            .child(
+                Button::new("code")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Code)
+                    .label("SPICE")
+                    .selected(self.show_code == Some(true))
+                    .tooltip_with_action("Show the SPICE text beside the drawing", &ToggleCode, Some("SchematicTab"))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_code(&ToggleCode, window, cx))),
+            )
+    }
+
+    /// The SPICE text, with what the drawing says about typing in it.
+    fn render_code(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let refused = self.code.refused.first().map(|(line, why)| format!("Line {}: {why}", line + 1));
+        let more = self.code.refused.len().saturating_sub(1);
+        let foot = h_flex()
+            .flex_none()
+            .min_h(px(28.))
+            .px_3()
+            .py_1()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.muted_foreground);
+        let foot = match (refused, self.code.typed) {
+            (Some(why), _) => foot
+                .items_start()
+                .child(div().flex_1().min_w_0().text_color(theme.danger).child(if more > 0 { format!("{why} (and {more} more)") } else { why }))
+                .child(Button::new("restore").outline().xsmall().label("Undo typing").on_click(cx.listener(|this, _, window, cx| this.restore_code(window, cx)))),
+            (None, true) => foot.child("The drawing follows when you pause"),
+            (None, false) => foot.child("Values, models and analyses can be edited here"),
+        };
+        v_flex()
+            .key_context("SchematicCode")
+            .size_full()
+            .bg(theme.background)
+            .child(
+                div()
+                    .id("code")
+                    .flex_1()
+                    .min_h_0()
+                    .on_mouse_move(cx.listener(Self::hover_code))
+                    .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                        if !on {
+                            this.lit = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(CodeEditor::new(&self.code.editor).bordered(false).appearance(false).size_full()),
+            )
+            .child(foot)
     }
 
     /// The way from the circuit to the open sheet, and a list of all if there are more.

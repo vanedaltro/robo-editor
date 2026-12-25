@@ -42,15 +42,12 @@ impl Schem {
         let sheet = self.stage.ed.sheet().clone();
         let Some(id) = self.single() else {
             let wires = self.stage.ed.selection.iter().filter(|id| sheet.wire(**id).is_some()).count();
-            let net = sheet.wires.iter().find(|w| self.stage.ed.selection.contains(&w.id)).map(|w| Hit::Wire(w.id));
-            // The wires of one net are chosen by a double click.
-            let whole = net.filter(|_| self.stage.ed.selection.iter().all(|id| sheet.wire(*id).is_some() || sheet.label(*id).is_some())).and_then(|h| {
-                let first = self.stage.net_of(h)?;
-                let same = self.stage.ed.selection.clone().into_iter().filter(|id| sheet.wire(*id).is_some()).all(|id| self.stage.net_of(Hit::Wire(id)) == Some(first));
-                same.then(|| self.stage.called(h)).flatten()
-            });
+            // The wires and names of one net are chosen by a double click, or from the text.
+            let chosen: Vec<Hit> = self.stage.ed.selection.iter().map(|id| if sheet.label(*id).is_some() { Hit::Label(*id) } else if sheet.wire(*id).is_some() { Hit::Wire(*id) } else { Hit::Part(*id) }).collect();
+            let nets: std::collections::HashSet<_> = chosen.iter().map(|h| self.stage.net_of(*h)).collect();
+            let whole = if nets.len() == 1 && !nets.contains(&None) { self.stage.called(chosen[0]) } else { None };
             let align = |id: &'static str, label: &'static str, how: Align| Button::new(id).outline().xsmall().label(label).on_click(cx.listener(move |this, _, window, cx| this.align(how, window, cx)));
-            let parts = count - wires;
+            let parts = if whole.is_some() { 0 } else { count - wires };
             return Some(card.child(head(whole.unwrap_or(format!("{count} selected"))).child(buttons)).when(parts > 1, |d| {
                 d.child(div().text_xs().text_color(muted).child("Line up")).child(h_flex().flex_wrap().gap_1()
                     .child(align("al", "Left", Align::Left)).child(align("ac", "Centre", Align::Centre)).child(align("ar", "Right", Align::Right))

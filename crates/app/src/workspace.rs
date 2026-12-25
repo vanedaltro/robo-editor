@@ -55,7 +55,7 @@ pub struct Tab {
     pub path: PathBuf,
     pub language: syntax::Language,
     pub editor: Entity<EditorState>,
-    /// A drawing instead of text. The editor is empty then.
+    /// A drawing instead of text. The editor is the SPICE text beside it then.
     pub schematic: Option<Entity<Schem>>,
     /// The text last read from or written to disk.
     saved: String,
@@ -499,8 +499,8 @@ impl Workspace {
     }
 
     fn new_schematic_tab(&self, path: PathBuf, text: String, schematic: Schematic, window: &mut Window, cx: &mut Context<Self>) -> Tab {
-        let editor = cx.new(|cx| EditorState::new(window, cx));
         let schem = cx.new(|cx| Schem::new(schematic, window, cx));
+        let editor = schem.read(cx).code.editor.clone();
         let change = cx.subscribe(&schem, |this, schem, event, cx| {
             let Happened::Changed = event;
             if let Some(tab) = this.tabs.iter_mut().find(|t| t.schematic.as_ref() == Some(&schem)) {
@@ -931,7 +931,7 @@ pub fn difference<'a>(old: &str, new: &'a str) -> (std::ops::Range<usize>, &'a s
 }
 
 /// Brings an editor up to date as one edit that can be undone. Cursor and view stay.
-fn put_text(editor: &Entity<EditorState>, text: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+pub fn put_text(editor: &Entity<EditorState>, text: &str, window: &mut Window, cx: &mut App) {
     editor.update(cx, |e, cx| {
         let old = e.value();
         let (range, new) = difference(&old, text);

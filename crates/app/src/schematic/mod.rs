@@ -2,6 +2,7 @@
 //! in [`stage`], and the drawing in `view/schematic`.
 
 pub mod camera;
+pub mod code;
 pub mod quick;
 pub mod stage;
 
@@ -11,6 +12,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, Subscription, Window, actions,
 };
 use gpui_component::input::{InputEvent, InputState};
+use code::Code;
 use quick::{Choice, Thing, choices};
 use solder_core::clock::Instant;
 use solder_core::pins::Severity;
@@ -24,7 +26,7 @@ use stage::{Act, Spot, Stage, Tool, Words};
 use std::cell::Cell;
 use std::rc::Rc;
 
-actions!(schematic, [Copy, Cut, Paste, Duplicate, SelectAll, Fit, Previous, Next, Leave]);
+actions!(schematic, [Copy, Cut, Paste, Duplicate, SelectAll, Fit, Previous, Next, Leave, ToggleCode]);
 
 /// What other parts of the window want to know.
 pub enum Happened {
@@ -68,6 +70,10 @@ pub struct Schem {
     pub inline: Option<Inline>,
     pub fields: Fields,
     pub search: Entity<InputState>,
+    /// The SPICE text beside the drawing.
+    pub code: Code,
+    /// None until the size of the window is known, which decides then.
+    pub show_code: Option<bool>,
     /// Something to tell until the next change.
     pub said: Option<SharedString>,
     /// Lit from outside of the drawing.
@@ -91,6 +97,7 @@ pub fn is_file(path: &std::path::Path) -> bool {
 pub fn bind_keys(modifier: &str, cx: &mut App) {
     const STAGE: Option<&str> = Some("Schematic");
     const QUICK: Option<&str> = Some("SchematicQuick > Input");
+    const CODE: Option<&str> = Some("SchematicCode > Input");
     // Bindings want text that stays, and there are only a few.
     let with = |key: &str| -> &'static str { format!("{modifier}-{key}").leak() };
     cx.bind_keys([
@@ -104,6 +111,10 @@ pub fn bind_keys(modifier: &str, cx: &mut App) {
         KeyBinding::new("down", Next, QUICK),
         KeyBinding::new("escape", Leave, QUICK),
         KeyBinding::new("escape", Leave, Some("SchematicField > Input")),
+        // The text follows the drawing, so the steps of the drawing count there too.
+        KeyBinding::new(with("z"), bench::Undo, CODE),
+        KeyBinding::new(with("shift-z"), bench::Redo, CODE),
+        KeyBinding::new(with("e"), ToggleCode, Some("SchematicTab")),
     ]);
 }
 
@@ -120,7 +131,7 @@ impl Schem {
             }
             _ => {}
         });
-        Self {
+        let mut this = Self {
             stage: Stage::new(Editor::new(schematic)),
             focus: cx.focus_handle(),
             bounds: Rc::default(),
@@ -129,6 +140,8 @@ impl Schem {
             inline: None,
             fields: Fields::default(),
             search,
+            code: Code::new(window, cx),
+            show_code: None,
             said: None,
             lit: None,
             carried: false,
@@ -136,7 +149,9 @@ impl Schem {
             entered: None,
             glided: None,
             _search: searching,
-        }
+        };
+        this.refresh_code(window, cx);
+        this
     }
 
     pub fn text(&self) -> String {
@@ -164,6 +179,10 @@ impl Schem {
             let changed = now.0 != self.seen.0;
             self.seen = now;
             self.fill_fields(window, cx);
+            self.refresh_code(window, cx);
+            if !self.code.editor.focus_handle(cx).is_focused(window) {
+                self.scroll_code(cx);
+            }
             if changed {
                 self.said = None;
                 cx.emit(Happened::Changed);
@@ -213,6 +232,7 @@ impl Schem {
     }
     pub fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.stage.moved(self.at(e.position)) {
+            self.mark_hover(cx);
             cx.notify();
         }
     }
@@ -234,6 +254,7 @@ impl Schem {
     }
     pub fn mouse_left(&mut self, cx: &mut Context<Self>) {
         self.stage.leave();
+        self.mark_hover(cx);
         cx.notify();
     }
 
@@ -277,6 +298,14 @@ impl Schem {
     pub fn sized(&mut self, cx: &mut Context<Self>) {
         let size = self.bounds.get().size;
         self.stage.size = (size.width.into(), size.height.into());
+        if self.show_code.is_none() {
+            // The text takes room from the canvas, so the drawing is fitted after that.
+            let wide = self.stage.size.0 > 1000.;
+            self.show_code = Some(wide);
+            if wide {
+                return cx.notify();
+            }
+        }
         if self.refit.take() {
             self.stage.fit();
         }
@@ -332,6 +361,11 @@ impl Schem {
         cx.notify();
     }
 
+    pub fn toggle_code(&mut self, _: &ToggleCode, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_code = Some(!self.show_code.unwrap_or(false));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
     pub fn toggle_probe(&mut self, cx: &mut Context<Self>) {
         let on = matches!(self.stage.tool, Tool::Probe);
         self.stage.idle();
@@ -347,6 +381,10 @@ impl Schem {
         });
     }
     pub fn undo(&mut self, _: &bench::Undo, window: &mut Window, cx: &mut Context<Self>) {
+        // Typed text that is not in the drawing yet is the last step.
+        if self.code.typed {
+            return self.restore_code(window, cx);
+        }
         self.act(window, cx, Stage::undo);
     }
     pub fn redo(&mut self, _: &bench::Redo, window: &mut Window, cx: &mut Context<Self>) {
