@@ -180,6 +180,21 @@ fn a_copy_lies_beside_and_touches_nothing() {
 }
 
 #[test]
+fn a_smaller_canvas_still_shows_everything() {
+    let mut s = stage((examples::by_slug("amplifier").unwrap().build)());
+    s.size = (1000., 800.);
+    s.fit();
+    s.resized((1000., 300.));
+    let near = s.camera;
+    assert!(near.zoom < 20. && s.camera.sight(s.size).1 < 2.);
+    // Who looks at a detail keeps it.
+    s.camera.pan_by(5., 0.);
+    let own = s.camera;
+    s.resized((1000., 800.));
+    assert_eq!(s.camera, own);
+}
+
+#[test]
 fn sheets_are_entered_and_left() {
     let mut s = Schematic::default();
     let mut inner = Sheet::named("filter");

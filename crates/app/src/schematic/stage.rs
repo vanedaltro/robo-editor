@@ -94,6 +94,8 @@ type SceneKey = (u64, usize, Option<Point>);
 pub struct Stage {
     pub ed: Editor,
     pub camera: Camera,
+    /// Where the camera was after it showed the whole sheet. The same again: nobody moved it.
+    fitted: Option<Camera>,
     /// Of the canvas, in pixels.
     pub size: P,
     pub tool: Tool,
@@ -110,7 +112,7 @@ pub struct Stage {
 
 impl Stage {
     pub fn new(ed: Editor) -> Self {
-        Self { ed, camera: Camera::default(), size: (0., 0.), tool: Tool::Select, gesture: None, mouse: None, hover: None, path: Vec::new(), clip: String::new(), scene: None }
+        Self { ed, camera: Camera::default(), fitted: None, size: (0., 0.), tool: Tool::Select, gesture: None, mouse: None, hover: None, path: Vec::new(), clip: String::new(), scene: None }
     }
 
     /// How far off a click may be, in grid units.
@@ -643,6 +645,15 @@ impl Stage {
         // Names and values reach a little farther than the bodies.
         let around = (bounds.0 - 1., bounds.1 - 1.5, bounds.2 + 2., bounds.3 + 1.5);
         self.camera.fit(around, self.size, (24., 24., 24., 60.));
+        self.fitted = Some(self.camera);
+    }
+    /// The canvas has another size, as when a panel opens. A sheet that was shown as a whole still is.
+    pub fn resized(&mut self, size: P) {
+        let whole = self.fitted == Some(self.camera);
+        self.size = size;
+        if whole {
+            self.fit();
+        }
     }
 
     /// Has the selection in sight, after it was chosen elsewhere.

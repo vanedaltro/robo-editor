@@ -4,6 +4,9 @@
 pub mod camera;
 pub mod code;
 pub mod quick;
+pub mod readings;
+pub mod setup;
+pub mod simulate;
 pub mod stage;
 
 use crate::bench;
@@ -13,6 +16,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use code::Code;
+use simulate::Sim;
 use quick::{Choice, Thing, choices};
 use solder_core::clock::Instant;
 use solder_core::pins::Severity;
@@ -24,6 +28,7 @@ use solder_core::schematic::{Editor, LabelKind, Schematic};
 use solder_core::spice::value;
 use stage::{Act, Spot, Stage, Tool, Words};
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 actions!(schematic, [Copy, Cut, Paste, Duplicate, SelectAll, Fit, Previous, Next, Leave, ToggleCode]);
@@ -59,6 +64,13 @@ pub struct Fields {
     pub inputs: Vec<(String, Entity<InputState>, Subscription)>,
 }
 
+/// What the panel under the drawing shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Problems,
+    Log,
+}
+
 pub struct Schem {
     pub stage: Stage,
     pub focus: FocusHandle,
@@ -74,6 +86,8 @@ pub struct Schem {
     pub code: Code,
     /// None until the size of the window is known, which decides then.
     pub show_code: Option<bool>,
+    pub sim: Sim,
+    pub panel: Option<Tab>,
     /// Something to tell until the next change.
     pub said: Option<SharedString>,
     /// Lit from outside of the drawing.
@@ -119,7 +133,8 @@ pub fn bind_keys(modifier: &str, cx: &mut App) {
 }
 
 impl Schem {
-    pub fn new(schematic: Schematic, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `folder` is that of the file, for the ones it includes.
+    pub fn new(schematic: Schematic, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search or type 10k"));
         let searching = cx.subscribe_in(&search, window, |this, input, event, window, cx| match event {
             InputEvent::Change => cx.notify(),
@@ -142,6 +157,8 @@ impl Schem {
             search,
             code: Code::new(window, cx),
             show_code: None,
+            sim: Sim::new(folder, window, cx),
+            panel: None,
             said: None,
             lit: None,
             carried: false,
@@ -160,6 +177,7 @@ impl Schem {
 
     /// Takes over what another program wrote, as a step that can be undone.
     pub fn replace(&mut self, new: Schematic, window: &mut Window, cx: &mut Context<Self>) {
+        self.trust_no_more();
         self.act(window, cx, |s| {
             s.idle();
             s.ed.edit(|old| *old = new);
@@ -185,6 +203,8 @@ impl Schem {
             }
             if changed {
                 self.said = None;
+                self.fill_form(window, cx);
+                self.simulate_soon(window, cx);
                 cx.emit(Happened::Changed);
             }
         }
@@ -297,7 +317,7 @@ impl Schem {
     /// The canvas is as large as this now.
     pub fn sized(&mut self, cx: &mut Context<Self>) {
         let size = self.bounds.get().size;
-        self.stage.size = (size.width.into(), size.height.into());
+        self.stage.resized((size.width.into(), size.height.into()));
         if self.show_code.is_none() {
             // The text takes room from the canvas, so the drawing is fitted after that.
             let wide = self.stage.size.0 > 1000.;

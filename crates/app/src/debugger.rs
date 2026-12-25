@@ -322,6 +322,10 @@ impl Workspace {
 
     /// Starts debugging, or lets a halted program go on.
     pub fn debug(&mut self, _: &Debug, window: &mut Window, cx: &mut Context<Self>) {
+        // The same key simulates the schematic in front, unless a program waits to go on.
+        if self.debug.state == State::Off && let Some(s) = self.active_schematic().cloned() {
+            return s.update(cx, |s, cx| s.run(window, cx));
+        }
         match self.debug.state {
             State::Off => self.prepare_debug(None, window, cx),
             State::Stopped => self.debug.send(Command::Continue),

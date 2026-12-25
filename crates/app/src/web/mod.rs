@@ -2,6 +2,8 @@
 //! has already, its first project, and downloads in place of saved files.
 
 mod ask;
+#[cfg(feature = "look")]
+pub mod look;
 
 use crate::workspace::{BottomTab, Simulate, Workspace};
 use gpui::{App, Context, KeyBinding, NoAction, Task, Window, px};

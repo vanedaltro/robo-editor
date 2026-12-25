@@ -499,7 +499,8 @@ impl Workspace {
     }
 
     fn new_schematic_tab(&self, path: PathBuf, text: String, schematic: Schematic, window: &mut Window, cx: &mut Context<Self>) -> Tab {
-        let schem = cx.new(|cx| Schem::new(schematic, window, cx));
+        let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let schem = cx.new(|cx| Schem::new(schematic, folder, window, cx));
         let editor = schem.read(cx).code.editor.clone();
         let change = cx.subscribe(&schem, |this, schem, event, cx| {
             let Happened::Changed = event;

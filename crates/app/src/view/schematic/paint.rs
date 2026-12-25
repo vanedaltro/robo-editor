@@ -1,5 +1,6 @@
 //! Paints a sheet. It gets strokes from `solder_core::schematic::draw` and gives them colours.
 
+use crate::schematic::readings::{self, Reading};
 use crate::theme::MONO;
 use gpui::{App, BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun, Window, fill, font, point, px, quad, rgb, size};
 use gpui_component::ActiveTheme as _;
@@ -194,6 +195,9 @@ pub struct Picture {
     /// The pin under the pointer.
     pub pin: Option<P>,
     pub frame: Option<(P, P, bool)>,
+    /// Voltages and currents, and whether they are of an older circuit.
+    pub readings: Arc<Vec<Reading>>,
+    pub stale: bool,
     /// Too small for a grid and for words.
     pub bare: bool,
     /// A text that is being edited, so not drawn.
@@ -223,6 +227,8 @@ impl Picture {
             wire: None,
             pin: None,
             frame: None,
+            readings: Arc::default(),
+            stale: false,
             bare: true,
             hidden: None,
         }
@@ -279,6 +285,11 @@ impl Picture {
         for d in seen.iter().filter(|_| !self.bare).filter(|d| self.hidden != Some((d.id, d.ink))) {
             let c = if chosen(d) && d.ink != Ink::PinName { i.accent } else if lit(d) && d.ink == Ink::Label { i.lit } else { i.of_ink(d.ink) };
             self.words(d, c, &mut b);
+        }
+        let small = letters(readings::SIZE, self.zoom);
+        for r in self.readings.iter().filter(|_| small >= 6.) {
+            let c = if r.amps { i.accent } else { i.lit };
+            b.text(r.at, r.text.clone(), small, r.side, i.faint(c, if self.stale { 0.4 } else { 0.9 }), Some(i.back.opacity(0.85)));
         }
         for (at, severity) in &self.places {
             let c = if *severity == Severity::Error { i.danger } else { i.warning };

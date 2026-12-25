@@ -3,6 +3,7 @@
 mod fields;
 mod paint;
 mod palette;
+mod simulate;
 
 pub use palette::Palette;
 
@@ -14,7 +15,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, Render, SharedString, Window, canvas, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Editor as CodeEditor, Input};
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, h_resizable, resizable_panel, v_flex, v_resizable};
 use gpui_kit_assets::IconName;
 use paint::{Inks, Picture};
 use solder_core::pins::Severity;
@@ -50,7 +51,17 @@ impl Render for Schem {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.glide(window);
         let bar = self.render_bar(cx);
+        let form = self.render_form(cx);
         let canvas = self.render_canvas(cx);
+        let work = if self.show_code == Some(true) {
+            h_resizable("schematic-and-code")
+                .child(resizable_panel().child(canvas))
+                .child(resizable_panel().size(px(400.)).size_range(px(220.)..px(900.)).child(self.render_code(cx)))
+                .into_any_element()
+        } else {
+            canvas
+        };
+        let panel = self.render_panel(cx);
         v_flex()
             .key_context("SchematicTab")
             .size_full()
@@ -61,43 +72,15 @@ impl Render for Schem {
             .on_action(cx.listener(|this, _: &Next, _, cx| this.move_quick(true, cx)))
             .on_action(cx.listener(Self::toggle_code))
             .child(bar)
-            .child(div().flex_1().min_h_0().child(if self.show_code == Some(true) {
-                h_resizable("schematic-and-code")
-                    .child(resizable_panel().child(canvas))
-                    .child(resizable_panel().size(px(400.)).size_range(px(220.)..px(900.)).child(self.render_code(cx)))
-                    .into_any_element()
-            } else {
-                canvas
+            .children(form)
+            .child(div().flex_1().min_h_0().child(match panel {
+                Some(panel) => v_resizable("schematic-and-panel").child(resizable_panel().child(work)).child(resizable_panel().size(px(300.)).size_range(px(120.)..px(900.)).child(panel)).into_any_element(),
+                None => work,
             }))
     }
 }
 
 impl Schem {
-    fn render_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let path = self.render_path(cx);
-        let theme = cx.theme();
-        h_flex()
-            .h(px(36.))
-            .flex_none()
-            .px_2()
-            .gap_1()
-            .bg(theme.background)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(path)
-            .child(div().flex_1())
-            .child(
-                Button::new("code")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Code)
-                    .label("SPICE")
-                    .selected(self.show_code == Some(true))
-                    .tooltip_with_action("Show the SPICE text beside the drawing", &ToggleCode, Some("SchematicTab"))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_code(&ToggleCode, window, cx))),
-            )
-    }
-
     /// The SPICE text, with what the drawing says about typing in it.
     fn render_code(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
@@ -180,6 +163,7 @@ impl Schem {
     /// Everything about one picture of the canvas.
     fn picture(&mut self, cx: &mut Context<Self>) -> Picture {
         let inks = Inks::of(cx);
+        let (readings, stale, traced) = (self.readings(), self.stale(), self.traced());
         let s = &mut self.stage;
         let drawn = s.scene();
         let findings = {
@@ -189,6 +173,7 @@ impl Schem {
         };
         let mut marks = std::collections::HashMap::new();
         let mut places = Vec::new();
+        marks.extend(traced);
         // Errors come first, and stay.
         for f in &findings {
             match f.at {
@@ -262,6 +247,8 @@ impl Schem {
             wire,
             pin,
             frame: s.frame(),
+            readings,
+            stale,
             bare: false,
             hidden: self.inline.as_ref().map(|i| {
                 let ink = match i.spot.words { Words::Name => Ink::Name, Words::Value => Ink::Value, Words::Text => drawn.iter().find(|d| d.id == i.spot.id && matches!(d.ink, Ink::Label | Ink::Note | Ink::Directive)).map_or(Ink::Label, |d| d.ink) };

@@ -136,8 +136,24 @@ impl Schem {
     }
 
     /// What a simulation says about the part.
-    fn render_extra(&mut self, _: u32, _: &mut Context<Self>) -> Option<AnyElement> {
-        None
+    fn render_extra(&mut self, id: u32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let facts = self.facts(id);
+        if facts.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let faded = self.stale();
+        Some(
+            v_flex()
+                .pt_2()
+                .gap_1()
+                .border_t_1()
+                .border_color(theme.border)
+                .text_xs()
+                .when(faded, |d| d.opacity(0.5))
+                .children(facts.into_iter().map(|(what, value)| h_flex().justify_between().child(div().text_color(theme.muted_foreground).child(what)).child(mono().child(value))))
+                .into_any_element(),
+        )
     }
 }
 
