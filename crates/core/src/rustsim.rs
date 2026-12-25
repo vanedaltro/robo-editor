@@ -370,12 +370,18 @@ impl Compiler {
             Some((release(field("release:")?)?, field("host:")?.to_string()))
         };
         let mut seen = Vec::new();
-        if let Some(rustup) = find(&["rustup"], &[".cargo/bin"]).map(unwrapped) {
+        if let Some(on_path) = find(&["rustup"], &[".cargo/bin"]) {
+            let rustup = unwrapped(on_path.clone());
             let list = ask(&rustup, &["toolchain", "list"]).unwrap_or_default();
             for name in preferred(&list, wanted_channel(&project.root).as_deref()) {
                 let Some((found, host)) = ask(&rustup, &["run", &name, "rustc", "-vV"]).as_deref().and_then(about) else { continue };
                 if found >= oldest {
-                    return Ok(Self { program: rustup, before: vec!["run".into(), name, "cargo".into()], host });
+                    let mut before = vec!["run".into(), name.clone(), "cargo".into()];
+                    // There Cargo would find a script for the compiler too.
+                    if rustup != on_path && let Some(rustc) = ask(&rustup, &["which", "--toolchain", &name, "rustc"]) {
+                        before.extend(["--config".into(), format!("build.rustc='{}'", rustc.trim())]);
+                    }
+                    return Ok(Self { program: rustup, before, host });
                 }
                 seen.push(format!("{name} is {}.{}", found.0, found.1));
             }
