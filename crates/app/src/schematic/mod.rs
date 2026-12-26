@@ -29,7 +29,7 @@ use solder_core::schematic::check::Finding;
 use solder_core::schematic::edit::{Align, Hit, Ids};
 use solder_core::schematic::netlist::Target;
 use solder_core::schematic::symbols::FieldKind;
-use solder_core::schematic::{Editor, LabelKind, Schematic};
+use solder_core::schematic::{Editor, Schematic};
 use solder_core::spice::value;
 use stage::{Act, Spot, Stage, Tool, Words};
 use std::cell::Cell;
@@ -251,7 +251,7 @@ impl Schem {
         window.focus(&self.focus, cx);
         self.quick = None;
         let at = self.at(e.position);
-        let again = e.click_count == 2 && matches!(self.stage.tool, Tool::Select | Tool::Wiring(_));
+        let again = e.click_count == 2 && matches!(self.stage.tool, Tool::Select | Tool::Wire | Tool::Wiring(_));
         let act = match e.button {
             MouseButton::Left if again => self.act(window, cx, |s| s.double(at)),
             MouseButton::Left => self.act(window, cx, |s| s.press(at, e.modifiers.shift, e.modifiers.alt)),
@@ -378,6 +378,10 @@ impl Schem {
             "space" if matches!(self.stage.tool, Tool::Wiring(_)) => drop(self.stage.flip_wire()),
             "r" | "x" if self.act(window, cx, |s| s.turn(k.key == "x")) => {}
             "w" => self.act(window, cx, Stage::wire_key),
+            "j" => {
+                let act = self.act(window, cx, Stage::junction_key);
+                self.follow(act, window, cx);
+            }
             "p" => self.toggle_probe(cx),
             key => {
                 let typed = k.key_char.as_deref().unwrap_or(key);
@@ -604,7 +608,7 @@ impl Schem {
                     let fields = self.stage.ed.library().get(&p.symbol).map(|s| s.fields.as_slice()).unwrap_or_default();
                     keys.extend(fields.iter().filter(|f| !matches!(f.kind, FieldKind::Choice(_))).map(|f| f.key.clone()));
                 }
-                None if sheet.wire(id).is_some() || sheet.label(id).is_some_and(|l| l.kind == LabelKind::Ground) => {}
+                None if sheet.wire(id).is_some() || sheet.label(id).is_some_and(|l| !l.kind.has_text()) => {}
                 None => keys.push("text".into()),
             }
         }

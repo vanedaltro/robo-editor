@@ -18,6 +18,7 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, CompletionTriggerKind,
     Documentation, Hover, HoverContents, LocationLink, MarkupContent, MarkupKind, Range, TextEdit,
 };
+use solder_core::debug;
 use solder_core::diagnostics::Diagnostic;
 use solder_core::index::Index;
 use solder_core::lsp::{self, Clients, Item, Pending, Position, Server, Span, Target};
@@ -116,6 +117,8 @@ pub struct Smart {
     /// Only for Verilog and SPICE, which have nothing to do with Arduino.
     index: Option<Arc<Mutex<Index>>>,
     path: PathBuf,
+    /// Knows the values while a program is being debugged.
+    workspace: Option<WeakEntity<Workspace>>,
 }
 
 impl Smart {
@@ -309,7 +312,30 @@ impl CompletionProvider for Smart {
 }
 
 impl HoverProvider for Smart {
+    /// The value of a variable while the program stands still, and what it is.
     fn hover(&self, text: &Rope, offset: usize, window: &mut Window, cx: &mut App) -> Task<Result<Option<Hover>>> {
+        let usual = self.meaning(text, offset, window, cx);
+        let source = solder_core::project::is_source(&self.path);
+        let (Some(workspace), Some(what)) = (self.workspace.clone().filter(|_| source), debug::expression_at(&text.to_string(), offset)) else { return usual };
+        cx.spawn(async move |cx| {
+            // Later, because the editor may be asked while the workspace is busy with it.
+            let asked = workspace.update(cx, |w, _| w.ask_value(&what)).ok().flatten();
+            let Some(asked) = asked else { return usual.await };
+            let value = asked.await.ok().and_then(Result::ok);
+            let usual = usual.await?;
+            let Some(value) = value else { return Ok(usual) };
+            let mut said = format!("```\n{what} = {value}\n```");
+            let range = usual.as_ref().and_then(|u| u.range);
+            if let Some(Hover { contents: HoverContents::Markup(m), .. }) = usual {
+                said += &format!("\n\n---\n\n{}", m.value);
+            }
+            Ok(Some(Hover { contents: HoverContents::Markup(markdown(said)), range }))
+        })
+    }
+}
+
+impl Smart {
+    fn meaning(&self, text: &Rope, offset: usize, window: &mut Window, cx: &mut App) -> Task<Result<Option<Hover>>> {
         let at = place(text.offset_to_position(offset));
         let path = self.path.clone();
         let answer = self.ask(&text.to_string(), cx, move |c, reply| c.hover(&path, at, reply));
@@ -439,12 +465,14 @@ impl Workspace {
             clients: self.language.clients.clone(),
             index: circuit.then(|| self.language.index.clone()),
             path: path.into(),
+            workspace: None,
         }
     }
 
     /// Gives an editor completion, hover and Ctrl-click.
-    pub fn connect_language(this: WeakEntity<Self>, smart: Smart, editor: &mut EditorState) {
+    pub fn connect_language(this: WeakEntity<Self>, mut smart: Smart, editor: &mut EditorState) {
         let own = smart.path.clone();
+        smart.workspace = Some(this.clone());
         let smart = Rc::new(smart);
         let lsp = editor.lsp_mut();
         lsp.completion_provider = Some(smart.clone());

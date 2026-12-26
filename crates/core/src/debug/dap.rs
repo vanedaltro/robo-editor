@@ -5,7 +5,7 @@
 //! board restarts, that is a new program and needs a new debugger.
 
 use super::simulated::{Dialect, Plan};
-use super::{ANSWER, Breakpoint, Command, Event, Frame, Input, Snapshot, Thread, descendants, end_processes, guard, short};
+use super::{ANSWER, Breakpoint, CURSOR, Command, Event, Frame, Input, PARTS, Rule, Snapshot, Thread, Variable, descendants, end_processes, guard, said, short};
 use crate::diagnostics::strip_ansi;
 use crate::sim::tether::{Handle, Program};
 use crate::toolchain::read_lines;
@@ -24,6 +24,8 @@ const INTERNAL: &str = "solder-runtime";
 /// Tells the sketch's clock that the program stood still. The next one who asks for the time
 /// leaves that out. The simulator's own code has no debug information, hence the cast.
 const HALTED: &str = "*(int *)&solderHalted = 1";
+/// The simulator calls this when a pin changes that `solderWatched` has a bit for. See `runtime.cpp`.
+const CHANGED: &str = "solderPinWatched";
 /// Steps that Solder adds to one of the user's. More means that something is wrong.
 const MOST: u32 = 60;
 
@@ -135,6 +137,10 @@ pub(super) struct Worker {
     /// The adapter's numbers for breakpoints, and whether they are in place.
     known: HashMap<u64, (u64, bool)>,
     watches: Vec<String>,
+    /// Values whose parts are shown.
+    open: Vec<String>,
+    /// The pins that stop the program when they change.
+    pins: u64,
     snapshot: Snapshot,
     /// The whole call stack, of which the snapshot shows a part, and the adapter's number for
     /// each frame.
@@ -156,7 +162,7 @@ impl Worker {
             plan: plan.clone(), inputs, rx, hurry, tether, on_event, real, adapter: None, number: 0, sequence: 0, queue: VecDeque::new(),
             attaching: None, attached: None, initialized: false, greeted: false, running: false, quiet: false, asked: false, stopped: None,
             goal: None, aim: None, stopping: false, leaving: false, gone: false, over: false, trouble: None, wanted, sources: Vec::new(), placed: HashMap::new(),
-            known: HashMap::new(), watches, snapshot: Snapshot::default(), all: Vec::new(), frames: Vec::new(), fallen: false,
+            known: HashMap::new(), watches, open: Vec::new(), pins: 0, snapshot: Snapshot::default(), all: Vec::new(), frames: Vec::new(), fallen: false,
         }
     }
 
@@ -183,6 +189,8 @@ impl Worker {
         match command {
             Command::Breakpoints(b) => self.wanted = b,
             Command::Watch(w) => self.watches = w,
+            Command::Open(o) => self.open = o,
+            Command::Pins(p) => self.pins = p,
             Command::Evaluate(e) => self.emit(Event::Value((e, Err("The program does not run.".into())))),
             _ => {}
         }
@@ -373,9 +381,8 @@ impl Worker {
         }
         self.place_breakpoints(true);
         let first = !self.greeted;
-        if first && !self.known.values().any(|k| k.1) {
-            self.aim_at("setup");
-        }
+        // Who waits for a pin does not want to stop at the start.
+        self.aim_at(if first && self.pins == 0 && !self.known.values().any(|k| k.1) { Some("setup") } else { None });
         self.call("configurationDone", json!({})).or_else(|e| if self.done() { Ok(Json::Null) } else { Err(e) })?;
         while self.attached.is_none() && !self.done() {
             self.pump(Duration::from_secs(1));
@@ -389,6 +396,9 @@ impl Worker {
         if self.wait_for_stop(Duration::from_secs(1)) || self.plan.dialect == Dialect::Gdb {
             let thread = self.stopped.take().and_then(|s| s["threadId"].as_u64());
             let thread = thread.or_else(|| self.call("threads", json!({})).ok()?["threads"][0]["id"].as_u64()).unwrap_or(1);
+            if self.pins != 0 {
+                self.tell_pins();
+            }
             let _ = self.call("continue", json!({"threadId": thread}));
             self.running = true;
         }
@@ -414,7 +424,7 @@ impl Worker {
 
     /// Ends the program, then the debugger and everything it started.
     fn close(&mut self) {
-        self.queue.retain(|c| matches!(c, Command::Breakpoints(_) | Command::Watch(_)));
+        self.queue.retain(|c| matches!(c, Command::Breakpoints(_) | Command::Watch(_) | Command::Open(_) | Command::Pins(_)));
         for c in std::mem::take(&mut self.queue) {
             self.idle(c);
         }
@@ -462,7 +472,7 @@ impl Worker {
             let path = self.within(&file).map_or(file.clone(), |p| self.real.join(p));
             let answer = self.call("setBreakpoints", json!({
                 "source": {"path": path, "name": path.file_name().unwrap_or_default().to_string_lossy()},
-                "breakpoints": lines.iter().map(|l| json!({"line": l + 1})).collect::<Vec<_>>(),
+                "breakpoints": of_file.iter().zip(&lines).map(|(b, l)| self.asked_for(b, *l)).collect::<Vec<_>>(),
                 "sourceModified": false,
             }));
             match answer {
@@ -476,7 +486,7 @@ impl Worker {
                         if found["verified"] == true {
                             self.placed_at(b.id, found);
                         } else if !start {
-                            self.refuse(b.id);
+                            self.refuse_for(b.id, text(found, "message"));
                         }
                     }
                 }
@@ -494,21 +504,77 @@ impl Worker {
         for k in self.known.values_mut().filter(|k| k.0 == id) {
             k.1 = true;
         }
-        self.emit(Event::Breakpoint { id, line: Ok((line as u32).saturating_sub(1)) });
+        if id != CURSOR {
+            self.emit(Event::Breakpoint { id, line: Ok((line as u32).saturating_sub(1)) });
+        }
+    }
+
+    /// A breakpoint for the adapter.
+    fn asked_for(&self, b: &Breakpoint, line: u32) -> Json {
+        let mut out = json!({"line": line + 1});
+        if !b.rule.when.is_empty() {
+            out["condition"] = b.rule.when.clone().into();
+        }
+        if b.rule.from > 1 {
+            // GDB takes it as how often to pass, LLDB as the time to stop.
+            let n = if self.plan.dialect == Dialect::Gdb { b.rule.from - 1 } else { b.rule.from };
+            out["hitCondition"] = n.to_string().into();
+        }
+        out
+    }
+
+    /// Like [`Self::refuse`], when it can be the condition that is wrong.
+    fn refuse_for(&mut self, id: u64, message: &str) {
+        let Some(b) = self.wanted.iter().find(|b| b.id == id && !b.rule.when.is_empty()) else { return self.refuse(id) };
+        if message.is_empty() || message.contains("No line") || message.contains("No source") || message.contains("pending") {
+            return self.refuse(id);
+        }
+        let why = format!("The condition \"{}\" does not work: {}", b.rule.when, complaint(message));
+        self.emit(Event::Breakpoint { id, line: Err(why) });
     }
 
     fn refuse(&mut self, id: u64) {
         let Some(b) = self.wanted.iter().find(|b| b.id == id) else { return };
         let file = self.within(&b.path).unwrap_or(b.path.clone());
         let why = format!("No code runs at {}:{}. Choose a line with a statement that is part of the build.", file.display(), b.line + 1);
-        self.emit(Event::Breakpoint { id, line: Err(why) });
+        self.emit(if id == CURSOR { Event::Error(why) } else { Event::Breakpoint { id, line: Err(why) } });
     }
 
     /// Stops at the next call of this function, or no longer.
     fn aim_at(&mut self, function: impl Into<Option<&'static str>>) {
         self.aim = function.into();
-        let breakpoints: Vec<Json> = self.aim.iter().map(|f| json!({"name": f})).collect();
+        let pins = (self.pins != 0).then_some(CHANGED);
+        let breakpoints: Vec<Json> = self.aim.into_iter().chain(pins).map(|f| json!({"name": f})).collect();
         let _ = self.call("setFunctionBreakpoints", json!({"breakpoints": breakpoints}));
+    }
+
+    /// Tells the stopped program which pins matter.
+    fn tell_pins(&mut self) {
+        let frame = self.frames.first().copied();
+        let set = format!("*(unsigned long long *)&solderWatched = {}ull", self.pins);
+        if let Err(e) = self.call("evaluate", json!({"expression": set, "context": "watch", "frameId": frame})) {
+            self.emit(Event::Error(e));
+        }
+    }
+
+    /// Runs `work` while the program is stopped, then lets it go on.
+    fn while_halted(&mut self, work: impl FnOnce(&mut Self)) {
+        if !self.running {
+            return work(self);
+        }
+        self.quiet = true;
+        let done = self.interrupt();
+        work(self);
+        self.quiet = false;
+        match done {
+            // It may have reached a breakpoint just before; that stop counts.
+            Ok(()) if self.stopped.as_ref().is_some_and(is_pause) => {
+                self.stopped = None;
+                self.go("continue", self.snapshot.thread);
+            }
+            Ok(()) => {}
+            Err(e) => self.emit(Event::Error(e)),
+        }
     }
 
     /// The path inside the project.
@@ -550,7 +616,8 @@ impl Worker {
         let thread = self.snapshot.thread;
         match command {
             Command::Breakpoints(wanted) => {
-                self.wanted = wanted;
+                self.wanted.retain(|b| b.id == CURSOR);
+                self.wanted.extend(wanted);
                 let known = self.wanted.iter().all(|b| self.placed.contains_key(&b.id));
                 if known && self.placed.len() == self.wanted.len() {
                     return;
@@ -560,18 +627,21 @@ impl Worker {
                 if !pause {
                     return self.place_breakpoints(false);
                 }
-                self.quiet = true;
-                let done = self.interrupt();
-                self.place_breakpoints(false);
-                self.quiet = false;
-                match done {
-                    // It may have reached a breakpoint just before; that stop counts.
-                    Ok(()) if self.stopped.as_ref().is_some_and(is_pause) => {
-                        self.stopped = None;
-                        self.go("continue", thread);
-                    }
-                    Ok(()) => {}
-                    Err(e) => self.emit(Event::Error(e)),
+                self.while_halted(|w| w.place_breakpoints(false));
+            }
+            Command::Pins(pins) => {
+                if self.pins != pins {
+                    self.pins = pins;
+                    self.while_halted(|w| {
+                        w.aim_at(w.aim);
+                        w.tell_pins();
+                    });
+                }
+            }
+            Command::Open(open) => {
+                self.open = open;
+                if !self.running {
+                    self.look(thread, Some(self.snapshot.frame));
                 }
             }
             Command::Watch(watches) => {
@@ -598,6 +668,23 @@ impl Worker {
                 // The simulation then says why. Going on would only repeat the same fault.
                 self.leaving = true;
             }
+            Command::Set { name, value } => {
+                match self.evaluate(&format!("{name} = {value}"), self.snapshot.frame) {
+                    Ok(_) => self.look(thread, Some(self.snapshot.frame)),
+                    Err(e) => self.emit(Event::Error(e)),
+                }
+            }
+            Command::RunTo { path, line } => {
+                self.wanted.push(Breakpoint { id: CURSOR, path, line, rule: Rule::default() });
+                self.place_breakpoints(false);
+                if !self.known.values().any(|k| *k == (CURSOR, true)) {
+                    return self.forget_cursor();
+                }
+                self.go("continue", thread);
+                if self.running {
+                    self.emit(Event::Running);
+                }
+            }
             Command::Continue => {
                 self.go("continue", thread);
                 if self.running {
@@ -607,6 +694,13 @@ impl Worker {
             Command::StepOver => self.step("next"),
             Command::StepInto => self.step("stepIn"),
             Command::StepOut => self.step("stepOut"),
+        }
+    }
+
+    fn forget_cursor(&mut self) {
+        if self.wanted.iter().any(|b| b.id == CURSOR) {
+            self.wanted.retain(|b| b.id != CURSOR);
+            self.place_breakpoints(false);
         }
     }
 
@@ -689,8 +783,34 @@ impl Worker {
         if is_pause(stop) && !asked && step.is_none() {
             return self.go("continue", thread);
         }
-        let mut reason = None;
-        if let Some(function) = self.aim && text(stop, "reason").contains("breakpoint") {
+        let mut reason: Option<String> = None;
+        let numbers: Vec<u64> = list(stop, "hitBreakpointIds").iter().filter_map(Json::as_u64).collect();
+        let hit: Vec<u64> = numbers.iter().filter_map(|n| Some(self.known.get(n)?.0)).collect();
+        let rules: Vec<Rule> = self.wanted.iter().filter(|b| hit.contains(&b.id)).map(|b| b.rule.clone()).collect();
+        // Those that only write something, unless another one stops here too.
+        if !rules.is_empty() && rules.iter().all(|r| !r.say.is_empty()) {
+            self.all = self.stack(thread, 1).unwrap_or_default();
+            for rule in &rules {
+                let said = said(rule, |e| self.evaluate(e, 0));
+                self.emit(Event::Output(said));
+            }
+            if step.is_none() {
+                return self.go("continue", thread);
+            }
+            reason = Some("Stepped.".into());
+        }
+        if hit.contains(&CURSOR) && hit.len() == 1 {
+            reason = Some("Stopped at the cursor.".into());
+        }
+        if self.pins != 0 && text(stop, "reason").contains("breakpoint") && hit.is_empty() {
+            self.all = self.stack(thread, 1).unwrap_or_default();
+            if self.all.first().is_some_and(|f| f.function.split('(').next() == Some(CHANGED)) {
+                let mut read = |name: &str| self.evaluate(&format!("*(int *)&{name}"), 0).unwrap_or_default();
+                let (pin, level) = (read("solderPin"), read("solderLevel"));
+                reason = Some(format!("GPIO{pin} changed to {level}."));
+            }
+        }
+        if reason.is_none() && let Some(function) = self.aim && text(stop, "reason").contains("breakpoint") {
             let top = self.stack(thread, 1).unwrap_or_default();
             let here = top.first().is_some_and(|f| f.function.split('(').next() == Some(function));
             let users = list(stop, "hitBreakpointIds").iter().filter_map(Json::as_u64).any(|n| self.known.contains_key(&n));
@@ -698,18 +818,19 @@ impl Worker {
                 // A function of the same name in a class.
                 return self.go("continue", thread);
             }
-            reason = (!users).then_some(if function == "setup" { "Stopped at the start." } else { "Stepped." });
+            reason = (!users).then(|| if function == "setup" { "Stopped at the start." } else { "Stepped." }.into());
         }
         if self.aim.is_some() {
             self.aim_at(None);
         }
+        self.forget_cursor();
         let crash = crash(stop);
         if let Some(why) = &crash {
             self.tether.crashed(format!("The sketch crashed: {why}. A real board would restart here."));
         }
         self.fallen = crash.is_some();
         self.snapshot.reason = match (reason, crash) {
-            (Some(r), _) => r.into(),
+            (Some(r), _) => r,
             (_, Some(why)) => format!("The program crashed: {why}. Continue ends the simulation."),
             _ => reason_of(stop, asked, step),
         };
@@ -764,7 +885,12 @@ impl Worker {
         self.snapshot.frames = shown(&self.all);
         let own = self.all.iter().find(|f| f.path.is_some()).map(|f| f.level);
         self.snapshot.frame = frame.filter(|n| self.snapshot.frames.iter().any(|f| f.level == *n)).or(own).unwrap_or(0);
+        self.snapshot.deep.clear();
         self.snapshot.locals = if own.is_some() { self.locals(self.snapshot.frame) } else { Vec::new() };
+        self.snapshot.inside = self.open.clone().into_iter().map(|path| {
+            let parts = self.parts(&path, self.snapshot.frame);
+            (path, parts)
+        }).collect();
         self.snapshot.watches = self.watches.clone().into_iter().map(|w| {
             let value = self.evaluate(&w, self.snapshot.frame);
             (w, value)
@@ -786,10 +912,33 @@ impl Worker {
         for reference in scopes {
             for v in self.variables(reference, 100) {
                 let value = self.value(text(&v, "value"), &v);
+                if v["variablesReference"].as_u64().is_some_and(|r| r > 0) {
+                    self.snapshot.deep.push(text(&v, "name").into());
+                }
                 out.push((text(&v, "name").to_string(), value));
             }
         }
         out
+    }
+
+    /// The parts of a structure or an array.
+    fn parts(&mut self, path: &str, frame: u32) -> Vec<Variable> {
+        let frame = self.frames.get(frame as usize).copied();
+        let Ok(body) = self.call("evaluate", json!({"expression": path, "context": "watch", "frameId": frame})) else { return Vec::new() };
+        let Some(reference) = body["variablesReference"].as_u64().filter(|r| *r > 0) else { return Vec::new() };
+        self.variables(reference, PARTS).iter().map(|v| {
+            let name = text(v, "name").to_string();
+            let own = text(v, "evaluateName");
+            let index = name.trim_matches(['[', ']']);
+            let path = match () {
+                _ if !own.is_empty() => own.into(),
+                _ if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) => format!("{path}[{index}]"),
+                // What a pointer points at.
+                _ if name.starts_with('*') => format!("*({path})"),
+                _ => format!("({path}).{name}"),
+            };
+            Variable { path, value: self.value(text(v, "value"), v), more: v["variablesReference"].as_u64().is_some_and(|r| r > 0), name }
+        }).collect()
     }
 
     fn variables(&mut self, reference: u64, most: usize) -> Vec<Json> {

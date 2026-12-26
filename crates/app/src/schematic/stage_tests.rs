@@ -228,3 +228,69 @@ fn the_pointer_knows_what_it_is_on() {
     s.tool = Tool::Probe;
     assert!(matches!(click(&mut s, px(2., 0.)), Act::Plot { against: false, .. }));
 }
+
+#[test]
+fn a_wire_catches_what_is_near_it() {
+    let mut s = stage(Schematic::default());
+    add(&mut s, "10k", 20., 10.);
+    add(&mut s, "10k", 40., 10.);
+    s.idle();
+    s.ed.selection.clear();
+    // Pins at 8 and 12. The start and the end may both miss by a little.
+    drag(&mut s, px(20.6, 11.3), px(39.4, 8.6));
+    let c = s.ed.connections();
+    let id = |s: &Stage, n: &str| s.ed.sheet().part_named(n).unwrap().id;
+    let (r1, r2) = (id(&s, "R1"), id(&s, "R2"));
+    let same = |c: &solder_core::schematic::Connections| (0..2).any(|a| (0..2).any(|b| c.of_pin[&(r1, a)] == c.of_pin[&(r2, b)]));
+    assert!(same(&c), "{:?}", s.ed.sheet().wires);
+    // On the body it goes to the nearest pin.
+    s.undo();
+    drag(&mut s, px(20., 12.), px(40., 9.5));
+    assert!(same(&s.ed.connections()));
+    // A corner can still be right beside a pin.
+    s.start_wire(pt(0, 0));
+    s.moved(px(19., 8.));
+    let Tool::Wiring(way) = &s.tool else { panic!() };
+    assert_eq!(way.end(), pt(19, 8));
+}
+
+#[test]
+fn a_junction_is_placed_and_wired_from() {
+    let mut s = stage(Schematic::default());
+    s.ed.wire(&[pt(5, 5), pt(25, 5)]);
+    s.ed.wire(&[pt(20, 0), pt(20, 10)]);
+    s.moved(px(10.1, 5.3));
+    s.junction_key();
+    assert!(s.ed.sheet().junction(pt(10, 5)).is_some() && matches!(s.tool, Tool::Select));
+    drag(&mut s, px(10., 5.), px(10., 15.));
+    assert_eq!(s.ed.connections().nets.len(), 2);
+    assert!(s.ed.sheet().wires.iter().any(|w| w.touches(pt(10, 14))));
+    // The tool stays for several, and says why when there is no wire.
+    s.mouse = None;
+    s.junction_key();
+    assert!(matches!(s.tool, Tool::Junction));
+    assert!(matches!(click(&mut s, px(20., 5.)), Act::Say(_)));
+    assert_eq!(s.ed.connections().nets.len(), 1);
+    assert!(matches!(click(&mut s, px(50., 50.)), Act::Say(_)));
+    s.cancel();
+    assert!(matches!(s.tool, Tool::Select));
+}
+
+#[test]
+fn the_wire_tool_goes_on_and_loose_ends_too() {
+    let mut s = stage(Schematic::default());
+    s.ed.wire(&[pt(5, 5), pt(15, 5)]);
+    s.ed.wire(&[pt(5, 20), pt(15, 20)]);
+    s.ed.selection.clear();
+    s.mouse = None;
+    s.wire_key();
+    click(&mut s, px(8., 5.));
+    s.moved(px(8., 20.));
+    assert!(s.target().is_some());
+    click(&mut s, px(8., 20.));
+    assert!(matches!(s.tool, Tool::Wire), "ready for the next one");
+    s.cancel();
+    drag(&mut s, px(15., 5.), px(25., 9.));
+    assert!(s.ed.sheet().wires.iter().any(|w| w.touches(pt(25, 9))));
+    assert_eq!(s.ed.connections().nets.len(), 1);
+}

@@ -50,7 +50,7 @@ impl Rig {
     fn start(script: &str, breakpoints: &[(u64, &str, u32)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let breakpoints = breakpoints.iter().map(|(id, file, line)| Breakpoint { id: *id, path: root.join(file), line: *line }).collect();
+        let breakpoints = breakpoints.iter().map(|(id, file, line)| Breakpoint { id: *id, path: root.join(file), line: *line, rule: Default::default() }).collect();
         let (tx, events) = channel();
         let step = Step { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()] };
         let session = Session::start(&step, &root, breakpoints, vec!["counter".into(), "bad".into()], move |e| drop(tx.send(e))).unwrap();
@@ -128,7 +128,7 @@ fn changing_breakpoints_while_running_is_a_silent_pause() {
     rig.stop();
     rig.send(Command::Continue);
     rig.next(|e| (*e == Event::Running).then_some(()));
-    let b = |id, file: &str| Breakpoint { id, path: file.into(), line: 3 };
+    let b = |id, file: &str| Breakpoint { id, path: file.into(), line: 3, rule: Rule::default() };
     // Edits moved number 1, which stays; number 2 is new.
     rig.send(Command::Breakpoints(vec![b(1, "src/main.cpp"), b(2, "lost.cpp")]));
     rig.send(Command::Evaluate("x".into()));

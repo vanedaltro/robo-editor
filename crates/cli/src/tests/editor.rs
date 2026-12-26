@@ -177,6 +177,29 @@ fn breakpoints_follow_the_text_and_come_from_key_and_mouse() {
     assert!(b.screen().contains("Only code files"));
 }
 
+#[test]
+fn breakpoints_have_rules_and_are_there_the_next_time() {
+    let mut b = Bench::with_sketch(LOOP);
+    b.control('g');
+    b.answer("9");
+    b.app.act(actions::RULE, &mut b.session).unwrap();
+    b.answer("speed > 3");
+    assert!(b.screen().contains("Write it such as"), "{}", b.screen());
+    b.answer("if speed > 3");
+    assert!(b.row_of("speed = twice(speed)").contains("9 ◉"), "{}", b.screen());
+    b.app.act(actions::RULE, &mut b.session).unwrap();
+    assert!(b.screen().contains("if speed > 3"), "the question starts with what is there: {}", b.screen());
+    b.key(KeySymbol::Escape);
+    let kept = solder_core::debug::marks::kept(&b.app.project.root, 1);
+    assert_eq!((kept.len(), kept[0].line, kept[0].rule.when.as_str()), (1, 8, "speed > 3"));
+    // Pins of the board only.
+    b.app.act(actions::PINS, &mut b.session).unwrap();
+    b.answer("99");
+    assert!(b.screen().contains("not a GPIO"));
+    b.answer("4, 18");
+    assert_eq!(b.app.debug.pins, 1 << 4 | 1 << 18);
+}
+
 /// Needs a debugger for this computer, as the `debug` command does.
 #[test]
 fn a_simulated_sketch_is_debugged_step_by_step() {

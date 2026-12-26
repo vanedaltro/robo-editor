@@ -4,8 +4,8 @@
 //! that the stylesheet leaves beside it.
 
 use crate::app::{App, View};
-use crate::view::{self, COPPER, DIM, RED};
-use solder_core::debug::{Breakpoint, moved};
+use crate::view::{self, BLUE, COPPER, DIM, RED};
+use solder_core::debug::{self, Breakpoint, Rule, moved};
 use std::path::{Path, PathBuf};
 use termite::text::{WidthProfile, str_width};
 use termite::{Color, Overlay, OverlayKind, Rect, Session, Style, Widget};
@@ -73,8 +73,31 @@ impl Marks {
         self.breakpoints.retain(|m| m.at.path != path || m.at.line != line);
         if self.breakpoints.len() == before {
             self.next_id += 1;
-            self.breakpoints.push(Mark { at: Breakpoint { id: self.next_id, path: path.into(), line }, refused: None });
+            self.breakpoints.push(Mark { at: Breakpoint { id: self.next_id, path: path.into(), line, rule: Rule::default() }, refused: None });
         }
+    }
+
+    pub fn rule(&self, path: &Path, line: u32) -> Option<&Rule> {
+        self.breakpoints.iter().find(|m| m.at.path == path && m.at.line == line).map(|m| &m.at.rule)
+    }
+
+    /// Gives the breakpoint of a line another rule, and sets it if there is none.
+    pub fn set_rule(&mut self, path: &Path, line: u32, rule: Rule) {
+        if self.rule(path, line).is_none() {
+            self.flip(path, line);
+        }
+        // A new number, so that the debugger takes it as another one.
+        self.next_id += 1;
+        if let Some(m) = self.breakpoints.iter_mut().find(|m| m.at.path == path && m.at.line == line) {
+            (m.at.rule, m.at.id, m.refused) = (rule, self.next_id, None);
+        }
+    }
+
+    /// The breakpoints of the last time that this project was open.
+    pub fn restore(&mut self, root: &Path) {
+        let kept = debug::marks::kept(root, self.next_id + 1);
+        self.next_id += kept.len() as u64;
+        self.breakpoints = kept.into_iter().map(|at| Mark { at, refused: None }).collect();
     }
 
     pub fn list(&self) -> Vec<Breakpoint> {
@@ -118,6 +141,8 @@ impl App {
         let (text, area) = (e.editor.value(), view::text_area(self));
         let (margin, left, top) = (margin(text), e.scroll_x as i32, e.scroll_y as usize);
         let popup = self.layer().map(|l| Rect::new(l.x as i32, l.y as i32, l.size.columns, l.size.rows));
+        let here = self.marks.current.as_ref().filter(|c| c.0 == b.path);
+        let beside = here.map(|c| debug::beside(text, c.1, &self.debug.snapshot.locals)).unwrap_or_default();
         let mut out = Vec::new();
         let mut put = |x: i32, y: i32, text: String, style: Style| {
             let bounds = Rect::new(area.x + x, area.y + y, width(&text) as u16, 1);
@@ -134,6 +159,8 @@ impl App {
             // Signs and not only colours, for terminals without them.
             let (sign, ink) = match (mark, problem) {
                 (Some(m), _) if m.refused.is_some() => ("○", RED),
+                (Some(m), _) if !m.at.rule.say.is_empty() => ("◆", BLUE),
+                (Some(m), _) if m.at.rule != Rule::default() => ("◉", RED),
                 (Some(_), _) => ("●", RED),
                 (None, Some(p)) => ("!", view::severity_color(p.severity)),
                 (None, None) if here => (" ", COPPER),
@@ -142,16 +169,20 @@ impl App {
             let ink = if here { COPPER } else { ink };
             let number = format!("{:>1$} {sign}{2}", row + 1, margin - 3, if here { "▶" } else { " " });
             put(0, y, number, paint(ink, if here { HERE } else { BACK }, here || mark.is_some()));
-            let Some(p) = problem else { continue };
             // Behind the end of the line, where nobody types over it.
             let after = margin as i32 + width(line) as i32 + 2 - left;
             let room = area.width as i32 - after;
+            let said = beside.iter().find(|v| v.0 == row as u32);
+            let (mut message, ink) = match (said, problem) {
+                (Some((_, v)), _) => (v.clone(), DIM),
+                (None, Some(p)) => (format!("◂ {}", p.message.lines().next().unwrap_or("")), view::severity_color(p.severity)),
+                (None, None) => continue,
+            };
             if after >= margin as i32 && room >= LEAST as i32 && !line.contains('\t') {
-                let mut message = format!("◂ {}", p.message.lines().next().unwrap_or(""));
                 while width(&message) > room as usize {
                     message.pop();
                 }
-                put(after, y, message, paint(view::severity_color(p.severity), BACK, false));
+                put(after, y, message, paint(ink, BACK, false));
             }
         }
         out

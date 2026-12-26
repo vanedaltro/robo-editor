@@ -4,20 +4,21 @@ use crate::log::Tone;
 use crate::session::{Connection, Next, Task};
 use crate::workspace::{BottomTab, Tab, Workspace};
 use futures::StreamExt as _;
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::{mpsc::{UnboundedReceiver, unbounded}, oneshot};
 use gpui::{
     App, AppContext as _, AssetSource, Context, Entity, Hsla, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
-    Styled as _, Subscription, Window, actions,
+    Styled as _, Subscription, Task as Work, Window, actions,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
-    EditorState, GutterColumn, InputEditsEvent, InputEvent, InputHitArea, InputState, LineDecoration,
-    LineDecorationProvider,
+    EditorState, GutterColumn, InlayHintProvider, Input, InputEditsEvent, InputEvent, InputHitArea, InputState, LineDecoration,
+    LineDecorationProvider, Rope, RopeExt as _,
 };
+use lsp_types::{InlayHint, InlayHintLabel};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 use solder_core::clock::Instant;
 use solder_core::disk;
-use solder_core::debug::{self, Breakpoint, Command, Event, PROBES, Plan, Session, Snapshot, Unavailable, simulated};
+use solder_core::debug::{self, Breakpoint, Command, Event, PROBES, Plan, Rule, Session, Snapshot, Unavailable, simulated};
 use solder_core::project::is_source;
 use solder_core::serial::SIMULATED_BOARD;
 use std::borrow::Cow;
@@ -27,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-actions!(solder_debug, [Debug, Pause, StepOver, StepInto, StepOut, StopDebugging, ToggleBreakpoint]);
+actions!(solder_debug, [Debug, EditBreakpoint, Pause, RunToCursor, StepOver, StepInto, StepOut, StopDebugging, ToggleBreakpoint]);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -57,6 +58,8 @@ pub struct Marks {
     pub breakpoints: Vec<Mark>,
     /// Where the program is, and whether that is the innermost function.
     current: Option<(PathBuf, u32, bool)>,
+    /// What the names in that function stand for.
+    values: Vec<(String, String)>,
 }
 
 impl Marks {
@@ -117,13 +120,20 @@ pub struct Debugger {
     pub snapshot: Snapshot,
     pub watches: Vec<String>,
     pub watch_input: Entity<InputState>,
+    /// The values whose parts are shown.
+    open: Vec<String>,
+    /// The GPIOs that stop a simulated sketch when it changes them, a bit for each.
+    pub pins: u64,
+    pub pin_input: Entity<InputState>,
+    /// Who waits for the value of an expression.
+    asked: Vec<(String, oneshot::Sender<Result<String, String>>)>,
     session: Option<Session>,
     /// Events of older sessions carry an older number and are ignored.
     epoch: usize,
     next_id: u64,
     /// The code changed after the program was built, so lines may be off.
     edited: bool,
-    _submit: Subscription,
+    _submit: [Subscription; 2],
 }
 
 impl Debugger {
@@ -134,7 +144,17 @@ impl Debugger {
                 this.add_watch(window, cx);
             }
         });
+        let pin_input = cx.new(|cx| InputState::new(window, cx).placeholder("A GPIO, such as 4"));
+        let submit_pin = cx.subscribe_in(&pin_input, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.add_pins(window, cx);
+            }
+        });
         Self {
+            open: Vec::new(),
+            pins: 0,
+            pin_input,
+            asked: Vec::new(),
             state: State::Off,
             simulated: false,
             marks: Rc::default(),
@@ -145,7 +165,7 @@ impl Debugger {
             epoch: 0,
             next_id: 1,
             edited: false,
-            _submit: submit,
+            _submit: [submit, submit_pin],
         }
     }
 
@@ -169,6 +189,7 @@ impl Debugger {
         self.epoch += 1;
         self.session = None;
         self.state = State::Off;
+        self.asked.clear();
         self.marks.borrow_mut().current = None;
         for m in &mut self.marks.borrow_mut().breakpoints {
             m.refused = None;
@@ -180,7 +201,26 @@ impl Debugger {
         self.end();
         self.marks.borrow_mut().breakpoints.clear();
         self.watches.clear();
+        self.open.clear();
+        self.pins = 0;
         self.snapshot = Snapshot::default();
+    }
+
+    /// Sets the breakpoints of the last time that this project was open.
+    pub fn restore(&mut self, root: &Path) {
+        let kept = debug::marks::kept(root, self.next_id);
+        self.next_id += kept.len() as u64;
+        self.marks.borrow_mut().breakpoints = kept.into_iter().map(|at| Mark { saved: Some(at.line), at, refused: None }).collect();
+    }
+
+    /// What a new session needs to know besides the breakpoints and watches.
+    fn send_wishes(&self) {
+        if self.pins != 0 && self.simulated {
+            self.send(Command::Pins(self.pins));
+        }
+        if !self.open.is_empty() {
+            self.send(Command::Open(self.open.clone()));
+        }
     }
 
     fn breakpoints(&self) -> Vec<Breakpoint> {
@@ -198,7 +238,34 @@ struct Gutter {
     path: PathBuf,
 }
 
+/// Writes the values behind the lines while the program stands in this file.
+struct Beside {
+    marks: Rc<RefCell<Marks>>,
+    path: PathBuf,
+}
+
+impl InlayHintProvider for Beside {
+    fn inlay_hints(&self, text: &Rope, _: Range<usize>, _: &mut Window, _: &mut App) -> Work<anyhow::Result<Vec<InlayHint>>> {
+        let marks = self.marks.borrow();
+        let line = marks.current.as_ref().filter(|c| c.0 == self.path).map(|c| c.1);
+        let found = line.map(|l| debug::beside(&text.to_string(), l, &marks.values)).unwrap_or_default();
+        Work::ready(Ok(found.into_iter().map(|(line, said)| InlayHint {
+            position: text.offset_to_position(text.line_end_offset(line as usize)),
+            label: InlayHintLabel::String(format!("   {said}")),
+            kind: None,
+            text_edits: None,
+            tooltip: None,
+            padding_left: Some(true),
+            padding_right: None,
+            data: None,
+        }).collect()))
+    }
+}
+
 const ICON: &str = "solder/breakpoint.svg";
+/// With a rule, and one that only writes.
+const RULED: &str = "solder/breakpoint-rule.svg";
+const SAYS: &str = "solder/breakpoint-says.svg";
 
 impl LineDecorationProvider for Gutter {
     fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
@@ -208,8 +275,9 @@ impl LineDecorationProvider for Gutter {
             LineDecoration::new(*line as usize).with_background(color.opacity(0.22))
         });
         let breakpoints = marks.breakpoints.iter().filter(|m| m.at.path == self.path).map(|m| {
-            let color = if m.refused.is_some() { theme.muted_foreground } else { theme.danger };
-            LineDecoration::new(m.at.line as usize).with_gutter_icon(ICON, color)
+            let color = if m.refused.is_some() { theme.muted_foreground } else if m.at.rule.say.is_empty() { theme.danger } else { theme.info };
+            let icon = if !m.at.rule.say.is_empty() { SAYS } else if m.at.rule == Rule::default() { ICON } else { RULED };
+            LineDecoration::new(m.at.line as usize).with_gutter_icon(icon, color)
         });
         current.chain(breakpoints).filter(|d| rows.contains(&d.row())).collect()
     }
@@ -231,6 +299,8 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         match path {
             ICON => Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/breakpoint.svg")))),
+            RULED => Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/breakpoint-rule.svg")))),
+            SAYS => Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/breakpoint-says.svg")))),
             _ => Icons.load(path),
         }
     }
@@ -248,14 +318,16 @@ impl Workspace {
             return;
         }
         let gutter = Rc::new(Gutter { marks: self.debug.marks.clone(), path: path.into() });
+        let beside = Rc::new(Beside { marks: self.debug.marks.clone(), path: path.into() });
         editor.update(cx, |e, cx| {
             e.create_line_decorations_collection(gutter, cx);
+            e.lsp_mut().inlay_hint_provider = Some(beside);
         });
         let path = path.to_path_buf();
         // Ends with the editor.
         cx.subscribe(editor, move |this, _, event: &InputEditsEvent, _| {
             let mut marks = this.debug.marks.borrow_mut();
-            let Marks { breakpoints, current } = &mut *marks;
+            let Marks { breakpoints, current, .. } = &mut *marks;
             for (edit, _) in event.edits() {
                 let (start, old, new) = (edit.start_position, edit.old_end_position, edit.new_end_position);
                 let shift = |line: &mut u32| {
@@ -272,8 +344,8 @@ impl Workspace {
     }
 
     /// A press in the gutter of the open file, before the editor sees it.
-    pub fn press_editor(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Left || crate::DEMO {
+    pub fn press_editor(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(event.button, MouseButton::Left | MouseButton::Right) || crate::DEMO {
             return;
         }
         let Some((path, hit)) = self.active_tab().and_then(|t| Some((t.path.clone(), t.editor.read(cx).hit_test(event.position)?)))
@@ -284,15 +356,115 @@ impl Workspace {
             && column != Some(GutterColumn::FoldIcons)
             && is_source(&path)
         {
-            self.flip_breakpoint(path, row as u32, cx);
+            if event.button == MouseButton::Left {
+                self.flip_breakpoint(path, row as u32, cx);
+            } else {
+                self.ask_rule(path, row as u32, window, cx);
+            }
             cx.stop_propagation();
         }
     }
 
+    /// The line of the cursor, if code is in front.
+    fn cursor_line(&self, cx: &App) -> Option<(PathBuf, u32)> {
+        let tab = self.active_tab().filter(|t| !self.show_circuit && is_source(&t.path))?;
+        Some((tab.path.clone(), tab.editor.read(cx).cursor_position().line))
+    }
+
     pub fn toggle_breakpoint(&mut self, _: &ToggleBreakpoint, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab().filter(|t| !self.show_circuit && is_source(&t.path)) else { return };
-        let (path, line) = (tab.path.clone(), tab.editor.read(cx).cursor_position().line);
-        self.flip_breakpoint(path, line, cx);
+        if let Some((path, line)) = self.cursor_line(cx) {
+            self.flip_breakpoint(path, line, cx);
+        }
+    }
+
+    pub fn edit_breakpoint(&mut self, _: &EditBreakpoint, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((path, line)) = self.cursor_line(cx) {
+            self.ask_rule(path, line, window, cx);
+        }
+    }
+
+    pub fn run_to_cursor(&mut self, _: &RunToCursor, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, line)) = self.cursor_line(cx) else { return };
+        match self.debug.state {
+            State::Stopped => self.step(Command::RunTo { path, line }, cx),
+            State::Off => self.notify_error("Start debugging first. While the program stands still, this lets it run to the cursor.", window, cx),
+            _ => self.notify_error("Pause the program first.", window, cx),
+        }
+    }
+
+    /// Asks when a breakpoint counts and what it does, and sets it if there is none.
+    pub fn ask_rule(&mut self, path: PathBuf, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.debug.marks.borrow().breakpoints.iter().find(|m| m.at.path == path && m.at.line == line).map(|m| m.at.rule.clone()).unwrap_or_default();
+        let from = if old.from > 1 { old.from.to_string() } else { String::new() };
+        let mut field = |hint: &'static str, value: String| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(value));
+        let fields = [field("Always, or such as speed > 100", old.when), field("1", from), field("Nothing, or such as: speed is {speed}", old.say)];
+        let place = format!("{}:{}", path.file_name().unwrap_or_default().to_string_lossy(), line + 1);
+        let weak = cx.weak_entity();
+        let first = std::cell::Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                fields[0].update(cx, |i, cx| i.focus(window, cx));
+            }
+            let (weak, path, values) = (weak.clone(), path.clone(), fields.clone());
+            let apply = Rc::new(move |window: &mut Window, cx: &mut App| {
+                let [when, from, say] = values.each_ref().map(|f| f.read(cx).value().trim().to_string());
+                let from = if from.is_empty() { Ok(0) } else { from.parse() };
+                weak.update(cx, |this, cx| match from {
+                    Ok(from) => {
+                        this.set_rule(path.clone(), line, Rule { when, from, say }, cx);
+                        true
+                    }
+                    Err(_) => {
+                        this.notify_error("The count is a number, such as 5.", window, cx);
+                        false
+                    }
+                }).unwrap_or(true)
+            });
+            let ok = apply.clone();
+            let muted = cx.theme().muted_foreground;
+            let row = |label: &'static str, ix: usize| v_flex().gap_1().child(label).child(Input::new(&fields[ix]));
+            dialog
+                .title(format!("Breakpoint at {place}"))
+                .child(v_flex().gap_3()
+                    .child(row("Only if this is true", 0))
+                    .child(row("From which time on that the program gets here", 1))
+                    .child(row("Write this to the output and go on, instead of stopping", 2))
+                    .child(gpui::div().text_xs().text_color(muted).child("Values are in braces. Conditions and texts are C++ expressions that may use everything the function sees. Each check halts the program for a moment."))
+                    .child(Button::new("set-rule").primary().label("Set breakpoint").on_click(move |_, window, cx| {
+                        if ok(window, cx) {
+                            window.close_dialog(cx);
+                        }
+                    })))
+                .on_ok(move |_, window, cx| apply(window, cx))
+        });
+    }
+
+    pub fn set_rule(&mut self, path: PathBuf, line: u32, rule: Rule, cx: &mut Context<Self>) {
+        let there = self.debug.marks.borrow().breakpoints.iter().any(|m| m.at.path == path && m.at.line == line);
+        if !there {
+            self.flip_breakpoint(path.clone(), line, cx);
+        }
+        let d = &mut self.debug;
+        if let Some(m) = d.marks.borrow_mut().breakpoints.iter_mut().find(|m| m.at.path == path && m.at.line == line) {
+            // A new number, so that the debugger takes it as another one.
+            (m.at.rule, m.at.id, m.refused) = (rule, d.next_id, None);
+        }
+        d.next_id += 1;
+        self.breakpoints_changed(cx);
+    }
+
+    fn breakpoints_changed(&mut self, cx: &mut Context<Self>) {
+        self.debug.send_breakpoints();
+        self.keep_breakpoints();
+        self.redraw_editors(cx);
+        cx.notify();
+    }
+
+    /// Remembers the breakpoints for the next time that the project is opened.
+    pub fn keep_breakpoints(&self) {
+        if let Some(p) = &self.project {
+            debug::marks::keep(&p.root, &self.debug.breakpoints());
+        }
     }
 
     pub fn flip_breakpoint(&mut self, path: PathBuf, line: u32, cx: &mut Context<Self>) {
@@ -303,13 +475,11 @@ impl Workspace {
             let before = list.len();
             list.retain(|m| m.at.path != path || m.at.line != line);
             if list.len() == before {
-                list.push(Mark { at: Breakpoint { id: d.next_id, path, line }, saved: (!dirty).then_some(line), refused: None });
+                list.push(Mark { at: Breakpoint { id: d.next_id, path, line, rule: Rule::default() }, saved: (!dirty).then_some(line), refused: None });
                 d.next_id += 1;
             }
         }
-        d.send_breakpoints();
-        self.redraw_editors(cx);
-        cx.notify();
+        self.breakpoints_changed(cx);
     }
 
     fn redraw_editors(&self, cx: &mut Context<Self>) {
@@ -455,6 +625,7 @@ impl Workspace {
             Ok(s) => {
                 d.session = Some(s);
                 d.state = State::Starting;
+                d.send_wishes();
             }
             Err(e) => {
                 self.language.with(|c| c.build_finished(false));
@@ -479,6 +650,7 @@ impl Workspace {
         // Ends an older simulation, which must not take the new session with it.
         self.launch_tied(plan.program, tether, window, cx);
         self.debug.session = Some(session);
+        self.debug.send_wishes();
         self.debug.state = State::Starting;
         self.follow_debugger(rx, window, cx);
     }
@@ -534,6 +706,7 @@ impl Workspace {
                 if self.debug.state != State::Ending {
                     self.debug.state = State::Running;
                 }
+                self.debug.asked.clear();
                 self.show_current(None, cx);
             }
             Event::Stopped(s) => {
@@ -544,9 +717,17 @@ impl Workspace {
                     self.debug.state = State::Stopped;
                 }
                 self.debug.snapshot = *s;
+                {
+                    let s = &self.debug.snapshot;
+                    let watched = s.watches.iter().filter_map(|(n, v)| Some((n.clone(), v.clone().ok()?))).filter(|(n, _)| !s.locals.iter().any(|l| l.0 == *n));
+                    self.debug.marks.borrow_mut().values = s.locals.iter().cloned().chain(watched).collect();
+                }
                 if moved {
                     self.bottom = BottomTab::Debug;
                     self.show_frame(window, cx);
+                } else {
+                    let place = self.debug.marks.borrow().current.clone();
+                    self.show_current(place, cx);
                 }
             }
             Event::Breakpoint { id, line } => {
@@ -563,9 +744,14 @@ impl Workspace {
                         }
                     }
                 }
+                self.keep_breakpoints();
                 self.redraw_editors(cx);
             }
-            Event::Value(_) => {}
+            Event::Value((what, value)) => {
+                if let Some(ix) = self.debug.asked.iter().position(|a| a.0 == what) {
+                    let _ = self.debug.asked.remove(ix).1.send(value);
+                }
+            }
             Event::Error(why) => {
                 self.session.output.push(why.clone(), Tone::Error);
                 self.notify_error(why, window, cx);
@@ -593,9 +779,9 @@ impl Workspace {
 
     /// Ends the session and what shows it.
     pub fn debugging_over(&mut self, cx: &mut Context<Self>) {
+        self.show_current(None, cx);
         self.debug.end();
         self.language.with(|c| c.build_finished(false));
-        self.redraw_editors(cx);
     }
 
     /// Opens the selected frame's file, if it is the user's.
@@ -611,8 +797,83 @@ impl Workspace {
     }
 
     fn show_current(&mut self, place: Option<(PathBuf, u32, bool)>, cx: &mut Context<Self>) {
-        self.debug.marks.borrow_mut().current = place;
-        self.redraw_editors(cx);
+        let old = std::mem::replace(&mut self.debug.marks.borrow_mut().current, place.clone());
+        for Tab { editor, path, .. } in &self.tabs {
+            let concerned = [&old, &place].into_iter().flatten().any(|c| c.0 == *path);
+            editor.update(cx, |e, cx| if concerned { e.refresh(cx) } else { cx.notify() });
+        }
+    }
+
+    /// Asks for a value while the program stands still. The answer is short to come.
+    pub fn ask_value(&mut self, what: &str) -> Option<oneshot::Receiver<Result<String, String>>> {
+        if self.debug.state != State::Stopped {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        self.debug.asked.push((what.into(), tx));
+        self.debug.send(Command::Evaluate(what.into()));
+        Some(rx)
+    }
+
+    /// Shows or hides the parts of a value.
+    pub fn flip_value(&mut self, path: &str) {
+        let open = &mut self.debug.open;
+        let before = open.len();
+        open.retain(|p| p != path);
+        if open.len() == before {
+            open.push(path.into());
+        }
+        self.debug.send(Command::Open(self.debug.open.clone()));
+    }
+
+    /// Asks for a new value for a variable.
+    pub fn change_value(&mut self, name: String, now: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(now));
+        let weak = cx.weak_entity();
+        let first = std::cell::Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                input.update(cx, |i, cx| i.focus(window, cx));
+            }
+            let (weak, name, value) = (weak.clone(), name.clone(), input.clone());
+            let title = format!("New value of {name}");
+            let apply = Rc::new(move |cx: &mut App| {
+                let value = value.read(cx).value().trim().to_string();
+                let _ = weak.update(cx, |this, cx| if !value.is_empty() {
+                    this.step(Command::Set { name: name.clone(), value }, cx);
+                });
+            });
+            let ok = apply.clone();
+            dialog.title(title).child(v_flex().gap_3().child(Input::new(&input)).child(
+                Button::new("set-value").primary().label("Set").on_click(move |_, window, cx| {
+                    ok(cx);
+                    window.close_dialog(cx);
+                })))
+                .on_ok(move |_, _, cx| {
+                    apply(cx);
+                    true
+                })
+        });
+    }
+
+    pub fn add_pins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chip) = self.project.as_ref().map(|p| p.board.chip) else { return };
+        let input = self.debug.pin_input.clone();
+        match debug::pins(&input.read(cx).value(), chip) {
+            Ok(pins) => {
+                input.update(cx, |i, cx| i.set_value("", window, cx));
+                self.set_pins(self.debug.pins | pins, cx);
+            }
+            Err(why) => self.notify_error(why, window, cx),
+        }
+    }
+
+    pub fn set_pins(&mut self, pins: u64, cx: &mut Context<Self>) {
+        self.debug.pins = pins;
+        if self.debug.simulated {
+            self.debug.send(Command::Pins(pins));
+        }
+        cx.notify();
     }
 
     pub fn select_frame(&mut self, thread: u32, frame: u32) {
@@ -700,19 +961,19 @@ mod tests {
     #[test]
     fn breakpoints_go_back_when_edits_are_thrown_away() {
         let path = PathBuf::from("main.cpp");
-        let mark = |line, saved| Mark { at: Breakpoint { id: line as u64, path: path.clone(), line }, saved, refused: None };
+        let mark = |line, saved| Mark { at: Breakpoint { id: line as u64, path: path.clone(), line, rule: Rule::default() }, saved, refused: None };
         // Two lines were added at the top and one before `d`.
         let (now, then) = ("x\ny\na\nb\nc\nz\nd\ne", "a\nb\nc\nd\ne");
-        let mut marks = Marks { breakpoints: vec![mark(3, Some(1)), mark(7, None)], current: None };
+        let mut marks = Marks { breakpoints: vec![mark(3, Some(1)), mark(7, None)], ..Marks::default() };
         marks.discard(&path, now, then);
         assert_eq!(lines(&marks), [1, 4]);
         // Saving makes the shifted lines the right ones.
-        let mut marks = Marks { breakpoints: vec![mark(3, Some(1))], current: None };
+        let mut marks = Marks { breakpoints: vec![mark(3, Some(1))], ..Marks::default() };
         marks.saved(&path);
         marks.discard(&path, now, now);
         assert_eq!(lines(&marks), [3]);
         // Both were on one line of the old text.
-        let mut marks = Marks { breakpoints: vec![mark(3, Some(1)), mark(4, Some(1))], current: None };
+        let mut marks = Marks { breakpoints: vec![mark(3, Some(1)), mark(4, Some(1))], ..Marks::default() };
         marks.discard(&path, now, then);
         assert_eq!(lines(&marks), [1]);
     }

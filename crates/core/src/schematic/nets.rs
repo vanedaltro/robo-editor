@@ -141,7 +141,7 @@ pub fn connections(sheet: &Sheet, library: &Library) -> Connections {
         let n = (first_label + i) as u32;
         let text = l.text.trim();
         let key = if l.kind == LabelKind::Ground || is_ground(text) { "0".into() } else { word(text).to_lowercase() };
-        if key == "_" {
+        if key == "_" || l.kind == LabelKind::Junction {
             continue;
         }
         let same = *names.entry(key).or_insert(n);
@@ -170,9 +170,12 @@ pub fn connections(sheet: &Sheet, library: &Library) -> Connections {
     let mut given: Vec<Vec<(u8, u32, String)>> = vec![Vec::new(); out.nets.len()];
     for (i, l) in sheet.labels.iter().enumerate() {
         let net = net_of(&mut out, &mut joined, first_label + i);
-        out.nets[net].labels.push(l.id);
         out.of_label.insert(l.id, net);
         given.resize(out.nets.len(), Vec::new());
+        if l.kind == LabelKind::Junction {
+            continue;
+        }
+        out.nets[net].labels.push(l.id);
         let text = word(&l.text);
         // Ground wins over a supply, that over a port, and that over a plain name.
         let rank = match l.kind {

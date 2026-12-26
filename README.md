@@ -69,7 +69,7 @@ New to it? Choose **New schematic** and start from an example, such as the ampli
 | **Second ESP32 as the instrument** | A spare board measures real wires: pulses from about 1 µs, voltages at up to 250,000 samples a second |
 | **Live pins** | Levels, volts and PWM on the board drawing, from the simulation, a second ESP32 or the robot itself |
 | **What is on this board?** | Chip, revision, flash and radio of the board you plugged in, and the I2C parts connected to it |
-| **Debugger** | Breakpoints, stepping, call stack, threads and watches. In the simulator the code, circuit and motors stop together, without extra hardware. On a real chip it works over JTAG |
+| **Debugger** | Breakpoints with conditions, counts or a text to write, stepping, run to the cursor, values beside the code, call stack, threads and watches. It can stop when a pin changes. In the simulator the code, circuit and motors stop together, without extra hardware. On a real chip it works over JTAG |
 | **Plain error messages** | Brownouts, watchdog resets and failed uploads are explained under the original text |
 
 ## Bring an assistant

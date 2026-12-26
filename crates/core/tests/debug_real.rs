@@ -108,7 +108,7 @@ fn debugs_a_real_program() {
     println!("built in {:?}", t.elapsed());
 
     let main = project.root.join("src/main.cpp");
-    let b = |id, line: u32| Breakpoint { id, path: main.clone(), line: line - 1 };
+    let b = |id, line: u32| Breakpoint { id, path: main.clone(), line: line - 1, rule: Default::default() };
     let (tx, events) = channel();
     let t = Instant::now();
     let session = Session::start(&plan.debugger, &plan.root, vec![b(1, 5), b(2, 900)], vec!["counter".into(), "nothing".into()],

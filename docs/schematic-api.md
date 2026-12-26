@@ -21,7 +21,7 @@ For those who build a front end. Everything is in `solder-core`, knows nothing o
 - `Schematic { title, analyses, symbols, sheets }`. The first sheet is the circuit. Another one counts where a part with the symbol `sheet:NAME` stands for it; its labels of the kinds `Input`, `Output` and `Port` are its pins.
 - `Sheet { parts, wires, labels, directives, notes }`. Every item has an `id`, unique in the whole schematic.
 - A `Part` has a `symbol`, a `name` (R1), a `value` and `params`. An empty value means the usual one, which `Symbol::get` returns.
-- **What touches is connected**: a pin, a label or the end of a wire anywhere on a wire. Two wires that only cross are not. Junctions are not stored; `draw` puts a dot where three meet.
+- **What touches is connected**: a pin, a label or the end of a wire anywhere on a wire. Two wires that only cross are not. `draw` puts a dot where three meet. `Editor::junction` puts one anywhere on a wire, or joins two that cross; it is a label of the kind `Junction`, without a name.
 - There are no buses.
 
 ## The loop of a front end

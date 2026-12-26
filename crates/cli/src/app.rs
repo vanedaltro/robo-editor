@@ -186,6 +186,10 @@ pub enum Prompt {
     ReplaceWith,
     /// An expression to show at every stop.
     Watch,
+    /// When a breakpoint counts, a new value, and pins to stop at.
+    Rule,
+    SetValue,
+    Pins,
     /// The folder of a new project, or of one that exists.
     NewProject,
     Folder,
@@ -414,6 +418,7 @@ impl App {
             quit: false,
             project,
         };
+        app.marks.restore(&app.project.root);
         app.read_tree();
         app.load_circuit();
         if let Some(main) = app.project.main_file() {
@@ -644,6 +649,7 @@ impl App {
         (b.saved, b.raw) = (text, raw);
         b.dirty = false;
         self.language.saved(&path);
+        self.keep_breakpoints();
         self.say(format!("Saved {name}"), Tone::Success);
         self.sync_parts();
         true
@@ -917,6 +923,9 @@ impl App {
             actions::STEP_OVER => self.step(Command::StepOver),
             actions::STEP_INTO => self.step(Command::StepInto),
             actions::STEP_OUT => self.step(Command::StepOut),
+            actions::RULE => self.ask_rule(None, session)?,
+            actions::RUN_TO => self.run_to_caret(session),
+            actions::PINS => self.ask(Prompt::Pins, session)?,
             actions::PAUSE => self.step(Command::Pause),
             actions::STOP_DEBUG => self.stop_debugging(),
             actions::WATCH => self.ask(Prompt::Watch, session)?,
@@ -1006,6 +1015,16 @@ impl App {
                         Some(Prompt::Search) => self.search(&text, session)?,
                         Some(Prompt::Replace) => self.ask_replacement(&text, session)?,
                         Some(Prompt::ReplaceWith) => self.replace_everywhere(&text, session)?,
+                        Some(prompt @ (Prompt::Rule | Prompt::SetValue | Prompt::Pins)) => {
+                            if self.debug_answer(prompt, &text) {
+                                self.show(session)?;
+                                session.focus(if self.panel == Panel::Debug { view::DEBUGGER } else { self.buffers.get(self.active).map_or(view::FILES, |b| b.key) })?;
+                            } else {
+                                let why = self.status.take();
+                                self.ask(prompt, session)?;
+                                self.status = why;
+                            }
+                        }
                         Some(Prompt::Watch) => {
                             self.add_watch(&text);
                             self.show(session)?;

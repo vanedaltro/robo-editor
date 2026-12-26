@@ -408,18 +408,39 @@ Solder warns you if your code uses a pin that the debugger needs. It asks for yo
 | Ctrl+D or F5 | Go on |
 | F10, F11 | Next line, step into |
 | `c` `n` `s` `f`, `p`, `q` | In the panel: go on, next line, into, out; pause; end |
-| `w`, `d`, Enter | In the panel: watch a value, remove, show this call or breakpoint |
+| `w`, `d`, Enter | In the panel: watch a value, remove, show this call or breakpoint, open a structure |
+| `e` | In the panel: change this value, or the rule of this breakpoint |
+| Alt+K | Give the breakpoint of this line a rule |
+| `h` or Alt+R | Run to the line of the caret |
+| `i` | In the panel: stop when a pin changes (simulator) |
+
+### More than stopping
+
+- **Breakpoints with rules.** Right-click beside the line number, or press Shift+F9. A breakpoint can stop only while something is true (`speed > 100`), only from the fifth time on, or not at all: then it writes a text such as `speed is {speed}` to the output and goes on. That is like `Serial.println`, without changing the sketch.
+- **Run to the cursor** with Shift+F10.
+- **Values in the code.** While the program stands still, each line above it shows the values of its variables. Point at a variable to read it.
+- **Change a value** with the pencil beside it, and go on with the new one.
+- **Open** structures, arrays and objects with the arrow in front of them.
+- **Stop when a pin changes,** in the simulator only: type the GPIO in the Debug tab. The sketch stops at the `digitalWrite`, `analogWrite` or `ledcWrite` that wrote something else to it, and you see who did it. Changes by libraries that use the chip's registers or its RMT, SPI or I2C hardware are not noticed.
+
+A condition or a text is checked by the debugger, which halts the program each time it passes that line. On a board this costs milliseconds. In the simulator the sketch does not notice, but it runs slower.
 
 **As a command:**
 
 ```sh
 solder-cli debug my-robot --break src/main.cpp:12
+solder-cli debug my-robot --break "src/main.cpp:12 if speed > 100"
 solder-cli debug my-robot --probe esp-prog   # or esp-bridge, jlink, cmsis-dap
 ```
 
 | Type | To |
 | --- | --- |
 | `b src/main.cpp:12`, `d 1` | Set a breakpoint, delete breakpoint 1 |
+| `b 12 if speed > 100 from 5 say speed is {speed}` | Set one with a rule; each part may be missing |
+| `u 20` | Run until line 20 |
+| `set speed = 5` | Change a value |
+| `o robot` | Show or hide the parts of a structure or an array |
+| `pins 4 18` | Stop when the sketch changes one of these GPIOs (simulator). `pins` alone ends that |
 | `c`, `pause` | Continue, halt now |
 | `n`, `s`, `f` | Next line, step into, step out |
 | `p speed * 2`, `w speed` | Read a value once, show it at every stop |
@@ -433,7 +454,7 @@ Commands can also be piped in from a script.
 - The first debug build compiles everything again, in `.pio/solder-debug`, so your normal build stays as it is.
 - Upload is off while you debug. A serial monitor that is already open stays open, but opening or resetting it has to wait, because that can restart the chip.
 - Some values show `<optimized out>` where the compiler removed them.
-- Breakpoints are not saved when you close the project.
+- Breakpoints are kept for the next time you open the project, in `.solder/breakpoints.json`, which is not shared.
 - If Solder crashes or is killed, the debugger ends too and the probe is free again. On Windows it may stay behind; end it in the Task Manager.
 - For ESP-IDF, Arduino CLI and Rust projects, Solder tells you what to use instead.
 
@@ -582,8 +603,9 @@ In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. The
 | Ctrl+/ | Make lines a comment, or code again |
 | F5 / Shift+F5 | Debug or continue / stop debugging |
 | F6 | Pause the program |
-| F9 | Set or remove a breakpoint |
+| F9 / Shift+F9 | Set or remove a breakpoint / give it a rule |
 | F10 / F11 / Shift+F11 | Step over / into / out |
+| Shift+F10 | Run to the cursor |
 
 On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
@@ -596,7 +618,8 @@ The breadboard shows how an ESP32 is wired. For analog circuits, such as filters
 **New schematic** is on the welcome page and in the title bar, with examples to start from. The website shows the same editor, but cannot simulate.
 
 - **Add parts** by typing: `res`, `10k`, `2n3904`, `gnd`. Enter picks one, the next click places it. Or drag from the list on the left.
-- **Wire** by dragging from a pin. Wires find their way around parts, and follow when you move one.
+- **Wire** by dragging from a pin, a junction or the loose end of a wire. While you draw, all pins light up, the end jumps to what is near it, and dropping it on a part takes the nearest pin. Wires find their way around parts, and follow when you move one. W starts at the wire under the pointer; pressed over nothing, it draws one wire after another.
+- **Junctions**: press J over a wire, or use the button with the dot. Drag from the dot to branch off, or select it with Shift+click to slide it along. Where two wires cross without touching, J joins them, and J again separates them.
 - **Change a value** by double-clicking it, or in the card of the selected part. The slider under a value goes from a tenth to ten times of it. After a run, the curves follow while you drag.
 - R turns, X mirrors, P probes, Delete removes. Scroll moves, Ctrl or Cmd with scroll zooms, and the usual keys copy, paste and undo.
 
@@ -654,6 +677,7 @@ Open a `.schem` file in `solder-cli`, or choose **New schematic** from the comma
 | `w` | Start a wire. Enter sets a corner or ends it, Space bends it the other way |
 | `e` | Values of the part, or the text |
 | `n` | Name the net here |
+| `W` | Put a junction on a wire or a crossing, or take it off. Enter on it starts a branch |
 | `m`, `r`, `x`, `d`, `D` | Move with its wires, rotate, mirror, delete, duplicate |
 | `s`, `v`, `*`, `N` | Choose one more, with a box, everything, the whole net |
 | `y`, `p` | Copy and paste. Lines of SPICE can be pasted too |

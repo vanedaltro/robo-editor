@@ -8,7 +8,7 @@ use crate::picker::{Item, Pick};
 use anyhow::Result;
 use solder_core::pins::Severity;
 use solder_core::schematic::draw::{self, Drawn};
-use solder_core::schematic::edit::{self, Hit};
+use solder_core::schematic::edit::{self, Dot, Hit};
 use solder_core::schematic::route::Router;
 use solder_core::schematic::typed::Thing;
 use solder_core::schematic::{Finding, Label, LabelKind, Part, Point, Setup, Sheet, Wire, pt};
@@ -277,6 +277,19 @@ impl App {
                 doc.card = Some(Card::Add { line, at: 0 });
             }
             'w' => doc.start_wire(false),
+            'W' => {
+                let said = match doc.ed.junction(doc.cursor) {
+                    Dot::Nothing => ("A junction goes on a wire. Move the cursor to one first.", Tone::Hint),
+                    Dot::Placed(_, true) => ("The two wires are connected here now. u takes it back.", Tone::Plain),
+                    Dot::Placed(..) => ("Junction placed. w draws a wire from here.", Tone::Plain),
+                    Dot::Removed(true) => ("The wires only cross here now. u takes it back.", Tone::Plain),
+                    Dot::Removed(false) => ("Junction taken away.", Tone::Plain),
+                };
+                match doc.joined() {
+                    Some(why) => self.say(why, Tone::Warning),
+                    None => self.say(said.0, said.1),
+                }
+            }
             'u' => self.schematic_history(true),
             'U' => self.schematic_history(false),
             'm' => {
@@ -428,6 +441,7 @@ impl App {
             Tool::None => {
                 let hits = doc.ed.hits(at.x as f32, at.y as f32, 0.3);
                 match hits.first() {
+                    Some(Hit::Label(id)) if doc.ed.sheet().junction(at).is_some_and(|l| l.id == *id) => doc.start_wire(false),
                     Some(Hit::Part(_) | Hit::Label(_) | Hit::Note(_) | Hit::Directive(_)) => self.open_form(),
                     _ => doc.start_wire(false),
                 }
@@ -845,8 +859,9 @@ impl App {
             PointerKind::Drag(PointerButton::Left) if !matches!(doc.tool, Tool::None) || pulled => {
                 if matches!(doc.tool, Tool::None) {
                     // From a pin or the end of a wire a drag draws a wire, from a part it moves the part.
+                    let dot = |at| self.desk.docs[self.desk.at].ed.sheet().junction(at).is_some();
                     match self.desk.pressed {
-                        Some((from, Some(Hit::Pin { .. } | Hit::WireEnd { .. }))) if self.desk.docs[self.desk.at].ed.selection.len() < 2 => {
+                        Some((from, Some(hit))) if (matches!(hit, Hit::Pin { .. } | Hit::WireEnd { .. }) || dot(from)) && self.desk.docs[self.desk.at].ed.selection.len() < 2 => {
                             let doc = &mut self.desk.docs[self.desk.at];
                             doc.cursor = from;
                             doc.start_wire(true);

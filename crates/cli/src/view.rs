@@ -541,7 +541,10 @@ fn bench(app: &App) -> Node {
 
 fn status(app: &mut App, caret: Option<(u32, u32)>) -> Node {
     if let Some(prompt) = app.prompt {
+        let debugging = app.debug_question(prompt);
+        let first = debugging.as_ref().map(|q| q.2.clone()).unwrap_or_default();
         let (label, hint) = match prompt {
+            _ if debugging.is_some() => debugging.map(|q| (q.0, q.1)).unwrap_or_default(),
             Prompt::Find => (" Find: ".into(), "Enter finds, F3 finds the next, Esc cancels".into()),
             Prompt::NewFile => (" New file: ".into(), "such as src/motor.h".into()),
             Prompt::Probe => (" Look at: ".into(), "a pin such as 4, its voltage as 4 volts, or a leg such as LED A".into()),
@@ -558,7 +561,7 @@ fn status(app: &mut App, caret: Option<(u32, u32)>) -> Node {
             Prompt::Folder => (" Open folder: ".into(), "a path such as ~/robots/arm".into()),
             _ => circuit::question(app, prompt).or_else(|| crate::schematic::keys::question(app, prompt)).unwrap_or_default(),
         };
-        let mut field = Editor::new(EditMode::Field, "");
+        let mut field = Editor::new(EditMode::Field, first);
         // The reason an answer was refused matters more than the hint.
         field.placeholder = app.status.as_ref().map_or(hint, |s| s.0.clone());
         let field = Node::widget(PROMPT, Widget::editor(field, 1)).with_class("field");

@@ -55,7 +55,7 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 
 ## Loose ends
 
-- Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; breakpoints that are kept when the project closes
+- Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; stepping in the browser demo
 - Language server: help with parameters while typing a call and the Arduino framework's source files as well as its headers
 - Schematics: use them for real work in the desktop window and on Windows; simulate in the browser demo; try Verilog-A models with OpenVAF
 - Terminal app: what [the comparison with the desktop app](docs/terminal-parity.md) still lists

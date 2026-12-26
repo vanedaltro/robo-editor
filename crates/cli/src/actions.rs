@@ -63,6 +63,9 @@ pub const NEW_SHEET: u64 = 73;
 /// Tab and Shift+Tab in a schematic.
 pub const NEXT_PIN: u64 = 74;
 pub const LAST_PIN: u64 = 75;
+pub const RULE: u64 = 76;
+pub const RUN_TO: u64 = 77;
+pub const PINS: u64 = 78;
 
 type Key = (KeySymbol, Modifiers);
 
@@ -99,9 +102,12 @@ pub fn all() -> Vec<Action> {
         a(CLEAN, "Clean build files", "", &[]),
         a(DEBUG, "Debug, or go on after a stop", "Ctrl+D", &[control('d')]),
         a(BREAKPOINT, "Breakpoint on this line: set or remove", "Ctrl+K", &[control('k')]),
+        a(RULE, "Breakpoint on this line: condition, count or text", "Alt+K", &[alt('k')]),
         a(STEP_OVER, "Debug: next line", "F10", &[]),
         a(STEP_INTO, "Debug: step into the function", "F11", &[function(11)]),
         a(STEP_OUT, "Debug: step out of the function", "", &[]),
+        a(RUN_TO, "Debug: run to this line", "Alt+R", &[alt('r')]),
+        a(PINS, "Debug: stop when a pin changes", "", &[]),
         a(PAUSE, "Debug: pause", "", &[]),
         a(WATCH, "Debug: watch a value", "", &[]),
         a(STOP_DEBUG, "Debug: end", "", &[]),

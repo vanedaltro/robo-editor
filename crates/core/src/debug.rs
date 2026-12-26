@@ -5,10 +5,12 @@
 //! computer. Either way a [`Session`] runs the debugger.
 
 mod dap;
+pub mod marks;
 pub mod mi;
 mod plan;
 pub mod simulated;
 
+pub use marks::Rule;
 pub use plan::{BUILTIN, PROBES, Plan, Probe, Unavailable, hardware_breakpoints, plan, plan_with, remember_probe};
 
 use crate::diagnostics::strip_ansi;
@@ -33,11 +35,25 @@ pub struct Breakpoint {
     pub path: PathBuf,
     /// Zero-based.
     pub line: u32,
+    /// Another rule needs another `id`.
+    pub rule: Rule,
 }
+
+/// The breakpoint of a run to the cursor. It goes at the next stop.
+const CURSOR: u64 = u64::MAX;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Continue,
+    /// Goes on to this line, zero-based, or to a breakpoint before it.
+    RunTo { path: PathBuf, line: u32 },
+    /// Gives a variable a new value.
+    Set { name: String, value: String },
+    /// The paths of all the values whose parts are shown. See [`Variable::path`].
+    Open(Vec<String>),
+    /// Stops when the sketch writes something else to one of these GPIOs, a bit for each.
+    /// Only for simulated sketches.
+    Pins(u64),
     Pause,
     /// To the next line, running calls without stopping in them.
     StepOver,
@@ -69,6 +85,28 @@ pub struct Thread {
     pub function: String,
 }
 
+/// A value inside another one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Variable {
+    pub name: String,
+    /// The expression that means it, such as `robot.left` or `buffer[3]`.
+    pub path: String,
+    pub value: String,
+    /// It has parts.
+    pub more: bool,
+}
+
+/// A line in the list of values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown<'a> {
+    pub depth: usize,
+    pub name: &'a str,
+    pub path: &'a str,
+    pub value: &'a str,
+    pub more: bool,
+    pub open: bool,
+}
+
 /// An expression with its value, or why it has none.
 pub type Watched = (String, Result<String, String>);
 
@@ -83,10 +121,29 @@ pub struct Snapshot {
     pub frame: u32,
     /// Arguments first.
     pub locals: Vec<(String, String)>,
+    /// Those of them that have parts.
+    pub deep: Vec<String>,
+    /// The parts of the values that are open, by path.
+    pub inside: Vec<(String, Vec<Variable>)>,
     pub watches: Vec<Watched>,
 }
 
 impl Snapshot {
+    /// The values as a list, with the parts of open ones below them.
+    pub fn values(&self) -> Vec<Shown<'_>> {
+        fn add<'a>(s: &'a Snapshot, out: &mut Vec<Shown<'a>>, depth: usize, (name, path, value, more): (&'a str, &'a str, &'a str, bool)) {
+            let parts = s.inside.iter().find(|(p, _)| p == path).filter(|_| more && depth < 12);
+            out.push(Shown { depth, name, path, value, more, open: parts.is_some() });
+            for v in parts.into_iter().flat_map(|p| &p.1) {
+                add(s, out, depth + 1, (&v.name, &v.path, &v.value, v.more));
+            }
+        }
+        let mut out = Vec::new();
+        for (name, value) in &self.locals {
+            add(self, &mut out, 0, (name, name, value, self.deep.contains(name)));
+        }
+        out
+    }
     pub fn selected(&self) -> Option<&Frame> {
         self.frames.iter().find(|f| f.level == self.frame)
     }
@@ -195,6 +252,8 @@ impl Session {
             placed: HashMap::new(),
             watches,
             snapshot: Snapshot::default(),
+            open: Vec::new(),
+            cursor: None,
         };
         let thread = std::thread::spawn(move || worker.run());
         Ok(Self { inputs, hurry, thread: Some(thread) })
@@ -276,6 +335,21 @@ struct Worker {
     placed: HashMap<u64, Option<String>>,
     watches: Vec<String>,
     snapshot: Snapshot,
+    /// Values whose parts are shown.
+    open: Vec<String>,
+    /// GDB's number for the breakpoint of a run to the cursor.
+    cursor: Option<String>,
+}
+
+/// Parts of a value that are shown.
+const PARTS: usize = 100;
+
+/// What a breakpoint writes.
+fn said(rule: &Rule, mut value: impl FnMut(&str) -> Result<String, String>) -> String {
+    rule.pieces().into_iter().map(|p| match p {
+        marks::Piece::Text(t) => t.to_string(),
+        marks::Piece::Value(e) => value(e).unwrap_or_else(|why| format!("{{{e}: {why}}}")),
+    }).collect()
 }
 
 const READY: &str = "PlatformIO: Initialization completed";
@@ -539,6 +613,9 @@ impl Worker {
                     self.look(self.snapshot.thread, Some(self.snapshot.frame));
                 }
             }
+            Command::Pins(0) => {}
+            Command::Pins(_) => self.emit(Event::Error("Only the simulator can stop when a pin changes.".into())),
+            Command::Open(open) if self.running => self.open = open,
             Command::Pause => {
                 if let Err(e) = self.interrupt() {
                     self.emit(Event::Error(e));
@@ -554,6 +631,26 @@ impl Worker {
             // Pressed just before the program went on. There is nothing to step from.
             _ if self.running => {}
             Command::Continue => self.go("-exec-continue"),
+            Command::RunTo { path, line } => {
+                let b = Breakpoint { id: CURSOR, path, line, rule: Rule::default() };
+                match self.insert(&b) {
+                    Ok((number, _)) => {
+                        self.cursor = Some(number);
+                        self.go("-exec-continue");
+                    }
+                    Err(e) => self.emit(Event::Error(e)),
+                }
+            }
+            Command::Set { name, value } => {
+                match self.evaluate(&format!("{name} = {value}"), &at) {
+                    Ok(_) => self.look(self.snapshot.thread, Some(self.snapshot.frame)),
+                    Err(e) => self.emit(Event::Error(e)),
+                }
+            }
+            Command::Open(open) => {
+                self.open = open;
+                self.look(self.snapshot.thread, Some(self.snapshot.frame));
+            }
             Command::StepOver => self.go(&format!("-exec-next {thread}")),
             Command::StepInto => self.go(&format!("-exec-step {thread}")),
             Command::StepOut => {
@@ -588,10 +685,17 @@ impl Worker {
     fn insert(&mut self, b: &Breakpoint) -> Result<(String, u32), String> {
         let relative = b.path.strip_prefix(&self.root).unwrap_or(&b.path).to_path_buf();
         let mut result = Err(String::new());
+        let mut rule = String::new();
+        if !b.rule.when.is_empty() {
+            rule += &format!("-c {} ", quote(&b.rule.when));
+        }
+        if b.rule.from > 1 {
+            rule += &format!("-i {} ", b.rule.from - 1);
+        }
         // The program may record its files with a full or a relative path.
         for path in [&b.path, &relative] {
             let source = quote(&path.to_string_lossy());
-            result = self.call(&format!("-break-insert --source {source} --line {}", b.line + 1));
+            result = self.call(&format!("-break-insert {rule}--source {source} --line {}", b.line + 1));
             if result.is_ok() {
                 break;
             }
@@ -610,6 +714,23 @@ impl Worker {
     fn report(&mut self, stop: &Value) {
         self.snapshot.reason = reason(stop);
         let thread = stop.number("thread-id").unwrap_or(self.snapshot.thread.max(1));
+        let hit = stop.text("bkptno");
+        if let Some(number) = self.cursor.take() {
+            if hit == Some(&number) {
+                self.snapshot.reason = "Stopped at the cursor.".into();
+            }
+            let _ = self.call(&format!("-break-delete {number}"));
+        }
+        let rule = hit.and_then(|n| {
+            let id = self.placed.iter().find(|(_, p)| p.as_deref() == Some(n))?.0;
+            Some(self.wanted.iter().find(|b| b.id == *id)?.rule.clone())
+        });
+        if let Some(rule) = rule.filter(|r| !r.say.is_empty()) {
+            let at = format!("--thread {thread} --frame 0");
+            let said = said(&rule, |e| self.evaluate(e, &at));
+            self.emit(Event::Output(said));
+            return self.go("-exec-continue");
+        }
         if stop.text("reason").is_some_and(|r| r.starts_with("exited")) {
             self.stopping = true;
             return self.emit(Event::Error("The program has ended.".into()));
@@ -652,10 +773,15 @@ impl Worker {
                 let (args, locals): (Vec<_>, Vec<_>) = v.list("variables").iter().partition(|v| v.text("arg").is_some());
                 args.into_iter().chain(locals)
                     .filter_map(|v| Some((v.text("name")?.into(), short(v.text("value").unwrap_or("not available")))))
-                    .collect()
+                    .collect::<Vec<(String, String)>>()
             }
             Err(_) => Vec::new(),
         };
+        self.snapshot.deep = self.snapshot.locals.iter().filter(|(_, v)| v.starts_with('{')).map(|(n, _)| n.clone()).collect();
+        self.snapshot.inside = self.open.clone().into_iter().map(|path| {
+            let parts = self.parts(&path, &at);
+            (path, parts)
+        }).collect();
         self.snapshot.watches = self.watches.clone().into_iter()
             .map(|w| {
                 let value = self.evaluate(&w, &at);
@@ -663,6 +789,36 @@ impl Worker {
             })
             .collect();
         self.emit(Event::Stopped(Box::new(self.snapshot.clone())));
+    }
+
+    /// The parts of a structure or an array.
+    fn parts(&mut self, path: &str, at: &str) -> Vec<Variable> {
+        let Ok(made) = self.call(&format!("-var-create {at} - * {}", quote(path))) else { return Vec::new() };
+        let Some(name) = made.text("name").map(String::from) else { return Vec::new() };
+        let mut out = Vec::new();
+        self.children(&name, 0, &mut out);
+        let _ = self.call(&format!("-var-delete {name}"));
+        out
+    }
+
+    fn children(&mut self, of: &str, depth: u8, out: &mut Vec<Variable>) {
+        let Ok(list) = self.call(&format!("-var-list-children --all-values {of} 0 {PARTS}")) else { return };
+        for child in list.list("children") {
+            let (Some(name), Some(exp)) = (child.text("name"), child.text("exp")) else { continue };
+            // GDB puts the fields of a class below what may use them.
+            if matches!(exp, "public" | "private" | "protected") && child.text("type").is_none() && depth < 2 {
+                self.children(name, depth + 1, out);
+                continue;
+            }
+            let path = self.call(&format!("-var-info-path-expression {name}")).ok().and_then(|p| Some(p.text("path_expr")?.to_string()));
+            let index = exp.bytes().all(|b| b.is_ascii_digit());
+            out.push(Variable {
+                name: if index { format!("[{exp}]") } else { exp.into() },
+                path: path.unwrap_or_default(),
+                value: short(child.text("value").unwrap_or("")),
+                more: child.number("numchild").is_some_and(|n: u32| n > 0),
+            });
+        }
     }
 
     fn is_own(&self, path: &Path) -> bool {
@@ -911,6 +1067,83 @@ pub fn explain(line: &str) -> Option<&'static str> {
     HINTS.iter().find(|(needle, _)| line.contains(needle)).map(|(_, hint)| *hint)
 }
 
+/// The values to show behind the lines of the function where the program stands, up to that
+/// line: those of the names that a line mentions.
+pub fn beside(text: &str, line: u32, values: &[(String, String)]) -> Vec<(u32, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let last = line as usize;
+    if last >= lines.len() {
+        return Vec::new();
+    }
+    // A function begins at the edge, with something other than a brace or a comment.
+    let head = |l: &str| l.starts_with(|c: char| c.is_alphabetic() || c == '_') && l.contains('(') && !l.trim_end().ends_with(';');
+    let first = (0..=last).rev().take(400).find(|i| head(lines[*i])).unwrap_or(last);
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate().take(last + 1).skip(first) {
+        let code = l.split("//").next().unwrap_or("");
+        let mut found: Vec<(usize, String)> = Vec::new();
+        for (name, value) in values.iter().filter(|(n, _)| !n.is_empty()) {
+            let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let own = |at: &usize| !word(code[..*at].chars().next_back()) && !code[..*at].ends_with(['.', '>', '"']) && !word(code[at + name.len()..].chars().next());
+            if let Some(at) = code.match_indices(name.as_str()).map(|m| m.0).find(own) {
+                let long = value.chars().count() > 40;
+                found.push((at, format!("{name} = {}{}", value.chars().take(40).collect::<String>(), if long { "…" } else { "" })));
+            }
+        }
+        found.sort();
+        let said: Vec<String> = found.into_iter().take(4).map(|f| f.1).collect();
+        if !said.is_empty() {
+            out.push((i as u32, said.join(", ")));
+        }
+    }
+    out
+}
+
+/// The variable at this byte of the text, with what it is a part of, such as `robot.left`.
+/// `None` for a function, because reading its value would call it.
+pub fn expression_at(text: &str, at: usize) -> Option<String> {
+    let line_start = text.get(..at)?.rfind('\n').map_or(0, |i| i + 1);
+    let line = text[line_start..].split('\n').next()?;
+    let at = at - line_start;
+    if line.find("//").is_some_and(|c| c <= at) || line[..at].matches('"').count() % 2 == 1 {
+        return None;
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let end = at + line[at..].find(|c| !word(c)).unwrap_or(line.len() - at);
+    let mut start = line[..at].rfind(|c| !word(c)).map_or(0, |i| i + line[i..].chars().next().map_or(1, char::len_utf8));
+    if start == end || line[start..].starts_with(|c: char| c.is_ascii_digit()) || line[end..].trim_start().starts_with('(') {
+        return None;
+    }
+    while let Some(before) = ["->", "::", "."].iter().find_map(|s| line[..start].strip_suffix(s)) {
+        let from = before.rfind(|c| !word(c)).map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
+        // After a call or an index, the rest alone would mean something else.
+        if from == before.len() {
+            return None;
+        }
+        start = from;
+    }
+    let found = &line[start..end];
+    const WORDS: [&str; 26] = ["if", "for", "while", "return", "else", "switch", "case", "break", "continue", "const", "int", "float", "double", "char", "bool", "void",
+        "long", "short", "unsigned", "static", "auto", "struct", "class", "new", "delete", "sizeof"];
+    (!WORDS.contains(&found)).then(|| found.into())
+}
+
+/// The GPIOs in a text such as `4, GPIO18`, a bit for each.
+pub fn pins(text: &str, chip: crate::board::Chip) -> Result<u64, String> {
+    let mut out = 0;
+    for word in text.split([',', ' ']).filter(|w| !w.is_empty()) {
+        let upper = word.to_ascii_uppercase();
+        let pin = upper.strip_prefix("GPIO").or(upper.strip_prefix("IO")).unwrap_or(&upper).parse().ok().filter(|p| chip.has_gpio(*p));
+        out |= 1 << pin.ok_or_else(|| format!("{word} is not a GPIO of this board. Write its number, such as 4."))?;
+    }
+    Ok(out)
+}
+
+/// The GPIOs of such bits.
+pub fn pin_list(pins: u64) -> Vec<u8> {
+    (0..64).filter(|p| pins >> p & 1 == 1).collect()
+}
+
 /// Where a breakpoint on row `line` goes when the text from (`start`, `column`)
 /// to row `old_end` is replaced by text that ends on row `new_end`.
 pub fn moved(line: u32, start: u32, column: u32, old_end: u32, new_end: u32) -> u32 {
@@ -921,6 +1154,46 @@ pub fn moved(line: u32, start: u32, column: u32, old_end: u32, new_end: u32) -> 
     } else {
         // Its line was replaced: stay as close as the new text allows.
         line.min(new_end)
+    }
+}
+
+#[cfg(test)]
+mod beside_tests {
+    use super::{beside, expression_at, pin_list, pins};
+    use crate::board::Chip;
+
+    #[test]
+    fn the_variable_below_the_pointer() {
+        let text = "int a;\n  robot.left = go(sensor->value) + list[i].x; // speed\n  print(\"speed\"); if (näh) 12;";
+        let at = |what: &str| expression_at(text, text.find(what).unwrap());
+        assert_eq!(at("a;"), Some("a".into()));
+        assert_eq!([at("robot"), at("left")], [Some("robot".into()), Some("robot.left".into())]);
+        assert_eq!([at("sensor"), at("value")], [Some("sensor".into()), Some("sensor->value".into())]);
+        assert_eq!([at("list"), at("i]")], [Some("list".into()), Some("i".into())]);
+        assert_eq!([at("go("), at("x; "), at("speed"), at("speed\\\"".replace("\\\"", "\"").as_str()), at("12"), at("if"), at("= go")], [const { None }; 7]);
+        assert_eq!(at("näh"), Some("näh".into()));
+        assert_eq!([expression_at(text, 9999), expression_at("", 0)], [None, None]);
+    }
+
+    #[test]
+    fn pins_are_read_from_text() {
+        assert_eq!(pin_list(pins("4, GPIO18 io2", Chip::Esp32).unwrap()), [2, 4, 18]);
+        assert_eq!(pins("", Chip::Esp32), Ok(0));
+        for wrong in ["99", "20", "led", "-1"] {
+            assert!(pins(wrong, Chip::Esp32).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn values_stand_beside_the_lines_that_mention_them() {
+        let text = "int speed = 0;\n\nint twice(int n) {\n  int result = n * 2; // of n\n  robot.n = nn;\n  return result;\n}\n\nvoid loop() {\n  int n = 1;\n}\n";
+        let values = [("n".to_string(), "4".to_string()), ("result".into(), "8".into())];
+        assert_eq!(beside(text, 5, &values), [(2, "n = 4".into()), (3, "result = 8, n = 4".into()), (5, "result = 8".into())]);
+        assert_eq!(beside(text, 3, &values).len(), 2, "nothing about lines that are still to come");
+        assert_eq!(beside(text, 9, &values), [(9, "n = 4".to_string())], "only this function");
+        assert!(beside(text, 99, &values).is_empty() && beside("", 0, &values).is_empty());
+        let long = beside("void f(char *t) {", 0, &[("t".into(), "ä".repeat(90))]);
+        assert_eq!(long[0].1.chars().count(), 45);
     }
 }
 

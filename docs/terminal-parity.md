@@ -32,6 +32,7 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Change the board | Menu | Command list, new | | |
 | Debug on a board | Yes | Ctrl+D, new. Not tried on a board, as on the desktop | `debug` | |
 | Debug in the simulator | Yes | Ctrl+D, new | `debug --simulate` | |
+| Breakpoint rules, run to a line, change and open values, stop at a pin | Yes | Alt+K, Alt+R, `e`, Enter, `i` | `debug`: `b … if`, `u`, `set`, `o`, `pins` | |
 | Assistant | Panel | Ask panel, new | `ask`, `undo` | |
 | Hand the scope's signals to the assistant | Yes | No; it can record its own | | Small |
 | Set up key, model and address | Panel | No | `key`, `assistant` | Small. The commands do it |

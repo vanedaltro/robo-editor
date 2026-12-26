@@ -6,7 +6,7 @@ use crate::canvas::queue;
 use crate::picker::{Item, Pick};
 use crate::view::{self, BLUE, COPPER, DIM, SILK, YELLOW};
 use anyhow::Result;
-use solder_core::debug::{self, Command, Event, PROBES, Session as Debugger, Snapshot, Unavailable, simulated};
+use solder_core::debug::{self, Command, Event, PROBES, Rule, Session as Debugger, Snapshot, Unavailable, simulated};
 use solder_core::project::is_source;
 use solder_core::serial::{self, SIMULATED_BOARD};
 use solder_core::sim::Simulation;
@@ -47,6 +47,13 @@ pub struct Stepping {
     session: Option<Debugger>,
     pub snapshot: Snapshot,
     pub watches: Vec<String>,
+    /// The values whose parts are shown.
+    open: Vec<String>,
+    /// The GPIOs that stop a simulated sketch when it changes them, a bit for each.
+    pub pins: u64,
+    /// The line and the variable that a question is about.
+    line: Option<(PathBuf, u32)>,
+    value: Option<(String, String)>,
     /// The code changed after the program was built, so lines may be off.
     edited: bool,
     /// Whether the keys act on the right list, and the row in each.
@@ -72,7 +79,9 @@ enum About {
     Task(u32),
     Breakpoint(PathBuf, u32),
     Watch(usize),
-    Value,
+    /// A path, its value, and whether it has parts.
+    Value(String, String, bool),
+    Pin(u8),
 }
 
 #[derive(Clone)]
@@ -127,7 +136,106 @@ impl App {
         self.send_breakpoints();
     }
 
+    /// The code line of the caret, or why there is none.
+    fn caret_line(&mut self, session: &Session) -> Option<(PathBuf, u32)> {
+        let path = self.buffers.get(self.active).filter(|_| self.view == View::Code).map(|b| b.path.clone()).filter(|p| is_source(p));
+        if path.is_none() {
+            self.say("This is about a line of code. F2 goes back to the code.", Tone::Hint);
+        }
+        path.map(|p| (p, self.caret(session).line))
+    }
+
+    /// Asks when the breakpoint on a line counts and what it does.
+    pub fn ask_rule(&mut self, at: Option<(PathBuf, u32)>, session: &mut Session) -> Result<()> {
+        let Some(at) = at.or_else(|| self.caret_line(session)) else { return Ok(()) };
+        self.debug.line = Some(at);
+        self.ask(Prompt::Rule, session)
+    }
+
+    /// The label, the hint and the first text of a question about debugging.
+    pub fn debug_question(&self, prompt: Prompt) -> Option<(String, String, String)> {
+        let d = &self.debug;
+        Some(match prompt {
+            Prompt::Rule => {
+                let (path, line) = d.line.as_ref()?;
+                let now = self.marks.rule(path, *line).map(Rule::to_string).unwrap_or_default();
+                (format!(" Breakpoint at line {}: ", line + 1), "if speed > 100, from 5, say speed is {speed}; empty always stops".into(), now)
+            }
+            Prompt::SetValue => {
+                let (name, now) = d.value.as_ref()?;
+                (format!(" New value of {name}: "), "a number or an expression".into(), now.clone())
+            }
+            Prompt::Pins => {
+                let now: Vec<String> = debug::pin_list(d.pins).iter().map(u8::to_string).collect();
+                (" Stop when the sketch changes GPIO: ".into(), "such as 4, 18; empty stops at none".into(), now.join(", "))
+            }
+            _ => return None,
+        })
+    }
+
+    /// Takes the answer. `false` asks again, with the reason in the status.
+    pub fn debug_answer(&mut self, prompt: Prompt, text: &str) -> bool {
+        match prompt {
+            Prompt::Rule => {
+                let Some((path, line)) = self.debug.line.clone() else { return true };
+                match Rule::read(text) {
+                    Ok(rule) => {
+                        self.marks.set_rule(&path, line, rule);
+                        self.send_breakpoints();
+                    }
+                    Err(why) => {
+                        self.say(why, Tone::Error);
+                        return false;
+                    }
+                }
+            }
+            Prompt::SetValue => {
+                if let Some((name, _)) = self.debug.value.clone().filter(|_| !text.trim().is_empty()) {
+                    self.step(Command::Set { name, value: text.trim().into() });
+                }
+            }
+            _ => match debug::pins(text, self.project.board.chip) {
+                Ok(pins) => {
+                    self.debug.pins = pins;
+                    if self.debug.simulated || !self.busy_debugging() {
+                        self.send_debugger(Command::Pins(pins));
+                    } else {
+                        self.say("Only the simulation can stop when a pin changes.", Tone::Hint);
+                    }
+                }
+                Err(why) => {
+                    self.say(why, Tone::Error);
+                    return false;
+                }
+            },
+        }
+        true
+    }
+
+    /// Lets the stopped program run to the caret.
+    pub fn run_to_caret(&mut self, session: &Session) {
+        if let Some((path, line)) = self.caret_line(session) {
+            self.step(Command::RunTo { path, line });
+        }
+    }
+
+    /// Remembers the breakpoints for the next time that the project is opened.
+    pub fn keep_breakpoints(&self) {
+        debug::marks::keep(&self.project.root, &self.marks.list());
+    }
+
+    fn flip_value(&mut self, path: &str) {
+        let open = &mut self.debug.open;
+        let before = open.len();
+        open.retain(|p| p != path);
+        if open.len() == before {
+            open.push(path.into());
+        }
+        self.step(Command::Open(self.debug.open.clone()));
+    }
+
     fn send_breakpoints(&self) {
+        self.keep_breakpoints();
         self.send_debugger(Command::Breakpoints(self.marks.list()));
     }
 
@@ -284,6 +392,10 @@ impl App {
             Ok(s) => {
                 self.debug.session = Some(s);
                 self.debug.state = State::Starting;
+                if self.debug.simulated && self.debug.pins != 0 {
+                    self.send_debugger(Command::Pins(self.debug.pins));
+                }
+                self.send_debugger(Command::Open(self.debug.open.clone()));
                 self.panel = Panel::Output;
             }
             Err(e) => {
@@ -483,10 +595,14 @@ impl App {
         left.push(title("BREAKPOINTS"));
         for m in &self.marks.breakpoints {
             let text = format!("{}:{}", self.relative(&m.at.path), m.at.line + 1);
-            left.push(Row::new(text, m.refused.clone().unwrap_or_default(), About::Breakpoint(m.at.path.clone(), m.at.line)));
+            left.push(Row::new(text, m.refused.clone().unwrap_or_else(|| m.at.rule.to_string()), About::Breakpoint(m.at.path.clone(), m.at.line)));
         }
         if self.marks.breakpoints.is_empty() {
             left.push(Row::new("none; Ctrl+K sets one on the line", "", About::Title));
+        }
+        if d.pins != 0 {
+            left.push(title("STOP WHEN A PIN CHANGES"));
+            left.extend(debug::pin_list(d.pins).into_iter().map(|p| Row::new(format!("GPIO{p}"), "", About::Pin(p))));
         }
         right.push(title("WATCHES"));
         for (ix, w) in d.watches.iter().enumerate() {
@@ -499,7 +615,10 @@ impl App {
         }
         if self.stopped() {
             right.push(title("VALUES HERE"));
-            right.extend(s.locals.iter().map(|(n, v)| Row::new(n.as_str(), v.as_str(), About::Value)));
+            right.extend(s.values().into_iter().map(|v| {
+                let sign = if v.open { "▾ " } else if v.more { "▸ " } else { "" };
+                Row::new(format!("{}{sign}{}", "  ".repeat(v.depth), v.name), v.value, About::Value(v.path.into(), v.value.into(), v.more))
+            }));
         }
         [left, right]
     }
@@ -529,10 +648,10 @@ impl App {
         let mut keys = match self.debug.state {
             State::Off => vec![("^D", "Debug")],
             State::Running => vec![("p", "Pause"), ("q", "End")],
-            State::Stopped => vec![("c", "Go on"), ("n", "Next line"), ("s", "Into"), ("f", "Out"), ("q", "End")],
+            State::Stopped => vec![("c", "Go on"), ("n", "Next line"), ("s", "Into"), ("f", "Out"), ("h", "To the caret"), ("q", "End")],
             _ => vec![("q", "End")],
         };
-        keys.extend([("w", "Watch"), ("↑↓←→", "Choose"), ("Enter", "Show"), ("d", "Remove"), ("Esc", "Editor"), ("F6", "Panel")]);
+        keys.extend([("w", "Watch"), ("e", "Change"), ("i", "Pins"), ("↑↓←→", "Choose"), ("Enter", "Show"), ("d", "Remove"), ("Esc", "Editor"), ("F6", "Panel")]);
         keys
     }
 
@@ -589,10 +708,22 @@ impl App {
             KeySymbol::Character('p') => self.step(Command::Pause),
             KeySymbol::Character('q') => self.stop_debugging(),
             KeySymbol::Character('w') => return self.ask(Prompt::Watch, session),
+            KeySymbol::Character('i') => return self.ask(Prompt::Pins, session),
+            KeySymbol::Character('h') => self.run_to_caret(session),
+            KeySymbol::Character('e') => match here {
+                Some(About::Breakpoint(path, line)) => return self.ask_rule(Some((path, line)), session),
+                Some(About::Value(path, now, false)) if !path.is_empty() => {
+                    self.debug.value = Some((path, now));
+                    return self.ask(Prompt::SetValue, session);
+                }
+                Some(About::Value(..)) => self.say("Open it with Enter and change one of its parts.", Tone::Hint),
+                _ => self.say("Choose a value or a breakpoint to change.", Tone::Hint),
+            },
             KeySymbol::Enter => match here {
                 Some(About::Frame(frame)) => self.step(Command::Select { thread: self.debug.snapshot.thread, frame }),
                 Some(About::Task(thread)) => self.step(Command::Select { thread, frame: 0 }),
                 Some(About::Breakpoint(path, line)) => return self.open(&path, Some((line, 0)), session),
+                Some(About::Value(path, _, true)) => self.flip_value(&path),
                 _ => {}
             },
             KeySymbol::Character('d') | KeySymbol::Delete => match here {
@@ -604,7 +735,11 @@ impl App {
                     self.debug.watches.remove(ix);
                     self.send_debugger(Command::Watch(self.debug.watches.clone()));
                 }
-                _ => self.say("Choose a breakpoint or a watch to remove.", Tone::Hint),
+                Some(About::Pin(p)) => {
+                    self.debug.pins &= !(1 << p);
+                    self.send_debugger(Command::Pins(self.debug.pins));
+                }
+                _ => self.say("Choose a breakpoint, a pin or a watch to remove.", Tone::Hint),
             },
             _ => {}
         }

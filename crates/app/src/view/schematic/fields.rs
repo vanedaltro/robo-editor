@@ -70,7 +70,7 @@ impl Schem {
                 None if sheet.notes.iter().any(|n| n.id == id) => "Text".into(),
                 None => "SPICE line".into(),
             };
-            let kinds = kind.filter(|k| *k != LabelKind::Ground).map(|now| {
+            let kinds = kind.filter(|k| k.has_text()).map(|now| {
                 h_flex().flex_wrap().gap_1().children([LabelKind::Net, LabelKind::Power, LabelKind::Input, LabelKind::Output, LabelKind::Port].into_iter().map(|k| {
                     Button::new(("kind", k as usize)).outline().xsmall().selected(k == now).label(crate::schematic::quick::label_name(k)).on_click(cx.listener(move |this, _, window, cx| {
                         this.act(window, cx, |s| s.ed.edit(|s| s.sheets.iter_mut().flat_map(|s| &mut s.labels).filter(|l| l.id == id).for_each(|l| l.kind = k)));
