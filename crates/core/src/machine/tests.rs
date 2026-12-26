@@ -7,7 +7,8 @@ use super::*;
 
 /// The machine of the page about the format.
 fn door() -> Machine {
-    let text = FORMAT.split("```toml\n").nth(1).unwrap().split("```").next().unwrap();
+    let page = FORMAT.replace("\r\n", "\n");
+    let text = page.split("```toml\n").nth(1).unwrap().split("```").next().unwrap();
     Machine::from_text(text).unwrap()
 }
 
@@ -219,6 +220,24 @@ fn everything_can_be_pointed_at() {
     assert!(!area(&m.states[2]).contains(a[2].label, 10.));
     let picture = draw::svg(&door());
     assert!(picture.contains(">Opening<") && picture.contains("Button [!locked()]") && picture.contains("after 3 s"));
+}
+
+#[test]
+fn line_ends_of_windows_change_nothing() {
+    use crate::project::{Template, create};
+    let dir = tempfile::tempdir().unwrap();
+    let p = create(dir.path(), "sketch", Template::Blink, crate::board::by_id("esp32-devkit-v1").unwrap()).unwrap();
+    let path = files::create(&p.root.join("src"), door(), Clock::Arduino).unwrap();
+    for name in ["door.fsm", "door.h", "door.cpp"] {
+        let file = path.with_file_name(name);
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace('\n', "\r\n")).unwrap();
+    }
+    let read = Machine::from_text(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(read.to_text(), door().to_text());
+    assert_eq!(files::watched(&p).len(), 1, "the simulator still follows it");
+    files::update(&path, &read, Clock::Arduino).unwrap();
+    assert!(std::fs::read_to_string(path.with_file_name("door.cpp")).unwrap().contains("\r\n"), "not written again");
 }
 
 #[test]

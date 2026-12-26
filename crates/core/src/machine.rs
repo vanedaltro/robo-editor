@@ -114,6 +114,7 @@ impl Machine {
     }
 
     pub fn from_text(text: &str) -> Result<Self, String> {
+        let text = &text.replace("\r\n", "\n");
         let mut m: Self = toml::from_str(text).map_err(|e| {
             let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1);
             line.map_or_else(|| e.message().to_string(), |l| format!("Line {l}: {}", e.message()))

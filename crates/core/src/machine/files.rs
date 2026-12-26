@@ -43,7 +43,8 @@ pub fn generate(path: &Path, m: &Machine, clock: Clock) -> Result<Vec<PathBuf>, 
             if !is_made_from(&old, &origin) {
                 return Err(format!("No code was written, because {name} belongs to another machine. Give one of them another name."));
             }
-            if old == *text {
+            // Git may have changed the line ends on Windows, which is no reason to write it again.
+            if old.replace("\r\n", "\n") == *text {
                 out.push(file);
                 continue;
             }
@@ -107,7 +108,7 @@ pub fn watched(project: &Project) -> Vec<(PathBuf, String)> {
         let Written { source: (name, plain), .. } = write(&m, &origin, clock, false);
         let file = path.with_file_name(name);
         let now = disk::read_to_string(&file).ok()?;
-        (now == plain).then(|| (file, write(&m, &origin, clock, true).source.1))
+        (now.replace("\r\n", "\n") == plain).then(|| (file, write(&m, &origin, clock, true).source.1))
     }).collect()
 }
 
