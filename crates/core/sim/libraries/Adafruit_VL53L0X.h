@@ -41,6 +41,10 @@ class Adafruit_VL53L0X {
 
   VL53L0X_Error rangingTest(VL53L0X_RangingMeasurementData_t *data, bool debug = false) { return getSingleRangingMeasurement(data, debug); }
   VL53L0X_Error getSingleRangingMeasurement(VL53L0X_RangingMeasurementData_t *data, bool debug = false) {
+    // What a sensor that does not answer leaves behind.
+    *data = VL53L0X_RangingMeasurementData_t();
+    data->RangeMilliMeter = 8190;
+    data->RangeStatus = status = 255;
     if (startRange() && waitRangeComplete()) getRangingMeasurement(data, debug), chip.clear();
     return Status;
   }

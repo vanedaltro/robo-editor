@@ -1,5 +1,6 @@
 // The functions of Arduino.h, with the behaviour of the desktop simulator's.
 #pragma once
+#include "binary.h"
 
 typedef uint8_t byte;
 typedef bool boolean;

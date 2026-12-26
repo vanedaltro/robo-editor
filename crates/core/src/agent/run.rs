@@ -385,6 +385,10 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
             parts.push("  Its picture, 2x4 pixels in each character:".into());
             parts.extend(screen.braille().into_iter().map(|l| format!("  {l}")));
         }
+        if let Some(text) = last.texts.get(&p.id) {
+            parts.push(format!("  Its text{}:", if text.drawings().is_empty() { "" } else { ", with the program's own characters as ⓪ to ⑦" }));
+            parts.extend(text.framed().into_iter().chain(text.drawings()).map(|l| format!("  {l}")));
+        }
         if let Some(colours) = last.strips.get(&p.id) {
             parts.push(format!("  Its LEDs from the first on: {}.", crate::strip::words(colours)));
         }

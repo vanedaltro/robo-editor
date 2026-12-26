@@ -118,6 +118,7 @@ re!(RUST_GPIO, r"\bGPIO(\d+)\b");
 // Starting I2C on the board's own pins, directly or through a library.
 re!(I2C_DEFAULT, r"\bWire\s*\.\s*begin\s*\(\s*\)");
 re!(SENSOR_LIBRARY, r"<Adafruit_MPU6050\.h>");
+re!(TEXT_LIBRARY, r"<LiquidCrystal_I2C\.h>");
 re!(DISPLAY_LIBRARY, r"<Adafruit_SSD1306\.h>");
 re!(DISPLAY, r"\bAdafruit_SSD1306\s*(?:\w+\s*)?\(");
 re!(ARRAY, r"\b(?:int|u?int8_t|byte|gpio_num_t)\s+\w+\s*\[\w*\]\s*=\s*\{([^{}]*)\}");
@@ -127,6 +128,8 @@ re!(STEPPER, r"\b(?:AccelStepper|Stepper)\s+\w+\s*[({]");
 // The number of LEDs, then the pin. FastLED names the kind of LED first.
 re!(NEOPIXEL, r"\bAdafruit_NeoPixel\s+\w+\s*[({]");
 re!(FASTLED, r"\baddLeds\s*<\s*\w+\s*,\s*(\w+)");
+// All its arguments are pins.
+re!(TEXT_DISPLAY, r"\bLiquidCrystal\s+\w+\s*[({]");
 // A bus under a name of its own.
 re!(BUS, r"\bTwoWire\s+(\w+)");
 re!(WIRELESS, r"\b(?:WiFi|esp_now_\w+|esp_wifi_\w+|esp_radio|esp_wifi)\b|<(?:WiFi|esp_now|esp_wifi)\w*\.h>");
@@ -231,7 +234,8 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
         let index = LineIndex::new(src);
         let after = |re: &Regex, n| re.find_iter(m).flat_map(|c| arguments(m, c.end()).into_iter().skip(1).take(n)).collect::<Vec<_>>();
         let fast = FASTLED.captures_iter(m).map(|c| c.get(1).unwrap().range());
-        for range in after(&STEPPER, 4).into_iter().chain(after(&NEOPIXEL, 1)).chain(fast) {
+        let texts = TEXT_DISPLAY.find_iter(m).flat_map(|c| arguments(m, c.end()));
+        for range in after(&STEPPER, 4).into_iter().chain(after(&NEOPIXEL, 1)).chain(fast).chain(texts) {
             let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
             let named = names.get(text).or_else(|| global.get(text)).copied();
             let Some(gpio) = text.parse().ok().or(named) else { continue };
@@ -249,7 +253,7 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             return None;
         }
         let on_wire = || masked.iter().filter_map(|(_, _, m)| display_on_wire(m)).reduce(|a, b| a || b).unwrap_or(true);
-        find(&SENSOR_LIBRARY).or_else(|| find(&DISPLAY_LIBRARY).filter(|_| on_wire()))
+        find(&SENSOR_LIBRARY).or_else(|| find(&TEXT_LIBRARY)).or_else(|| find(&DISPLAY_LIBRARY).filter(|_| on_wire()))
     };
     if let Some((path, index, range)) = started.or_else(guess) {
         let ((line, start), (_, end)) = (index.position(range.start), index.position(range.end));
@@ -480,6 +484,14 @@ mod tests {
         let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
         assert_eq!(found, [26, 27, 16, 17, 5, 18].map(|g| (g, Role::Output)));
         assert_eq!(run("esp32-devkit-v1", "const int P[] = {16, 17 , GPIO_NUM_18}; float k[2] = {1, 2};").listed, [16, 17, 18]);
+    }
+
+    #[test]
+    fn text_displays_name_their_pins() {
+        let r = run("esp32-devkit-v1", "const int rs = 16, en = 17, d4 = 18; LiquidCrystal lcd(rs, en, d4, 19, 21, 22);");
+        assert_eq!(r.uses.iter().map(|u| u.gpio).collect::<Vec<_>>(), [16, 17, 18, 19, 21, 22]);
+        assert!(r.uses.iter().all(|u| u.role == Role::Output) && r.i2c.is_empty());
+        assert_eq!(run("esp32-devkit-v1", "#include <LiquidCrystal_I2C.h>\nLiquidCrystal_I2C lcd(0x27, 16, 2);").i2c, [(21, 22)]);
     }
 
     #[test]
