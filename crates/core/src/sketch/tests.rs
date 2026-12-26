@@ -729,3 +729,45 @@ void loop() {}
     assert_eq!(lines[0], "121");
     assert_eq!(lines[1..], ["~2 ~1 end", "~5 ~4 ~3 ~2 ~1 "]);
 }
+
+/// The template's robot finds its way around its track, and waits for what stands on it.
+#[test]
+fn the_line_follower_drives_around_its_track() {
+    use crate::world::{Scene, Shape};
+    let mut r = rig(Template::LineFollower, "esp32-devkit-v1", None);
+    let mut scene = Scene::starter(Template::LineFollower, &r.circuit).unwrap();
+    assert_eq!(crate::world::check::check(&scene, &r.circuit), Vec::<String>::new());
+    let track = crate::world::shapes::Room::new(&scene).tapes.remove(0);
+    r.world.set_scene(Some(scene.clone()));
+    let (mut turned, mut last, mut worst, mut fastest) = (0., None, 0f64, 0f64);
+    for _ in 0..300 {
+        r.run(0.1);
+        assert!(r.frame.alerts.is_empty(), "{:?}", r.frame.alerts);
+        let m = &r.frame.place.as_ref().unwrap().motion;
+        // The sensors are on the line, 140 mm in front of the axle.
+        let nose = m.robot.point(crate::world::math::v3(0.14, 0., 0.));
+        worst = worst.max(track.away(nose.x, nose.y));
+        fastest = fastest.max(m.speed.0);
+        assert!(!m.touches);
+        let a = (nose.y - 0.75).atan2(nose.x - 1.);
+        if let Some(l) = last.replace(a) {
+            let d: f64 = a - l;
+            turned += d - (d / std::f64::consts::TAU).round() * std::f64::consts::TAU;
+        }
+    }
+    eprintln!("{:.2} laps, at most {worst:.3} m away, {fastest:.2} m/s", turned / std::f64::consts::TAU);
+    assert!(turned > std::f64::consts::TAU && worst < 0.03 && fastest < 0.6);
+    // Something on the track right ahead of it.
+    scene.robot.at = [1000., 235.];
+    scene.add(Shape::Box { length: 40., width: 200., height: 100., reflection: 80. }, [1450., 330.], 25.);
+    r.world.set_scene(Some(scene.clone()));
+    r.run(8.);
+    let m = &r.frame.place.as_ref().unwrap().motion;
+    let gap = r.values("distance").pop().unwrap();
+    assert!(m.speed.0.abs() < 0.01 && !m.touches && (3. ..13.).contains(&gap), "{gap} {m:?}");
+    // It goes on when the way is free.
+    scene.things.pop();
+    r.world.set_scene(Some(scene));
+    r.run(1.);
+    assert!(r.frame.place.as_ref().unwrap().motion.speed.0 > 0.1);
+}

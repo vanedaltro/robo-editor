@@ -55,5 +55,6 @@ pub mod syntax;
 pub mod telemetry;
 pub mod toolchain;
 pub mod tune;
+pub mod world;
 #[cfg(target_family = "wasm")]
 mod web;

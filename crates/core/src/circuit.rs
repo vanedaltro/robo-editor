@@ -814,6 +814,40 @@ impl Circuit {
                 let gnd = End { part: d, terminal: 10 };
                 c.connect(End { part: bat, terminal: 1 }, gnd, black);
             }
+            Template::LineFollower => {
+                let d = c.add(Kind::MotorDriver, 36, 5);
+                let (left, right) = (c.add(Kind::DcMotor, 50, 8), c.add(Kind::DcMotor, 58, 8));
+                let bat = c.add(Kind::Battery, 40, 17);
+                c.part_mut(bat).unwrap().value = 5.0;
+                for (t, p, color) in [("PWMA", g(s.pwm), yellow), ("PWMB", g(s.servo), orange), ("AIN1", "3V3".into(), red), ("BIN1", "3V3".into(), red),
+                    ("AIN2", "GND".into(), black), ("BIN2", "GND".into(), black), ("STBY", "3V3".into(), red), ("VCC", "3V3".into(), red), ("GND", "GND".into(), black)] {
+                    pad(&mut c, d, t, &p, color);
+                }
+                for (motor, a, b) in [(left, "AO1", "AO2"), (right, "BO1", "BO2")] {
+                    join(&mut c, (d, a), (motor, "+"), orange);
+                    join(&mut c, (d, b), (motor, "-"), blue);
+                }
+                join(&mut c, (bat, "+"), (d, "VM"), red);
+                c.connect(End { part: bat, terminal: 1 }, End { part: d, terminal: 10 }, black);
+                // Middle, left and right, in the order in which a robot gets them.
+                for (x, y, pin) in [(8, 30, s.dir_b), (1, 30, s.dir_a), (15, 30, s.enc_a)] {
+                    let eye = c.add(Kind::LineSensor, x, y);
+                    for (t, p, color) in [("VCC", "3V3".into(), red), ("GND", "GND".into(), black), ("DO", g(pin), violet)] {
+                        pad(&mut c, eye, t, &p, color);
+                    }
+                }
+                let sonar = c.add(Kind::Ultrasonic, 52, 19);
+                let (r1, r2) = (c.add(Kind::Resistor, 48, 24), c.add(Kind::Resistor, 54, 24));
+                c.part_mut(r1).unwrap().value = 1000.;
+                c.part_mut(r2).unwrap().value = 2000.;
+                join(&mut c, (bat, "+"), (sonar, "VCC"), red);
+                join(&mut c, (bat, "-"), (sonar, "GND"), black);
+                pad(&mut c, sonar, "TRIG", &g(s.trig), blue);
+                join(&mut c, (sonar, "ECHO"), (r1, "1"), green);
+                join(&mut c, (r1, "2"), (r2, "1"), green);
+                pad(&mut c, r1, "2", &g(s.enc_b), green);
+                join(&mut c, (r2, "2"), (bat, "-"), black);
+            }
             Template::Rover => {
                 let servo = c.add(Kind::Servo, 37, 8);
                 let sonar = c.add(Kind::Ultrasonic, 52, 8);

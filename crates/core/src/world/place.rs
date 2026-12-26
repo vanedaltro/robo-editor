@@ -1,0 +1,181 @@
+//! Puts a circuit on a robot: an engine that wraps another one. The inner one solves the
+//! circuit, the mechanics move the robot with its motors, and its sensors see the room.
+
+use super::math::{Pose, Quat, V3, v3};
+use super::mechanics::{Drive, Mechanics, Motion, Rover};
+pub use super::sense::{Ray, Sense};
+use super::sense::sense;
+use super::scene::Scene;
+use super::shapes::Room;
+use crate::circuit::{Circuit, End, Kind};
+use crate::engine::{Engine, Frame, Pin, Reading, Sensed};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+/// Newton metres for each ampere of the gear motors in the parts list.
+const K: f64 = 6. / 210. * 60. / std::f64::consts::TAU;
+/// How high a sensor on a servo sits over the servo's own place.
+const MM: f64 = 1e-3;
+
+/// What the world looks like at one moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placed {
+    pub motion: Motion,
+    pub rays: Vec<Ray>,
+    /// What each sensor on the robot notices.
+    pub senses: HashMap<u32, Sense>,
+    /// How far each servo has turned, in degrees.
+    pub servos: HashMap<u32, f64>,
+}
+
+/// Makes the mechanics of a scene. Another crate's may stand here.
+pub type Make = fn(&Scene) -> Box<dyn Mechanics>;
+
+pub fn builtin(scene: &Scene) -> Box<dyn Mechanics> {
+    Box::new(Rover::new(scene))
+}
+
+struct Stage {
+    scene: Scene,
+    room: Room,
+    mechanics: Box<dyn Mechanics>,
+    /// Shaft angles of motors that hold their speed, to follow every step they make.
+    last: HashMap<u32, f64>,
+}
+
+pub struct World {
+    inner: Box<dyn Engine>,
+    make: Make,
+    kinds: HashMap<u32, Kind>,
+    stage: Option<Stage>,
+    /// Buttons that the user holds, and those that the room does.
+    fingers: HashSet<u32>,
+    bumped: HashSet<u32>,
+}
+
+impl World {
+    pub fn new(inner: Box<dyn Engine>, circuit: &Circuit) -> Self {
+        Self::with(inner, circuit, builtin)
+    }
+
+    pub fn with(inner: Box<dyn Engine>, circuit: &Circuit, make: Make) -> Self {
+        Self { inner, make, kinds: kinds(circuit), stage: None, fingers: HashSet::new(), bumped: HashSet::new() }
+    }
+
+    fn play(&mut self, frame: &mut Frame, dt: f64) {
+        let Some(stage) = &mut self.stage else { return };
+        let mut drives = Vec::new();
+        for w in &stage.scene.robot.wheels {
+            let (Some(kind), Some(s)) = (self.kinds.get(&w.part), frame.parts.get(&w.part)) else { continue };
+            match kind {
+                Kind::DcMotor | Kind::EncoderMotor => drives.push((w.part, Drive::Torque(s.amps as f64 * K))),
+                Kind::Stepper | Kind::GearedStepper => {
+                    let now = (s.angle as f64).to_radians();
+                    let before = stage.last.insert(w.part, now).unwrap_or(now);
+                    drives.push((w.part, Drive::Speed((now - before) / dt)));
+                }
+                Kind::Brushless => drives.push((w.part, Drive::Speed((s.rpm as f64 / 60.) * std::f64::consts::TAU))),
+                _ => {}
+            }
+        }
+        let motion = stage.mechanics.step(&drives, dt);
+        let speeds: Vec<(u32, f64)> = motion.shafts.iter()
+            .filter(|s| drives.iter().any(|d| d.0 == s.part && matches!(d.1, Drive::Torque(_))))
+            .map(|s| (s.part, s.speed)).collect();
+        self.inner.set_shafts(&speeds);
+        let servos = frame.parts.iter().filter(|(id, _)| self.kinds.get(id) == Some(&Kind::Servo)).map(|(id, s)| (*id, s.angle as f64)).collect();
+        let mut placed = Placed { motion, servos, ..Placed::default() };
+        for m in &stage.scene.robot.mounts {
+            let Some(kind) = self.kinds.get(&m.part) else { continue };
+            let at = placed.motion.robot.then(&mount(&stage.scene, m.part, &placed.servos));
+            let (seen, ray) = sense(*kind, &stage.room, m.part, &at, &placed.motion.robot, placed.motion.spin);
+            placed.senses.extend(seen.map(|s| (m.part, s)));
+            placed.rays.extend(ray);
+        }
+        let bumped: HashSet<u32> = placed.senses.iter().filter(|(_, s)| **s == Sense::Held(true)).map(|(id, _)| *id).collect();
+        if bumped != self.bumped {
+            self.bumped = bumped;
+            self.inner.set_pressed(self.fingers.union(&self.bumped).copied().collect());
+        }
+        self.inner.set_senses(&placed.senses);
+        frame.place = Some(Arc::new(placed));
+    }
+}
+
+/// Where a part sits on the robot, with its servo turned as given.
+pub fn mount(scene: &Scene, part: u32, servos: &HashMap<u32, f64>) -> Pose {
+    let Some(m) = scene.robot.mounts.iter().find(|m| m.part == part) else { return Pose::default() };
+    let own = Pose { at: v3(m.at[0] * MM, m.at[1] * MM, m.at[2] * MM), turn: Quat::about(V3::UP, m.heading.to_radians()) };
+    // A servo cannot sit on another one.
+    match m.on.and_then(|s| scene.robot.mounts.iter().find(|o| o.part == s && o.part != part)) {
+        Some(s) => {
+            // Servos turn to the left as their angle grows, and look ahead at 90.
+            let turned = s.heading + servos.get(&s.part).copied().unwrap_or(90.) - 90.;
+            Pose { at: v3(s.at[0] * MM, s.at[1] * MM, s.at[2] * MM), turn: Quat::about(V3::UP, turned.to_radians()) }.then(&own)
+        }
+        None => own,
+    }
+}
+
+fn kinds(circuit: &Circuit) -> HashMap<u32, Kind> {
+    circuit.parts.iter().map(|p| (p.id, p.kind)).collect()
+}
+
+impl Engine for World {
+    fn set_scene(&mut self, scene: Option<Scene>) {
+        match (scene, &mut self.stage) {
+            (Some(scene), Some(stage)) => {
+                stage.room = Room::new(&scene);
+                stage.mechanics.set_scene(&scene);
+                stage.scene = scene;
+            }
+            (Some(scene), None) => self.stage = Some(Stage { room: Room::new(&scene), mechanics: (self.make)(&scene), scene, last: HashMap::new() }),
+            (None, _) => {
+                self.stage = None;
+                self.bumped.clear();
+                self.inner.set_shafts(&[]);
+                self.inner.set_senses(&HashMap::new());
+                self.inner.set_pressed(self.fingers.clone());
+            }
+        }
+    }
+    fn put_robot(&mut self, x: f64, y: f64, heading: f64) {
+        if let Some(s) = &mut self.stage {
+            s.mechanics.put(x, y, heading);
+        }
+    }
+    fn set_circuit(&mut self, circuit: Circuit) {
+        self.kinds = kinds(&circuit);
+        self.inner.set_circuit(circuit);
+    }
+    fn set_pressed(&mut self, buttons: HashSet<u32>) {
+        self.fingers = buttons;
+        self.inner.set_pressed(self.fingers.union(&self.bumped).copied().collect());
+    }
+    fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
+        let (mut frame, sensed) = self.inner.step(pins, dt);
+        self.play(&mut frame, dt);
+        (frame, sensed)
+    }
+    fn listens(&self) -> u64 {
+        self.inner.listens()
+    }
+    fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
+        self.inner.follow(changes, dt);
+    }
+    fn light(&mut self, gpio: u8, data: &[u8]) -> bool {
+        self.inner.light(gpio, data)
+    }
+    fn hold_low(&mut self, parts: Vec<u32>) {
+        self.inner.hold_low(parts);
+    }
+    fn set_registers(&mut self, parts: Vec<(u32, Vec<f64>)>) {
+        self.inner.set_registers(parts);
+    }
+    fn set_probes(&mut self, ends: &[End]) {
+        self.inner.set_probes(ends);
+    }
+    fn trace(&mut self, pins: &BTreeMap<u8, Pin>, changes: &[(f64, u8, Pin)], dt: f64) -> Vec<Reading> {
+        self.inner.trace(pins, changes, dt)
+    }
+}

@@ -109,6 +109,11 @@ impl Vl53l0x {
         self.target = (millimetres, reflection, noise);
     }
 
+    /// Something else stands in front of it. How much its readings scatter stays.
+    pub fn see(&mut self, millimetres: f64, reflection: f64) {
+        (self.target.0, self.target.1) = (millimetres, reflection);
+    }
+
     /// Whether GPIO1 pulls its line down.
     pub fn holds_low(&self) -> bool {
         let p = &self.pages[0];

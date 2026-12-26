@@ -11,6 +11,8 @@ use crate::lcd::Text;
 use crate::logic::Answer;
 use crate::own::Shown;
 use crate::spi::Picture;
+use crate::world::Scene;
+use crate::world::place::{Placed, Sense};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -43,6 +45,16 @@ pub trait Engine: Send {
     fn hold_low(&mut self, _parts: Vec<u32>) {}
     /// What the registers of parts from files hold, for the formulas in their circuits.
     fn set_registers(&mut self, _parts: Vec<(u32, Vec<f64>)>) {}
+    /// Motors whose shafts something else turns from now on, with radians a second: the wheels of a
+    /// robot. The motor then has no inertia or friction of its own, and only its current is
+    /// looked for. All others turn freely.
+    fn set_shafts(&mut self, _speeds: &[(u32, f64)]) {}
+    /// What sensors notice around them, in place of what is set by hand.
+    fn set_senses(&mut self, _senses: &HashMap<u32, Sense>) {}
+    /// The surroundings of the robot, or none. Only [`crate::world::World`] has them.
+    fn set_scene(&mut self, _scene: Option<Scene>) {}
+    /// Puts the robot somewhere: metres, and radians to the left.
+    fn put_robot(&mut self, _x: f64, _y: f64, _heading: f64) {}
     /// Chooses the terminals that `trace` measures. They stay through `set_circuit`.
     fn set_probes(&mut self, _ends: &[End]) {}
     /// The voltages at the probes over `dt` seconds, for the oscilloscope. Unlike
@@ -66,7 +78,8 @@ pub struct Reading {
 
 /// The engine used unless a caller chooses another.
 pub fn builtin(circuit: Circuit, board: &'static Board) -> Box<dyn Engine> {
-    Box::new(crate::solve::World::new(circuit, board))
+    let world = crate::solve::World::new(circuit.clone(), board);
+    Box::new(crate::world::World::new(Box::new(world), &circuit))
 }
 
 /// What the sketch does with one GPIO.
@@ -171,6 +184,8 @@ pub struct Frame {
     pub own: HashMap<u32, Arc<Shown>>,
     /// What the sketch does with each GPIO. The simulator fills this in, so engines leave it empty.
     pub pins: BTreeMap<u8, Activity>,
+    /// The robot in its world, if it has one. Engines leave it empty.
+    pub place: Option<Arc<Placed>>,
 }
 
 impl Frame {
