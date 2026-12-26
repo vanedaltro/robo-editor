@@ -148,7 +148,7 @@ If PlatformIO is missing, Solder offers to install it. ESP-IDF projects build an
 Solder is young, so here is what has been tried and what has not:
 
 - **Tried:** both apps and the simulator on macOS. On one real ESP32, from the terminal: the instrument, live pins and chip reading.
-- **New and little used:** schematics and state machines. Their desktop editors were tried in the browser build, not yet in the real window, and the code of a state machine not yet on a board.
+- **New and little used:** schematics, state machines and the robot's world. Their desktop editors were tried in the browser build, not yet in the real window, and the code of a state machine not yet on a board.
 - **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3, and wired to another board.
 - **The browser demo** was tried in Chromium on macOS only.
 - **Linux and Windows:** the tests run there on every change, and each download is installed, opened and simulated with. Nobody has worked with them for longer, or uploaded to a real board from there.

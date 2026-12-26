@@ -17,7 +17,7 @@ Next are the points below, in this order.
 
 ## What makes Solder special
 
-3. **A world for the robot:** done, for the next version. [A floor with walls, ramps, lines and lamps](docs/world.md), in 2D and 3D, where the motors of the simulated circuit move the robot and its sensors see the surroundings. Next for it: arms and joints, things that can be pushed, and rustscape's mechanics.
+3. **A world for the robot:** done, in version 0.5.0. [A floor with walls, ramps, lines and lamps](docs/world.md), in 2D and 3D, where the motors of the simulated circuit move the robot and its sensors see the surroundings. Next for it: arms and joints, things that can be pushed, and rustscape's mechanics.
 4. **Simulation against reality.** Simulated and measured signals on top of each other, and motor models that adjust to match.
 5. **Things that break on purpose:** a loose wire, a weak battery, a noisy sensor, a stalled motor.
 6. **Automatic tuning.** Try many `@tune` values or part tolerances, compare the curves and pick the best.

@@ -1,13 +1,13 @@
 Write ESP32 code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.4.0**
+**New in 0.5.0**
 
-- **State machines:** draw states and transitions, and Solder writes clean C++ or C for your sketch. It finds mistakes such as a state that nothing leads to, never overwrites your own files, and lights up the current state while you simulate. In the terminal, `solder-cli machine` does the same from a file.
-- **Debugging in the simulator:** breakpoints can have a condition, a count or a text to write, and they are kept with the project. Run to the cursor, see values beside the code, change variables, and stop when a pin changes.
-- **Easier schematic wiring:** place junctions on a wire and start new wires from them. Wires find pins that are close by.
-- **Your own parts:** describe a missing sensor or module in one small file and share it.
+- **A world for the robot:** build a floor with walls, boxes, ramps, lines and lamps, as a plan or in 3D. The motors of your simulated circuit drive the robot through it, and its distance, line, light and motion sensors see what is around it. You can pick up the running robot and put it elsewhere. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/world.md)
+- **A new template, Line follower:** a robot that drives around a track, ready to tune.
+- **In the terminal too:** Alt+W shows the world, `solder-cli world` describes it, and `solder-cli simulate` tells where the robot drove and what it touched.
+- **For assistants:** they can build a world, simulate, and hear how well the robot did.
 
-State machines and schematics have been drawn in the browser version only, not yet in the desktop window, and the generated code has not run on a real board yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+The robot is one stiff body: it slides and climbs ramps, but does not tip over, and it has no arms yet. The numbers for its tyres are typical ones, so expect to tune again on the real floor. The World tab has been used in the browser version only, not yet in the desktop window. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |
