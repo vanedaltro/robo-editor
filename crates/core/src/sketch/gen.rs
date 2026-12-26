@@ -1623,9 +1623,38 @@ impl Gen {
         }
     }
 
+    /// The array behind `for (int pin : {4, 5})`.
+    fn listed(&mut self, items: &[(Option<Name>, Expr)], over: &Expr) -> R<Val> {
+        let mut item = None;
+        for (_, e) in items {
+            if matches!(e.k, Ex::List(_)) {
+                return fail(e.at, "The type of this list in braces is not clear. Write the type in front of it, or use an array.");
+            }
+            let got = self.dry(|g| g.expr(e))?;
+            let t = self.decayed(&got, e.at)?.plain();
+            match item {
+                None => item = Some(t),
+                Some(old) if old != t => {
+                    return fail(e.at, format!("All values of this list need the same type, but this is '{}' after '{}'", self.t.name(t), self.t.name(old)));
+                }
+                _ => {}
+            }
+        }
+        let Some(item) = item else { return fail(over.at, "This list is empty, so its type is not clear.") };
+        let ty = self.array(item.steady(), items.len() as u32, over.at)?;
+        let place = Place::Frame(self.memory(self.t.size(ty), self.t.align(ty), over.at)?);
+        self.start_with(ty, place, over)?;
+        if self.needs_end(ty)
+            && let Some(s) = self.f.scopes.last_mut()
+        {
+            s.drops.push(Drop { place, ty, flag: None });
+        }
+        Ok(Val { ty, k: K::At(place) })
+    }
+
     fn each(&mut self, v: &VarX, over: &Expr, body: &Stmt) -> R<()> {
         self.open_scope();
-        let list = self.expr(over)?;
+        let list = if let Ex::List(items) = &over.k { self.listed(items, over)? } else { self.expr(over)? };
         let kept = std::mem::take(&mut self.f.temps);
         if let Some(s) = self.f.scopes.last_mut() {
             s.drops.extend(kept);

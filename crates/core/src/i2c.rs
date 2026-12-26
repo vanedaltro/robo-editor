@@ -107,14 +107,14 @@ impl Bus {
             let (powered, fed, mut chip) = match kept {
                 Some(m) => (m.powered, m.fed, m.chip),
                 None if p.kind == Kind::Oled => (false, false, Chip::Oled(Ssd1306::new())),
-                None if p.kind == Kind::LaserSensor => (false, false, Chip::Laser(Vl53l0x::new())),
+                None if p.kind == Kind::LaserSensor => (false, false, Chip::Laser(Vl53l0x::new(p.id))),
                 None => (false, false, Chip::Motion(Mpu6050::new())),
             };
             let dial = |i: usize| p.dials().get(i).map_or(0., |d| d.1);
             match &mut chip {
                 Chip::Oled(_) => {}
                 Chip::Motion(m) => m.motion.aim(dial(0), dial(1), dial(2), dial(3) / 100.),
-                Chip::Laser(m) => m.aim(dial(0), dial(1) / 100.),
+                Chip::Laser(m) => m.aim(dial(0), dial(1) / 100., dial(2) / 100.),
             }
             let at = |name| net(p, name, &nets, self.board);
             let gpio = |leg: usize| self.pads.gpio.iter().find(|(_, n)| **n == leg).map(|(g, _)| *g);
@@ -215,6 +215,11 @@ impl Bus {
             *steps -= (*steps < u32::MAX) as u32;
             *steps > 0
         });
+    }
+
+    /// The parts whose interrupt output is on, for [`crate::engine::Engine::hold_low`].
+    pub fn low(&self) -> Vec<u32> {
+        self.modules.iter().filter(|m| m.powered && matches!(&m.chip, Chip::Laser(c) if c.holds_low())).map(|m| m.part).collect()
     }
 
     /// One transaction: writes, then reads after a repeated start.
@@ -439,6 +444,7 @@ mod tests {
         for mm in [456u16, 789] {
             let mut c = r.c.clone();
             c.part_mut(ids[0]).unwrap().value = mm as f64;
+            c.part_mut(ids[0]).unwrap().set_dial(2, 0.);
             r.bus.set_circuit(&c);
             (0..12).for_each(|_| drop(r.settle()));
             assert_eq!((get(&mut r, 0x13, 1), get(&mut r, 0x1e, 2)), (vec![4], mm.to_be_bytes().to_vec()));

@@ -28,6 +28,8 @@ const PRE_PHASE: usize = 0x57;
 const FINAL_PULSE: usize = 0x70;
 const FINAL_TIMEOUT: usize = 0x71;
 const NEW_ADDRESS: usize = 0x8a;
+/// Its bit 4 turns the interrupt pin around.
+const POLARITY: usize = 0x84;
 const REFERENCE_MAP: usize = 0xb0;
 const SOFT_RESET: usize = 0xbf;
 const MODEL: usize = 0xc0;
@@ -63,15 +65,18 @@ pub struct Vl53l0x {
     page: usize,
     pointer: usize,
     run: Option<Run>,
-    /// Millimetres to the target, and the share of light that it reflects.
-    target: (f64, f64),
+    /// Millimetres to the target, the share of light that it reflects, and how much of the
+    /// usual noise there is.
+    target: (f64, f64, f64),
+    dice: u64,
     /// Another sensor answered together with this one.
     pub doubled: bool,
 }
 
 impl Vl53l0x {
-    pub fn new() -> Self {
-        let mut c = Self { pages: Box::new([[0; 256]; 8]), page: 0, pointer: 0, run: None, target: (NOTHING as f64, 0.), doubled: false };
+    /// Each one has noise of its own, the same again in the next simulation.
+    pub fn new(id: u32) -> Self {
+        let mut c = Self { pages: Box::new([[0; 256]; 8]), page: 0, pointer: 0, run: None, target: (NOTHING as f64, 0., 0.), dice: id as u64, doubled: false };
         c.reset();
         c
     }
@@ -100,8 +105,32 @@ impl Vl53l0x {
         self.pages[1][0x84..0x86].copy_from_slice(&0x970au16.to_be_bytes());
     }
 
-    pub fn aim(&mut self, millimetres: f64, reflection: f64) {
-        self.target = (millimetres, reflection);
+    pub fn aim(&mut self, millimetres: f64, reflection: f64, noise: f64) {
+        self.target = (millimetres, reflection, noise);
+    }
+
+    /// Whether GPIO1 pulls its line down.
+    pub fn holds_low(&self) -> bool {
+        let p = &self.pages[0];
+        p[INTERRUPT] & 7 != 0 && (p[INTERRUPT_STATUS] != 0) == (p[POLARITY] & 0x10 == 0)
+    }
+
+    /// From 0 to 1, by the SplitMix64 method.
+    fn roll(&mut self) -> f64 {
+        self.dice = self.dice.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.dice ^ self.dice >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ z >> 31) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Millimetres that a measurement is off. The data sheet has a standard deviation of 4 %
+    /// at 1.2 m for white and 7 % at 0.7 m for grey, both in 33 ms and with the differences
+    /// between sensors in it. Half of that is taken for a single one. More light and more
+    /// time make it smaller.
+    fn noise(&mut self, signal: f64) -> f64 {
+        let usual = 16. / (signal * self.budget() / 0.033).sqrt();
+        let (a, b) = (1. - self.roll(), self.roll());
+        usual * self.target.2 * (-2. * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
     }
 
     pub fn address(&self) -> u8 {
@@ -238,7 +267,7 @@ impl Vl53l0x {
     }
 
     fn finish(&mut self) {
-        let (distance, reflection) = self.target;
+        let (distance, reflection, _) = self.target;
         // The data sheet promises 80 cm for a grey target that reflects 17 %, where
         // drivers ask for 0.25 million counts a second. Light thins out with the square.
         let signal = 0.25 * (800. / distance.max(1.)).powi(2) * reflection / 0.17;
@@ -256,7 +285,8 @@ impl Vl53l0x {
         let fine = self.pages[0][RANGE_CONFIG] & 1 != 0;
         // Twelve bits with a sign, in quarters of a millimetre.
         let offset = (self.word(OFFSET) << 4) as i16 as f64 / 16. / 4.;
-        let millimetres = (distance + offset).clamp(0., NOTHING as f64);
+        let noise = self.noise(signal);
+        let millimetres = (distance + offset + noise).clamp(0., NOTHING as f64);
         let range = match status {
             COMPLETE if fine => (millimetres * 4.).round() as u16,
             COMPLETE => millimetres.round() as u16,
@@ -316,8 +346,8 @@ mod tests {
     use super::*;
 
     fn aimed(millimetres: f64, reflection: f64) -> Vl53l0x {
-        let mut c = Vl53l0x::new();
-        c.aim(millimetres, reflection);
+        let mut c = Vl53l0x::new(0);
+        c.aim(millimetres, reflection, 0.);
         c
     }
     fn get(c: &mut Vl53l0x, at: u8, count: usize, now: f64) -> Vec<u8> {
@@ -341,7 +371,7 @@ mod tests {
 
     #[test]
     fn a_fresh_sensor_has_the_data_sheets_reference_values() {
-        let mut c = Vl53l0x::new();
+        let mut c = Vl53l0x::new(0);
         assert_eq!(get(&mut c, 0xc0, 3, 0.), [0xee, 0xaa, 0x10]);
         assert_eq!((get(&mut c, 0x51, 2, 0.), get(&mut c, 0x61, 2, 0.)), (vec![0, 0x99], vec![0, 0]));
         c.write(&[0xc0, 1, 2, 3], 0.);
@@ -360,7 +390,7 @@ mod tests {
         assert_eq!(range(&mut c, 5.1), 321);
         c.write(&[0x0b, 1], 5.1);
         assert!(!ready(&mut c, 9.), "no second result");
-        c.aim(400., 0.88);
+        c.aim(400., 0.88, 0.);
         assert_eq!(range(&mut c, 9.), 321, "and the old one stays");
     }
 
@@ -370,7 +400,7 @@ mod tests {
         c.write(&[0, 2], 0.);
         let budget = c.budget();
         for (i, mm) in [300u16, 500, 700].into_iter().enumerate() {
-            c.aim(mm as f64, 0.88);
+            c.aim(mm as f64, 0.88, 0.);
             let now = budget * (i as f64 + 1.01);
             assert!(ready(&mut c, now));
             assert_eq!(range(&mut c, now), mm);
@@ -408,7 +438,7 @@ mod tests {
         far.write(&[0x57, 0x50], 0.);
         far.write(&[0x48, 0x48], 0.);
         assert_eq!(single(&mut far), (2000, COMPLETE));
-        far.aim(2300., 0.88);
+        far.aim(2300., 0.88, 0.);
         assert_eq!(single(&mut far), (8190, OUT_OF_PHASE));
     }
 
@@ -420,11 +450,50 @@ mod tests {
         c.write(&[0x0c, 0, 200, 0, 100], 0.);
         c.write(&[0, 2], 0.);
         assert!(!ready(&mut c, 1.));
-        c.aim(150., 0.88);
+        c.aim(150., 0.88, 0.);
         assert!(ready(&mut c, 2.));
         c.write(&[0x0b, 1], 2.);
-        c.aim(450., 0.88);
+        c.aim(450., 0.88, 0.);
         assert!(ready(&mut c, 3.));
+    }
+
+    #[test]
+    fn readings_scatter_as_the_data_sheet_allows() {
+        let spread = |mm: f64, reflection: f64, more: &[u8]| {
+            let mut c = Vl53l0x::new(7);
+            c.aim(mm, reflection, 1.);
+            if !more.is_empty() {
+                c.write(more, 0.);
+            }
+            let all: Vec<f64> = (0..2000).map(|_| single(&mut c).0 as f64).collect();
+            let mean = all.iter().sum::<f64>() / all.len() as f64;
+            assert!((mean - mm).abs() < 2., "{mean} for {mm}");
+            (all.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / all.len() as f64).sqrt() / mm
+        };
+        let (white, grey, near) = (spread(1200., 0.88, &[]), spread(700., 0.17, &[]), spread(100., 0.88, &[]));
+        assert!((0.012..0.04).contains(&white) && (0.025..0.07).contains(&grey) && near < 0.025, "{white} {grey} {near}");
+        // Four times the light pulses of the last step.
+        assert!(spread(1200., 0.88, &[0x71, 3, 0xfe]) < white * 0.7);
+        let row = |id| {
+            let mut c = Vl53l0x::new(id);
+            c.aim(800., 0.88, 1.);
+            std::array::from_fn::<u16, 5, _>(|_| single(&mut c).0)
+        };
+        assert!(row(1) == row(1) && row(1) != row(2));
+    }
+
+    #[test]
+    fn the_interrupt_pin_is_low_until_the_result_is_taken() {
+        let mut c = aimed(300., 0.88);
+        c.write(&[0, 1], 0.);
+        assert!(!c.holds_low());
+        c.advance(1.);
+        assert!(c.holds_low());
+        c.write(&[0x84, 0x10], 1.);
+        assert!(!c.holds_low(), "the other way round");
+        c.write(&[0x84, 0], 1.);
+        c.write(&[0x0b, 1], 1.);
+        assert!(!c.holds_low());
     }
 
     #[test]
@@ -438,7 +507,7 @@ mod tests {
 
     #[test]
     fn pages_are_apart_and_a_reset_forgets_the_address() {
-        let mut c = Vl53l0x::new();
+        let mut c = Vl53l0x::new(0);
         c.write(&[0xff, 1], 0.);
         c.write(&[0x00, 1], 0.);
         c.write(&[0x8a, 0x44], 0.);

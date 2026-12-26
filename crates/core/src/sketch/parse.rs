@@ -158,7 +158,16 @@ impl Parser {
     // ---- Types ----
 
     fn knows(&self, w: &str) -> bool {
-        self.types.iter().any(|t| t.contains(w))
+        let hidden = format!("-{w}");
+        self.types.iter().rev().find_map(|t| if t.contains(w) { Some(true) } else { t.contains(&*hidden).then_some(false) }).unwrap_or(false)
+    }
+    /// A variable takes the name from a type further out, such as Arduino's `word`.
+    fn hide(&mut self, name: &Name) {
+        if self.types.len() > 1 && self.knows(name) {
+            let scope = self.types.last_mut().unwrap();
+            scope.remove(name);
+            scope.insert(format!("-{name}").into());
+        }
     }
 
     /// How many tokens the name of a type takes here, or 0 if there is none.
@@ -817,7 +826,10 @@ impl Parser {
         let class = std::mem::take(&mut self.class);
         let (open, depth, types, defs) = (self.i, self.depth, self.types.len(), self.defs.len());
         self.step();
+        self.types.push(HashSet::new());
+        f.params.iter().for_each(|p| self.hide(&p.name));
         let r = self.block();
+        self.types.truncate(types);
         self.class = class;
         f.body = Some(match r {
             Ok(b) => b,
@@ -836,6 +848,7 @@ impl Parser {
     }
 
     fn variable(&mut self, d: Declared, s: &Spec) -> R<VarX> {
+        self.hide(&d.name);
         let mut v = VarX {
             at: d.at, name: d.name, ty: d.ty, init: Init::None, fixed: s.fixed, external: s.external, constexpr: s.constexpr, owner: d.owner, order: self.i as u32,
         };
@@ -1255,8 +1268,10 @@ impl Parser {
             let start = self.i;
             let s = self.spec()?;
             let d = self.declarator(s.ty.clone(), true)?;
-            if self.take(":") {
+            if self.is(":") {
+                // Before the colon is gone, or a list in braces would be the variable's own.
                 let v = self.variable(d, &s)?;
+                self.step();
                 let over = self.initial()?;
                 self.need(")")?;
                 let body = self.inner()?;

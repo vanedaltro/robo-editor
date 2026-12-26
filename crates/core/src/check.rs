@@ -250,9 +250,6 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     if Some(net(p, "XSHUT")) == pads.gnd {
                         say(p.id, Error, "XSHUT is on ground, which keeps this part off. Leave it open, or wire it to a GPIO.".into());
                     }
-                    if wired(net(p, "GPIO1")) {
-                        say(p.id, Warning, "The simulator does not drive GPIO1. Code that waits for it only works on a real board.".into());
-                    }
                 }
                 if p.kind == Kind::MotionSensor && wired(net(p, "INT")) {
                     say(p.id, Warning, "The simulator does not drive INT. Code that waits for it only works on a real board.".into());
@@ -864,7 +861,7 @@ mod tests {
         wire(&mut c, b, (esp, "GPIO16"), (second, "XSHUT"));
         assert_eq!(text(&c, b), "", "one that can be switched off is enough");
         wire(&mut c, b, (esp, "GPIO17"), (second, "GPIO1"));
-        assert!(text(&c, b).contains("does not drive GPIO1"));
+        assert_eq!(text(&c, b), "", "its interrupt pin works");
     }
 
     #[test]

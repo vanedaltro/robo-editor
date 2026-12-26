@@ -2417,6 +2417,26 @@ impl Gen {
         Ok(())
     }
 
+    /// From the last to the first, as objects end.
+    fn for_each_back(&mut self, place: Place, e: Ty, n: u32, mut f: impl FnMut(&mut Self, Place) -> R<()>) -> R<()> {
+        let size = self.t.size(e);
+        if n <= 3 {
+            return (0..n).rev().try_for_each(|i| f(self, place.plus(i * size)));
+        }
+        let next = self.f.next;
+        let (first, p, step) = (self.reg()?, self.reg()?, self.reg()?);
+        self.address_in(place, first);
+        self.number(u64::from(size * n), step);
+        self.emit(Op::Calc(Calc::AddU, p, first, step));
+        self.number(u64::from(size.wrapping_neg()), step);
+        let top = self.here();
+        self.emit(Op::Calc(Calc::AddU, p, p, step));
+        f(self, Place::Ptr(p, 0))?;
+        self.emit(Op::IfLt { a: first, b: p, to: top });
+        self.f.next = next;
+        Ok(())
+    }
+
     /// `T x = e`
     pub fn start_with(&mut self, ty: Ty, place: Place, e: &Expr) -> R<()> {
         let at = e.at;
@@ -2857,7 +2877,7 @@ impl Gen {
             self.emit(Op::PutF { c: Cell::U8, a: r, off });
         }
         if let Some((e, n)) = self.t.array(d.ty) {
-            self.for_each(d.place, e, n, |g, p| g.drop_value(&Drop { place: p, ty: e, flag: None }))?;
+            self.for_each_back(d.place, e, n, |g, p| g.drop_value(&Drop { place: p, ty: e, flag: None }))?;
         } else if let Some(c) = self.t.class(d.ty) {
             let f = match self.classes[c as usize].ender {
                 Some(f) => f,

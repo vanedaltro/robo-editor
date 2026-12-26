@@ -344,6 +344,9 @@ impl Engine for World {
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
         World::follow(self, changes, dt);
     }
+    fn hold_low(&mut self, parts: Vec<u32>) {
+        self.low = parts;
+    }
     fn light(&mut self, gpio: u8, data: &[u8]) -> bool {
         World::light(self, gpio, data)
     }
@@ -427,6 +430,8 @@ pub struct World {
     drivers: HashMap<u32, Driver>,
     /// The colours that each LED strip has taken.
     strips: HashMap<u32, Vec<u32>>,
+    /// Parts whose interrupt output holds its line low.
+    low: Vec<u32>,
     /// Pins that steppers listen to, as far as they have been followed.
     heard: HashMap<u8, bool>,
     pressed: std::collections::HashSet<u32>,
@@ -460,6 +465,7 @@ impl World {
             steppers: Vec::new(),
             drivers: HashMap::new(),
             strips: HashMap::new(),
+            low: Vec::new(),
             heard: HashMap::new(),
             pressed: Default::default(),
             probes: Vec::new(),
@@ -512,7 +518,7 @@ impl World {
     fn wire_steppers(&mut self) {
         let mut all: Vec<Stepping> = Vec::new();
         for p in &self.circuit.parts {
-            let pin = |name: &str| self.gpio_at(self.leg(p, name));
+            let pin = |name: &str| self.source(self.leg(p, name), 3);
             let (kind, driven, sign) = match p.kind {
                 Kind::GearedStepper => (&Motor::GEARED, Driven::Coils(["IN1", "IN2", "IN3", "IN4"].map(pin)), 1.),
                 Kind::Stepper => {
@@ -520,7 +526,7 @@ impl World {
                     let found = self.circuit.parts.iter().filter(|d| d.kind == Kind::StepperDriver)
                         .find_map(|d| Some((d, coil_order(["1A", "1B", "2A", "2B"].map(|n| self.leg(d, n)), ends)?)));
                     let Some((d, sign)) = found else { continue };
-                    let pin = |name: &str| self.gpio_at(self.leg(d, name));
+                    let pin = |name: &str| self.source(self.leg(d, name), 3);
                     (&Motor::NEMA17, Driven::Steps { driver: d.id, step: pin("STEP"), dir: pin("DIR") }, sign)
                 }
                 _ => continue,
@@ -745,7 +751,7 @@ impl World {
                     let mut on = 0.;
                     for t in ["IN1", "IN2", "IN3", "IN4"] {
                         els.push(El::Resistor(n(t), n("GND"), 5000.));
-                        let high = self.gpio_at(n(t)).is_some_and(|g| self.heard.get(&g) == Some(&true));
+                        let high = self.source(n(t), 3).is_some_and(|g| self.heard.get(&g) == Some(&true));
                         on += f64::from(u8::from(high));
                     }
                     // About 90 mA for each coil.
@@ -827,6 +833,7 @@ impl World {
                     // The bus lines go up to the supply itself, and the others to the chip's 2.8 V.
                     let high = (state.volts as f64).min(5.5);
                     if high > 1. {
+                        els.push(El::Resistor(n("GPIO1"), n("GND"), if self.low.contains(&p.id) { 50. } else { 1e8 }));
                         for (leg, volts) in [("SDA", high), ("SCL", high), ("GPIO1", high.min(2.8)), ("XSHUT", high.min(2.8))] {
                             els.push(El::Supply(n(leg), n("GND"), volts, 10_000.));
                         }
@@ -1002,6 +1009,10 @@ impl World {
 
     /// Advances by `dt` seconds with the sketch's pins held as given.
     pub fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
+        // A level shifter only passes the steps on while it has power and is enabled.
+        if !self.steppers.is_empty() && !self.logic.is_empty() {
+            self.wire_steppers();
+        }
         // Within a PWM period the circuit only changes when some pin switches,
         // so one solve per stretch gives exact averages.
         let mut cuts: Vec<f64> = pins
@@ -1460,8 +1471,7 @@ impl World {
         if from == to || most == 0 || to == NONE {
             return from == to;
         }
-        let resistors = self.resistors.iter().filter_map(|(a, b)| if *a == to { Some(*b) } else if *b == to { Some(*a) } else { None });
-        resistors.chain(self.logic.before(to)).any(|n| self.reaches(from, n, most - 1))
+        self.beside(to).any(|n| self.reaches(from, n, most - 1))
     }
 
     fn tell_lost_steps(&self, motor: u32, frame: &mut Frame) {
@@ -1477,6 +1487,20 @@ impl World {
     /// The GPIO whose level this node has, directly or through a level shifter.
     fn driver_of(&self, node: usize) -> Option<u8> {
         self.gpio_at(node).or_else(|| self.gpio_at(self.logic.before(node)?))
+    }
+
+    /// The pin whose edges arrive here, through resistors and level shifters.
+    fn source(&self, node: usize, most: usize) -> Option<u8> {
+        if node == NONE {
+            return None;
+        }
+        self.gpio_at(node).or_else(|| self.beside(node).filter(|_| most > 0).find_map(|n| self.source(n, most - 1)))
+    }
+
+    /// The nodes from which a fast signal gets here.
+    fn beside(&self, to: usize) -> impl Iterator<Item = usize> + '_ {
+        let across = self.resistors.iter().filter_map(move |(a, b)| if *a == to { Some(*b) } else if *b == to { Some(*a) } else { None });
+        across.chain(self.logic.before(to))
     }
 
     fn through_resistor(&self, node: usize) -> Option<u8> {
@@ -1832,6 +1856,29 @@ mod tests {
             }
             let f = w.step(&BTreeMap::new(), 0.01).0;
             assert!((0.4..0.43).contains(&f.parts[&d].amps), "{}", f.parts[&d].amps);
+        }
+    }
+
+    #[test]
+    fn a_stepper_hears_its_steps_through_a_level_shifter() {
+        let low = Pin::Drive { duty: 0., hz: 1000. };
+        for (enable, want) in [("GND", 90.), ("5V", 0.)] {
+            let (mut t, d, m) = stepper(0, &[]);
+            let step = t.c.part(d).unwrap().terminal("STEP", t.b).unwrap();
+            t.c.wires.retain(|w| ![w.a, w.b].contains(&End { part: d, terminal: step }));
+            let (g, r) = (t.add(Kind::Gates, 0, 0.), t.add(Kind::Resistor, 0, 330.));
+            t.c.part_mut(g).unwrap().model = Kind::Gates.spec().models.iter().position(|m| m.name.starts_with("74AHCT125")).unwrap();
+            let names: Vec<_> = t.c.part(g).unwrap().model().unwrap().legs.to_vec();
+            for (x, y) in [((g, "VCC"), (t.esp, "5V")), ((g, "GND"), (t.esp, "GND")), ((g, names[0]), (t.esp, enable)),
+                ((g, names[1]), (t.esp, "GPIO4")), ((g, names[2]), (r, "1")), ((r, "2"), (d, "STEP"))] {
+                t.wire(x, y);
+            }
+            let mut w = World::new(t.c.clone(), t.b);
+            let pins = BTreeMap::from([(4, low), (5, Pin::Drive { duty: 1., hz: 1000. })]);
+            (0..5).for_each(|_| drop(w.step(&pins, 0.01)));
+            w.follow(&[(0., 4, low), (0., 5, pins[&5])], 0.);
+            let (angle, said) = pulse(&mut w, &pins, m, 50, 400.);
+            assert!((angle - want).abs() < 0.2 && said.is_empty(), "enable at {enable}: {angle} {said}");
         }
     }
 

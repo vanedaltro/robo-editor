@@ -55,6 +55,7 @@ impl Rig {
             self.lines.extend(s.lines.iter().map(|l| (self.now, l.clone())));
             let (mut frame, sensed) = self.world.step(&s.held(DT), DT);
             self.bus.follow(&mut frame, DT);
+            self.world.hold_low(self.bus.low());
             (self.frame, self.sensed) = (frame, sensed);
             self.now += DT;
             self.ended = s.ended;
@@ -620,24 +621,82 @@ fn it_is_much_faster_than_real_time() {
     assert!(times > if cfg!(debug_assertions) { 2. } else { 20. }, "{times}");
 }
 
-#[test]
-fn laser_sensors_measure_in_the_browser_too() {
+/// Two laser sensors without noise.
+fn lasers(source: &str, far: [f64; 2], more: &[(usize, &str, usize, &str)]) -> Rig {
     use crate::circuit::End;
-    let mut r = sketch(crate::sim::tests::LASERS);
+    let mut r = sketch(source);
     let board = by_id("esp32-devkit-v1").unwrap();
     let ids = [r.circuit.board_part().unwrap().id, r.circuit.add(Kind::LaserSensor, 60, 0), r.circuit.add(Kind::LaserSensor, 60, 20)];
-    for (id, mm) in ids[1..].iter().zip([456., 1500.]) {
-        r.circuit.part_mut(*id).unwrap().value = mm;
+    for (id, mm) in ids[1..].iter().zip(far) {
+        let p = r.circuit.part_mut(*id).unwrap();
+        p.value = mm;
+        p.set_dial(2, 0.);
     }
-    for (p, x, q, y) in crate::sim::tests::LASER_WIRES {
+    for (p, x, q, y) in crate::sim::tests::LASER_WIRES.iter().chain(more) {
         let end = |part, name| End { part, terminal: r.circuit.part(part).unwrap().terminal(name, board).unwrap() };
-        let (x, y) = (end(ids[p], x), end(ids[q], y));
+        let (x, y) = (end(ids[*p], x), end(ids[*q], y));
         assert!(r.circuit.connect(x, y, 0));
     }
     r.bus.set_circuit(&r.circuit);
     r.world.set_circuit(r.circuit.clone());
     r.run(1.5);
+    r
+}
+
+#[test]
+fn laser_sensors_measure_in_the_browser_too() {
+    let r = lasers(crate::sim::tests::LASERS, [456., 1500.], &[]);
     let last = &r.lines.last().unwrap().1;
     assert!(last.starts_with("a 456 b 8190 model ee"), "{last}");
     assert!(r.lines.len() > 3 && r.frame.alerts.is_empty(), "{:?} {:?}", r.lines, r.frame.alerts);
+}
+
+#[test]
+fn laser_libraries_work_in_the_browser_too() {
+    let r = lasers(crate::sim::tests::LASER_LIBRARIES, [321., 1900.], &[(1, "GPIO1", 0, "GPIO23")]);
+    let lines: Vec<&str> = r.lines.iter().map(|l| l.1.as_str()).collect();
+    assert_eq!(lines[..2], ["begin 1 1 1", "wrong 0 0"]);
+    assert!(lines.len() > 6 && lines[2..].iter().all(|l| *l == "near 321 late 0 far 1900 status 0"), "{lines:?}");
+}
+
+#[test]
+fn variables_may_have_the_name_of_a_type() {
+    let said = says_with("int twice(int word) { return word * 2; }\nstruct Text { String word; int size() { return word.length(); } };", "\
+        String word = \"abc\"; word += 'd'; Text t; t.word = word;
+        { int byte = 7; byte = byte + 1; Serial.println(byte); }
+        byte b = 200; b += 100;
+        Serial.println(word.length() + twice(4) + t.size() + b);");
+    assert_eq!(said[..2], ["8", "60"], "{said:?}");
+}
+
+#[test]
+fn loops_go_over_a_list_in_braces() {
+    let r = {
+        let mut r = sketch(r#"#include <Arduino.h>
+struct Leg { int pin; float at; };
+struct Loud { int n; Loud(int n) : n(n) {} Loud(const Loud &o) : n(o.n) {} ~Loud() { Serial.printf("~%d ", n); } };
+void setup() {
+  Serial.begin(115200);
+  int sum = 0;
+  for (int pin : {4, 5, 18}) { if (pin == 5) continue; sum += pin; }
+  for (auto x : {1.5f, 2.5f}) sum += x * 2;
+  for (const auto &word : {"one", "three"}) sum += strlen(word);
+  for (String word : {"ab", "c"}) sum += word.length();
+  for (const Leg &leg : {Leg{1, 2}, Leg{3, 4}}) sum += leg.pin * leg.at;
+  for (int row : {10, 20}) for (int column : {row + 1, row + 2}) sum += column;
+  Serial.println(sum);
+  for (const Loud &l : {Loud(1), Loud(2)}) if (l.n == 2) break;
+  Serial.println("end");
+  { Loud many[5] = {1, 2, 3, 4, 5}; }
+  Serial.println();
+}
+void loop() {}
+"#);
+        r.run(0.1);
+        r
+    };
+    let lines: Vec<&str> = r.lines.iter().map(|l| l.1.as_str()).collect();
+    // 22, 8, 8, 3, 14 and 66.
+    assert_eq!(lines[0], "121");
+    assert_eq!(lines[1..], ["~2 ~1 end", "~5 ~4 ~3 ~2 ~1 "]);
 }

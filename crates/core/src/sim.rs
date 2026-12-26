@@ -69,6 +69,9 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("libraries/Adafruit_Sensor.h", include_str!("../sim/libraries/Adafruit_Sensor.h")),
     ("libraries/Adafruit_MPU6050.h", include_str!("../sim/libraries/Adafruit_MPU6050.h")),
     ("libraries/Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
+    ("libraries/solder_laser.h", include_str!("../sim/libraries/solder_laser.h")),
+    ("libraries/VL53L0X.h", include_str!("../sim/libraries/VL53L0X.h")),
+    ("libraries/Adafruit_VL53L0X.h", include_str!("../sim/libraries/Adafruit_VL53L0X.h")),
     ("spi.inc", include_str!("../sim/spi.inc")),
     ("timers.inc", include_str!("../sim/timers.inc")),
     ("more.inc", include_str!("../sim/more.inc")),
@@ -569,7 +572,11 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             pins.held.clone()
         };
         let (mut frame, sensed) = world.step(&held, TICK.as_secs_f64());
-        bus.lock().unwrap().follow(&mut frame, TICK.as_secs_f64());
+        {
+            let mut bus = bus.lock().unwrap();
+            bus.follow(&mut frame, TICK.as_secs_f64());
+            world.hold_low(bus.low());
+        }
         recorder.feed(world);
         let mut moved: Vec<u8> = Vec::new();
         for (g, v) in sensed.gpio {
@@ -647,7 +654,11 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             let mut pins = shared_pins.lock().unwrap();
             pins.shine(world);
             let (mut frame, sensed) = world.step(&pins.held, 1e-6);
-            bus.lock().unwrap().follow(&mut frame, 1e-6);
+            {
+                let mut bus = bus.lock().unwrap();
+                bus.follow(&mut frame, 1e-6);
+                world.hold_low(bus.low());
+            }
             late.extend(sensed.encoders);
             frame.pins = frame.gpio.keys().map(|g| (*g, pins.activity(*g, levels.get(g) == Some(&true)))).collect();
             drop(pins);
@@ -877,7 +888,6 @@ pub(crate) mod tests {
         crate::telemetry::parse(l).into_iter().find(|f| f.0 == name).map_or(f64::NAN, |f| f.1)
     }
 
-    /// The promise ROADMAP.md relies on: physics can be replaced from outside.
     /// A sketch with these parts on the board. Wires are (part, leg, part, leg), part 0 being the board.
     fn wired(source: &str, parts: &[(crate::circuit::Kind, f64)], wires: &[(usize, &str, usize, &str)]) -> (Rig, Vec<u32>) {
         let mut r = launch(Template::Blink, "esp32-devkit-v1", Some(source));
@@ -998,10 +1008,70 @@ void loop() {
         (2, "VIN", 0, "3V3"), (2, "GND", 0, "GND"), (2, "SDA", 0, "GPIO21"), (2, "SCL", 0, "GPIO22"), (2, "XSHUT", 0, "GPIO17"),
     ];
 
+    /// Pololu's names for the first sensor and Adafruit's for the second, with Solder's own
+    /// versions of both. The first one tells by its interrupt pin.
+    pub(crate) const LASER_LIBRARIES: &str = r#"
+#include <Arduino.h>
+#include <Wire.h>
+#include <VL53L0X.h>
+#include <Adafruit_VL53L0X.h>
+VL53L0X near;
+Adafruit_VL53L0X far = Adafruit_VL53L0X();
+volatile int told = 0;
+void IRAM_ATTR tell() { told = told + 1; }
+void setup() {
+  Serial.begin(115200);
+  Wire.begin(21, 22);
+  for (int pin : {16, 17}) { pinMode(pin, OUTPUT); digitalWrite(pin, LOW); }
+  delay(20);
+  digitalWrite(16, HIGH);
+  delay(20);
+  bool ok = near.init();
+  near.setAddress(0x30);
+  near.setTimeout(500);
+  digitalWrite(17, HIGH);
+  delay(20);
+  ok = far.begin(0x31) && ok;
+  ok = near.setMeasurementTimingBudget(50000) && ok;
+  int whole = near.getMeasurementTimingBudget();
+  ok = near.setVcselPulsePeriod(VL53L0X::VcselPeriodPreRange, 18) && ok;
+  int same = near.getMeasurementTimingBudget();
+  Serial.printf("begin %d %d %d\n", ok, abs(whole - 50000) < 200, abs(same - 50000) < 200);
+  Serial.printf("wrong %d %d\n", near.setMeasurementTimingBudget(10000), near.setVcselPulsePeriod(VL53L0X::VcselPeriodFinalRange, 18));
+  far.configSensor(Adafruit_VL53L0X::VL53L0X_SENSE_LONG_RANGE);
+  pinMode(23, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(23), tell, FALLING);
+  near.startContinuous(100);
+}
+void loop() {
+  static int seen = 0;
+  if (told == seen) return;
+  seen = told;
+  int mm = near.readRangeContinuousMillimeters();
+  VL53L0X_RangingMeasurementData_t data;
+  far.rangingTest(&data, false);
+  Serial.printf("near %d late %d far %d status %d\n", mm, near.timeoutOccurred(), data.RangeMilliMeter, data.RangeStatus);
+}
+"#;
+
+    #[test]
+    fn own_laser_libraries_measure_and_tell_by_the_interrupt_pin() {
+        use crate::circuit::Kind::LaserSensor;
+        let wires = [&LASER_WIRES[..], &[(1, "GPIO1", 0, "GPIO23")]].concat();
+        let (mut r, ids) = wired(LASER_LIBRARIES, &[(LaserSensor, 321.), (LaserSensor, 1900.)], &wires);
+        r.change(|c| ids[1..].iter().for_each(|id| c.part_mut(*id).unwrap().set_dial(2, 0.)));
+        r.line("the beginning", |l| l == "begin 1 1 1");
+        r.line("what does not go", |l| l == "wrong 0 0");
+        r.line("both", |l| l == "near 321 late 0 far 1900 status 0");
+        r.change(|c| c.part_mut(ids[2]).unwrap().value = 2400.);
+        r.line("one out of reach", |l| l == "near 321 late 0 far 8190 status 4");
+    }
+
     #[test]
     fn two_laser_sensors_measure_on_one_bus() {
         use crate::circuit::Kind::LaserSensor;
         let (mut r, ids) = wired(LASERS, &[(LaserSensor, 456.), (LaserSensor, 1500.)], &LASER_WIRES);
+        r.change(|c| ids[1..].iter().for_each(|id| c.part_mut(*id).unwrap().set_dial(2, 0.)));
         r.line("both", |l| l.starts_with("a 456 b 8190 model ee"));
         r.line("the time they take", |l| l.ends_with("in time"));
         r.change(|c| c.part_mut(ids[2]).unwrap().value = 77.);
@@ -1140,6 +1210,7 @@ void loop() {
         assert_eq!(*said.lock().unwrap(), [n, n, n, 3, 4]);
     }
 
+    /// The promise ROADMAP.md relies on: physics can be replaced from outside.
     #[test]
     fn another_engine_can_take_over() {
         /// Puts half of the voltage driven on pin 25 on pin 34.

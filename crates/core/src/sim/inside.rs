@@ -151,6 +151,7 @@ impl Runner {
         }
         let (mut frame, sensed) = self.world.step(&self.pins.held, dt);
         self.bus.follow(&mut frame, dt);
+        self.world.hold_low(self.bus.low());
         self.recorder.feed(&mut *self.world);
         self.turned.clear();
         for (g, v) in &sensed.gpio {

@@ -206,7 +206,7 @@ Power line sensors from 3V3, since their outputs reach as high as their supply.
 - **NEMA 17** needs a stepper driver, an A4988 or DRV8825, with its own supply at VMOT. One coil goes to 1A and 1B, the other to 2A and 2B. MS1 to MS3 choose smaller steps, as on the real boards. Solder tells you what a driver is missing: RST left open, a sleeping DRV8825, too little voltage or no capacitor.
 - **28BYJ-48** comes with its ULN2003 driver on IN1 to IN4. A turn of its shaft is 2048 full steps. The Stepper and AccelStepper libraries want its pins in the order IN1, IN3, IN2, IN4.
 
-The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too. Wire STEP, DIR and IN1 to IN4 straight to pins of the ESP32: the simulator does not follow them through other parts.
+The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too. STEP, DIR and IN1 to IN4 may also come through a resistor or the level shifter 74AHCT125, but not through other chips.
 
 ### LED strips
 
@@ -232,14 +232,16 @@ Shift registers follow every edge of the sketch. Everything else follows in step
 
 ### Laser distance sensors
 
-The VL53L0X measures how far away something is, in millimetres. "Distance" and "Reflection" are what stands in front of it, and you change both while the sketch runs: 88 % is white paper, 17 % a dark grey.
+The VL53L0X measures how far away something is, in millimetres. "Distance" and "Reflection" are what stands in front of it, and you change both while the sketch runs: 88 % is white paper, 17 % a dark grey. "Noise" is how much the readings scatter, 0 % being exact.
 
 - **Wiring:** VIN to 3V3, GND to GND, and SDA and SCL as for any I2C part. The board pulls both lines up to VIN, so do not power it from 5 V.
 - **Reach:** about 1.2 m, or 0.8 m for the dark grey. The long range settings of the libraries reach 2.2 m. Beyond that the sensor says 8190.
 - **Time:** a measurement takes as long as the timing budget that the sketch sets, 33 ms at first. Single, continuous and timed measurements work.
 - **Several sensors on one bus:** all start at address 0x29. Wire XSHUT of each to its own GPIO. Hold them off with LOW, then let one after the other go on and give it its address with `setAddress`. A sensor that goes off forgets its address. Solder tells you when two answer at once.
+- **Interrupt pin:** GPIO1 goes low when a measurement is ready, up to 20 ms late, and stays low until the sketch takes the result. Use it with `attachInterrupt` and `FALLING`.
+- **Libraries:** Pololu's VL53L0X and Adafruit_VL53L0X. Without them in the project, and in the demo on the web page, Solder uses its own short versions, which have the usual functions.
 
-Readings are exact: the simulated sensor has no noise, does not see sunlight or a window in front of it, and measures well below 3 cm where a real one does not. The strength of the signal is only a rough guide. Its interrupt pin, GPIO1, is not simulated. Adafruit's `readRange` and `rangingTest` only look 200 times for a result, so with a long timing budget, as in the library's high accuracy setting, they give up with an error. In the simulator that is after about 130 ms, or 35 ms with the bus at 400 kHz. `startRange` and `isRangeComplete` wait as long as it takes.
+Readings scatter by about half of what the data sheet allows, which counts the differences between sensors too: some 2 % at 1.2 m on white, more on dark targets and less with a longer timing budget. The simulated sensor does not see sunlight or a window in front of it, and measures well below 3 cm where a real one does not. The strength of the signal is only a rough guide. In Adafruit's real library, `readRange` and `rangingTest` only look 200 times for a result, so with a long timing budget, as in the library's high accuracy setting, they give up with an error. In the simulator that is after about 130 ms, or 35 ms with the bus at 400 kHz. `startRange` and `isRangeComplete` wait as long as it takes.
 
 ### Displays and motion sensors
 

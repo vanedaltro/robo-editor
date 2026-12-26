@@ -123,8 +123,11 @@ const MOVES: &[Value] = &[
 const THRESHOLD: &[Value] = &[Value { label: "Threshold", unit: "%", min: 5., max: 95., default: 50., live: true }];
 /// No width means no line, and a wide one is a crossing.
 const LINE_WIDTH: &[Value] = &[Value { label: "Line width", unit: "mm", min: 0., max: 90., default: 19., live: true }];
-/// White paper, unless it is changed.
-const REFLECTION: &[Value] = &[Value { label: "Reflection", unit: "%", min: 3., max: 100., default: 88., live: true }];
+/// White paper, unless it is changed, and how much of the usual noise a laser sensor has.
+const TARGET: &[Value] = &[
+    Value { label: "Reflection", unit: "%", min: 3., max: 100., default: 88., live: true },
+    Value { label: "Noise", unit: "%", min: 0., max: 300., default: 100., live: true },
+];
 const TWO: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 4, 0)];
 const THREE: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 1, 0), ("3", 2, 0)];
 const LEGGED: (f32, f32, f32, f32) = (-0.6, -2.6, 2.6, -0.5);
@@ -289,7 +292,7 @@ impl Kind {
             Kind::MotionSensor => MOVES,
             Kind::LineSensor => THRESHOLD,
             Kind::LineArray => LINE_WIDTH,
-            Kind::LaserSensor => REFLECTION,
+            Kind::LaserSensor => TARGET,
             _ => &[],
         }
     }

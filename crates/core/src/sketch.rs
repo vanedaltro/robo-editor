@@ -122,6 +122,9 @@ const LIBRARY: &[(&str, &str)] = &[
     ("Adafruit_GFX.h", include_str!("sketch/lib/Adafruit_GFX.h")),
     ("Adafruit_SSD1306.h", include_str!("sketch/lib/Adafruit_SSD1306.h")),
     ("Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
+    ("solder_laser.h", include_str!("../sim/libraries/solder_laser.h")),
+    ("VL53L0X.h", include_str!("../sim/libraries/VL53L0X.h")),
+    ("Adafruit_VL53L0X.h", include_str!("../sim/libraries/Adafruit_VL53L0X.h")),
 ];
 
 fn defines(board: &Board) -> String {

@@ -32,6 +32,8 @@ pub trait Engine: Send {
     fn light(&mut self, _gpio: u8, _data: &[u8]) -> bool {
         false
     }
+    /// The parts whose interrupt output holds its line low from now on. The I2C bus knows them.
+    fn hold_low(&mut self, _parts: Vec<u32>) {}
     /// Chooses the terminals that `trace` measures. They stay through `set_circuit`.
     fn set_probes(&mut self, _ends: &[End]) {}
     /// The voltages at the probes over `dt` seconds, for the oscilloscope. Unlike
