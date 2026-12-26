@@ -85,6 +85,8 @@ pub struct Mach {
     file: String,
     refit: Cell<bool>,
     glided: Option<Instant>,
+    /// When Enter ended typing in a field. The same key arrives at the drawing a moment later.
+    entered: Option<Instant>,
     /// The state of the program that runs, the one before, and since when.
     pub live: Option<(usize, Option<usize>, Instant)>,
 }
@@ -129,6 +131,7 @@ impl Mach {
             file,
             refit: Cell::new(true),
             glided: None,
+            entered: None,
             live: None,
         };
         this.build_form(window, cx);
@@ -171,13 +174,22 @@ impl Mach {
 
     pub fn undo(&mut self, _: &bench::Undo, window: &mut Window, cx: &mut Context<Self>) {
         if self.ed.undo() {
-            self.after(window, cx);
+            self.stepped(window, cx);
         }
     }
 
     pub fn redo(&mut self, _: &bench::Redo, window: &mut Window, cx: &mut Context<Self>) {
         if self.ed.redo() {
-            self.after(window, cx);
+            self.stepped(window, cx);
+        }
+    }
+
+    fn stepped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.form.clone();
+        self.after(window, cx);
+        if self.form != form {
+            // The field that had the keys is gone.
+            window.focus(&self.focus, cx);
         }
     }
 
@@ -255,7 +267,10 @@ impl Mach {
                         this.typed(field, text, window, cx);
                     }
                     InputEvent::PressEnter { .. } if field == Field::NewEvent => this.add_event(window, cx),
-                    InputEvent::PressEnter { .. } => window.focus(&this.focus, cx),
+                    InputEvent::PressEnter { .. } => {
+                        this.entered = Some(Instant::now());
+                        window.focus(&this.focus, cx);
+                    }
                     // A name that cannot be is not kept.
                     InputEvent::Blur if field == Field::Name && this.refused.is_some() => {
                         this.build_form(window, cx);
@@ -649,6 +664,7 @@ impl Mach {
             "s" => self.add_state_somewhere(window, cx),
             "t" => self.connecting = true,
             "f" => self.fit(cx),
+            "enter" if self.entered.take().is_some_and(|e| e.elapsed().as_millis() < 80) => {}
             "enter" | "f2" => {
                 let field = if matches!(self.form, Some(Item::Transition(_))) { Field::When } else { Field::Name };
                 self.focus_field(field, window, cx);

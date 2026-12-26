@@ -62,6 +62,7 @@ fn bind_keys(cx: &mut App) {
     if !cx.platform_info().is_mac() {
         return;
     }
+    crate::machine::bind_keys("cmd", cx);
     crate::schematic::bind_keys("cmd", cx);
     cx.bind_keys([
         KeyBinding::new("cmd-s", crate::workspace::Save, None),

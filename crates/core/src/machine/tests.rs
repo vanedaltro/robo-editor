@@ -168,6 +168,14 @@ fn editing_goes_step_by_step_and_back() {
     assert_eq!(*e.machine(), before);
     e.redo();
     e.undo();
+    // The letters of a name are one step.
+    let mut name = "Run";
+    for next in ["J", "Ju", "Jump"] {
+        e.rename_state(name, next).unwrap();
+        name = next;
+    }
+    e.undo();
+    assert_eq!((e.machine(), e.single()), (&before, Some(&Item::State("Run".into()))));
     // A state takes its transitions along.
     e.remove_selected();
     assert_eq!((e.machine().states.len(), e.machine().transitions.len()), (2, 0));

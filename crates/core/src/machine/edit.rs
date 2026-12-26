@@ -127,7 +127,9 @@ impl Editor {
         if self.machine.state(new).is_some() {
             return Err(format!("There is already a state {new}."));
         }
-        self.change("", |m| {
+        // A name that is typed comes letter by letter and is one step.
+        let which = self.machine.states.iter().position(|s| s.name == old);
+        self.change(&format!("rename {which:?}"), |m| {
             m.states.iter_mut().filter(|s| s.name == old).for_each(|s| s.name = new.into());
             m.transitions.iter_mut().flat_map(|t| [&mut t.from, &mut t.to]).filter(|n| *n == old).for_each(|n| *n = new.into());
             if m.start == old {
