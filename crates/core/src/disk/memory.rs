@@ -139,6 +139,9 @@ impl FileType {
     pub fn is_dir(&self) -> bool {
         self.0
     }
+    pub fn is_file(&self) -> bool {
+        !self.0
+    }
 }
 
 pub struct DirEntry {
