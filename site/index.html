@@ -28,6 +28,7 @@
   <a class="mark" href="./"><img src="icon.svg" alt="" width="26" height="26">Solder</a>
   <nav aria-label="Main">
     <a href="#simulate">Simulate</a>
+    <a href="#world">World</a>
     <a href="#signals">Signals</a>
     <a href="#machines">State machines</a>
     <a href="#schematics">Schematics</a>
@@ -86,6 +87,15 @@
       <li class="warn">The gate floats while the ESP32 boots, so the load may twitch. Add 10 kΩ from gate to source.</li>
     </ul>
   </div>
+</section>
+
+<section id="world" class="wide">
+  <div class="lead">
+    <h2>Give the robot a world</h2>
+    <p>Build a floor with walls, ramps, lines and lamps, as a plan or in 3D. The motors of your simulated circuit drive the robot through it, and its sensors see what is around it. Your sketch reads the same pins as on the bench.</p>
+  </div>
+  <img src="img/world.png" width="1700" height="1000" loading="lazy" alt="A small green robot follows a black line around a track in a walled room, seen in 3D, with the beam of its distance sensor, its sensor readings on the left and the measured distance as a curve below">
+  <p class="small">Pick up the running robot and put it elsewhere, or start with the Line follower template in the browser demo. The robot is one stiff body: it slides and climbs, but has no arms yet and does not tip over.</p>
 </section>
 
 <section id="signals" class="wide">

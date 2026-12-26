@@ -157,7 +157,7 @@ footer p:last-child a + a { margin-left: 1.25rem; }
   .bench { top: 3.6rem; z-index: 1; order: -1; background: #0a100d; padding-block: .6rem; }
 }
 nav a { white-space: nowrap; }
-@media (max-width: 64rem) {
+@media (max-width: 74rem) {
   nav:not(.langs) a:not(:last-child) { display: none; }
 }
 @media (max-width: 38rem) {
