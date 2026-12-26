@@ -92,6 +92,7 @@ impl Runner {
     }
 
     fn begin(&mut self) {
+        self.bus.restart();
         // The parts have power before the sketch starts, or its first words on the bus go unheard.
         let (mut frame, sensed) = self.world.step(&BTreeMap::new(), TICK.as_secs_f64());
         self.bus.follow(&mut frame, TICK.as_secs_f64());

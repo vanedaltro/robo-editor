@@ -491,7 +491,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
     let pins: Arc<Mutex<Pins>> = Arc::default();
     let reader = std::thread::spawn({
         let (pins, on_event, bus, input) = (pins.clone(), on_event.clone(), bus.clone(), input.clone());
-        let reports = recorder.reports.clone();
+        let (reports, turned) = (recorder.reports.clone(), bus.clone());
         // The sketch waits for each answer, so they do not queue behind a tick.
         let answer = move |request: &str| {
             let Some(answer) = bus.lock().unwrap().answer(request) else { return false };
@@ -501,7 +501,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             }
             true
         };
-        move || read(output, &pins, &reports, answer, &*on_event)
+        move || read(output, &pins, &reports, answer, |g, p| turned.lock().unwrap().pin(g, p), &*on_event)
     });
     // Its time begins when it is loaded, which can take Windows a second. One that hangs
     // before that gets its steps all the same, and the warnings that come with them.
@@ -685,7 +685,7 @@ fn crash(status: std::process::ExitStatus) -> String {
 const LONGEST_LINE: u64 = 1 << 18;
 
 /// Returns the reason the program gave for ending, if any.
-fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Report>>, answer: impl Fn(&str) -> bool, on_event: &impl Fn(Event)) -> Option<String> {
+fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Report>>, answer: impl Fn(&str) -> bool, turned: impl Fn(u8, Pin), on_event: &impl Fn(Event)) -> Option<String> {
     let mut reason = None;
     let mut reader = BufReader::new(output);
     let mut raw = Vec::new();
@@ -756,6 +756,16 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
                 }
                 crate::strip::keep(&mut pins.lights, gpio, data);
             }
+            _ => {}
+        }
+        let held = pins.held.get(&gpio).copied();
+        drop(pins);
+        match w[0] {
+            "Y" if number(2) < 0. => turned(gpio, Pin::Input),
+            "Y" => turned(gpio, Pin::Drive { duty: number(2), hz: 0. }),
+            // The level now, not the share of the time.
+            "W" if w.len() > 4 => turned(gpio, Pin::Drive { duty: number(4), hz: 0. }),
+            "M" | "W" | "V" => turned(gpio, held.unwrap_or(Pin::Input)),
             _ => {}
         }
     }
@@ -945,6 +955,61 @@ pub(crate) mod tests {
         }
     }
 
+    /// Gives two laser sensors their own addresses as fast as it can, then measures with both.
+    pub(crate) const LASERS: &str = r#"
+#include <Arduino.h>
+#include <Wire.h>
+void put(int at, int reg, int value) { Wire.beginTransmission(at); Wire.write(reg); Wire.write(value); Wire.endTransmission(); }
+int get(int at, int reg, int count) {
+  Wire.beginTransmission(at); Wire.write(reg); Wire.endTransmission();
+  Wire.requestFrom(at, count);
+  int v = 0;
+  while (Wire.available()) v = v << 8 | Wire.read();
+  return v;
+}
+int range(int at) {
+  put(at, 0x00, 1);
+  while ((get(at, 0x13, 1) & 7) == 0) {}
+  int mm = get(at, 0x1E, 2);
+  put(at, 0x0B, 1);
+  return mm;
+}
+void setup() {
+  Serial.begin(115200);
+  Wire.begin(21, 22);
+  pinMode(16, OUTPUT); pinMode(17, OUTPUT);
+  digitalWrite(16, HIGH); digitalWrite(17, HIGH);
+  delay(500);
+  digitalWrite(17, LOW);
+  put(0x29, 0x8A, 0x30);
+  digitalWrite(17, HIGH);
+  put(0x29, 0x8A, 0x31);
+}
+void loop() {
+  unsigned long from = millis();
+  int a = range(0x30), b = range(0x31);
+  int took = millis() - from;
+  Serial.printf("a %d b %d model %x %s\n", a, b, get(0x30, 0xC0, 1), took >= 40 && took < 200 ? "in time" : "badly timed");
+  delay(20);
+}
+"#;
+    pub(crate) const LASER_WIRES: [(usize, &str, usize, &str); 10] = [
+        (1, "VIN", 0, "3V3"), (1, "GND", 0, "GND"), (1, "SDA", 0, "GPIO21"), (1, "SCL", 0, "GPIO22"), (1, "XSHUT", 0, "GPIO16"),
+        (2, "VIN", 0, "3V3"), (2, "GND", 0, "GND"), (2, "SDA", 0, "GPIO21"), (2, "SCL", 0, "GPIO22"), (2, "XSHUT", 0, "GPIO17"),
+    ];
+
+    #[test]
+    fn two_laser_sensors_measure_on_one_bus() {
+        use crate::circuit::Kind::LaserSensor;
+        let (mut r, ids) = wired(LASERS, &[(LaserSensor, 456.), (LaserSensor, 1500.)], &LASER_WIRES);
+        r.line("both", |l| l.starts_with("a 456 b 8190 model ee"));
+        r.line("the time they take", |l| l.ends_with("in time"));
+        r.change(|c| c.part_mut(ids[2]).unwrap().value = 77.);
+        r.line("a target that moves", |l| l.starts_with("a 456 b 77 "));
+        let frame = r.until("a frame", |e| match e { Event::Frame(f) => Some(f.clone()), _ => None });
+        assert!(frame.alerts.is_empty(), "{:?}", frame.alerts);
+    }
+
     /// Every pulse counts, also while the user looks at one pin after the other with the scope.
     #[test]
     fn a_stepper_makes_every_step_of_a_sketch() {
@@ -1070,7 +1135,7 @@ pub(crate) mod tests {
     fn a_line_without_an_end_is_passed_on_in_pieces() {
         let said = Mutex::new(Vec::new());
         let text = "x".repeat(3 * LONGEST_LINE as usize) + "end\nnext\n";
-        read(text.as_bytes(), &Mutex::default(), &Mutex::default(), |_| false, &|e| if let Event::Line(l) = e { said.lock().unwrap().push(l.len()) });
+        read(text.as_bytes(), &Mutex::default(), &Mutex::default(), |_| false, |_, _| (), &|e| if let Event::Line(l) = e { said.lock().unwrap().push(l.len()) });
         let n = LONGEST_LINE as usize;
         assert_eq!(*said.lock().unwrap(), [n, n, n, 3, 4]);
     }

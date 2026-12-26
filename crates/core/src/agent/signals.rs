@@ -75,7 +75,7 @@ pub fn capture(s: &mut Session, a: &Value, context: &Context) -> Result<String> 
     if extent(&channels).is_none() {
         return Ok(format!("The simulator recorded nothing from these probes, so there are no signals to judge. Say so; do not guess them.\n{report}"));
     }
-    let plugged = c.parts.iter().any(|p| matches!(p.kind, Kind::Oled | Kind::MotionSensor) || crate::spi::legs(p.kind).is_some());
+    let plugged = c.parts.iter().any(|p| matches!(p.kind, Kind::Oled | Kind::MotionSensor | Kind::LaserSensor) || crate::spi::legs(p.kind).is_some());
     let name = s.add_capture(channels, &format!(
         "Simulated. The program runs at this computer's speed, so the time between two changes made by code is not that of a chip. \
          PWM is redrawn from its duty and frequency, not observed edge by edge. Voltages are worked out by a circuit solver at every change of a pin; \

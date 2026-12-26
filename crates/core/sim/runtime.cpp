@@ -1338,6 +1338,10 @@ int solderBus(int sda, int scl, int address, const std::vector<uint8_t> &data, s
   snprintf(head, sizeof head, "%d %d %d %u ", sda, scl, address, (unsigned)want);
   std::string request = head;
   for (uint8_t b : data) snprintf(byte, sizeof byte, "%02x", b), request += byte;
+  // Parts on the bus may hang on a pin that changed since the last report, such as one that
+  // switches them off.
+  for (int i = 0; i < 64; i++)
+    if (pins[i].dirty && !pins[i].pwm) sendf("Y %d %d", i, pins[i].released() ? -1 : pins[i].output() ? pins[i].latch : -1);
   std::string answer = ask('I', request);
   int result = 5, used = 0;
   sscanf(answer.c_str(), "%d %n", &result, &used);

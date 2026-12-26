@@ -822,6 +822,16 @@ impl World {
                         els.push(El::Resistor(n("AD0"), n("GND"), 4700.));
                     }
                 }
+                (Kind::LaserSensor, _) => {
+                    els.push(El::Resistor(n("VIN"), n("GND"), 180.));
+                    // The bus lines go up to the supply itself, and the others to the chip's 2.8 V.
+                    let high = (state.volts as f64).min(5.5);
+                    if high > 1. {
+                        for (leg, volts) in [("SDA", high), ("SCL", high), ("GPIO1", high.min(2.8)), ("XSHUT", high.min(2.8))] {
+                            els.push(El::Supply(n(leg), n("GND"), volts, 10_000.));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1403,6 +1413,18 @@ impl World {
                 }
                 let reads = |n: usize| self.gpio_at(n).or_else(|| self.through_resistor(n));
                 sensed.answers.extend(self.logic.answer(p.id, reads, |n| self.driver_of(n)));
+            }
+            Kind::LaserSensor => {
+                // Its pull-ups follow the supply a step later.
+                let fresh = s.volts < 1.;
+                s.volts = across(self, "VIN", "GND") as f32;
+                if s.volts > 5.5 {
+                    frame.alerts.push((p.id, format!("{:.1} V destroys this part. It takes 2.6 to 5.5 V.", s.volts)));
+                } else if s.volts < -1. {
+                    frame.alerts.push((p.id, "VIN and GND are swapped, which destroys this part.".into()));
+                }
+                // The I2C bus goes on from here.
+                s.level = if s.volts > 2.5 && (fresh || across(self, "XSHUT", "GND") > 1.12) { 1. } else { 0. };
             }
             _ => {}
         }
