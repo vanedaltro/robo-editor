@@ -5,6 +5,7 @@ use crate::canvas::{Canvas, HELP, Hit, Spot, Tool, WIRE_NAMES, end_name, ghost, 
 use crate::view::{self, COPPER, DIM, RED, SILK, severity_color};
 use anyhow::Result;
 use solder_core::circuit::{Circuit, End, Kind, Part, Value};
+use solder_core::own::Shelf;
 use solder_core::edit::{History, format_value, parse_value, wire_color};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,6 +24,8 @@ pub struct Sheet {
     pub selected: Option<u32>,
     pub tool: Tool,
     pub canvas: WidgetHandle<Canvas>,
+    /// The parts from the project's own files.
+    shelf: Shelf,
     history: History,
     /// The circuit as last read or written, to tell whether there are changes.
     saved: Option<Circuit>,
@@ -66,6 +69,7 @@ impl Sheet {
             selected: None,
             tool: Tool::None,
             canvas: WidgetHandle::new(Canvas::new(app_board)),
+            shelf: Shelf::default(),
             history: History::default(),
             saved: None,
             on_disk: None,
@@ -95,6 +99,7 @@ impl App {
     /// and changes stay on screen if the file cannot be read.
     pub fn load_circuit(&mut self) {
         let now = self.circuit_text();
+        self.sheet.shelf = Shelf::of(&self.project.root);
         self.sheet.tool = Tool::None;
         let read = Circuit::load(&self.project.root, self.project.board);
         if let Err(e) = &read
@@ -158,9 +163,10 @@ impl App {
     /// Takes a newer circuit.json, unless there are changes here that it would replace.
     pub fn sync_circuit(&mut self) -> bool {
         self.sheet.looked_at = Instant::now();
+        let parts = self.sync_parts();
         let now = self.circuit_text();
         if now == self.sheet.on_disk {
-            return self.sheet.theirs.take().is_some();
+            return self.sheet.theirs.take().is_some() || parts;
         }
         if !self.circuit_dirty() {
             self.load_circuit();
@@ -170,10 +176,37 @@ impl App {
             return true;
         }
         if self.sheet.theirs.as_ref() == Some(&now) {
-            return false;
+            return parts;
         }
         self.sheet.theirs = Some(now);
         self.say("circuit.json was changed by another program. Ctrl+S keeps yours, L in the circuit loads theirs.", Tone::Warning);
+        true
+    }
+
+    /// Takes over parts whose files have changed, also into a running simulation.
+    pub fn sync_parts(&mut self) -> bool {
+        let shelf = Shelf::of(&self.project.root);
+        if shelf == self.sheet.shelf {
+            return false;
+        }
+        self.sheet.shelf = shelf;
+        // A part that is being placed may be gone, and so may the one a list pointed at.
+        if matches!(self.sheet.tool, Tool::Place { kind: Kind::Own(_), .. } | Tool::Choose { .. }) {
+            self.sheet.tool = Tool::None;
+        }
+        self.finish_move();
+        let clean = !self.circuit_dirty();
+        if let Some(c) = &mut self.circuit {
+            let before = c.clone();
+            let lost = c.fit(&self.sheet.shelf);
+            if lost > 0 {
+                self.sheet.history.remember(before);
+                self.say(format!("{lost} wires ended at legs that a part's file no longer has, so they are gone. u in the circuit brings them back once the legs are back."), Tone::Warning);
+            } else if clean {
+                self.sheet.saved = self.circuit.clone();
+            }
+        }
+        self.circuit_edited();
         true
     }
 
@@ -228,6 +261,7 @@ impl App {
         if !self.sheet.history.step(back, c) {
             return self.say(if back { "Nothing to undo." } else { "Nothing to redo." }, Tone::Hint);
         }
+        c.fit(&self.sheet.shelf);
         c.prune(board);
         self.circuit_edited();
         self.select_here();
@@ -392,7 +426,7 @@ impl App {
                     self.say("Wires end at a hole or at the leg of a part.", Tone::Hint);
                 }
             },
-            Tool::Choose { filter, at } => match menu(&filter).get(at) {
+            Tool::Choose { filter, at } => match menu(&filter, &self.sheet.shelf.parts()).get(at) {
                 Some(s) => self.sheet.tool = Tool::Place { kind: s.kind, turns: 0 },
                 None => self.sheet.tool = Tool::Choose { filter, at },
             },
@@ -526,7 +560,7 @@ impl App {
             k => k,
         };
         if let Tool::Choose { filter, at } = &mut self.sheet.tool {
-            let count = menu(filter).len();
+            let count = menu(filter, &self.sheet.shelf.parts()).len();
             match key {
                 KeySymbol::Up => *at = at.saturating_sub(1),
                 KeySymbol::Down => *at = (*at + 1).min(count.saturating_sub(1)),
@@ -643,7 +677,7 @@ impl App {
             (PointerKind::Wheel { x, y }, _) => {
                 let (x, y) = if modifiers.shift { (y, x) } else { (x, y) };
                 if let Tool::Choose { filter, at } = &mut self.sheet.tool {
-                    let last = menu(filter).len().saturating_sub(1);
+                    let last = menu(filter, &self.sheet.shelf.parts()).len().saturating_sub(1);
                     *at = at.saturating_add_signed(y as isize).min(last);
                     return;
                 }
@@ -707,6 +741,7 @@ impl App {
         let faults = self.problems.iter().filter_map(|p| Some((p.part?, p.severity))).collect();
         self.sheet.canvas.update(|v| {
             v.circuit = self.circuit.clone();
+            v.own = self.sheet.shelf.parts();
             v.cursor = self.sheet.cursor;
             v.selected = self.sheet.selected;
             v.tool = self.sheet.tool.clone();
@@ -779,7 +814,7 @@ impl App {
         for (v, now) in settings(p).iter().skip(1) {
             text += &format!(", {} {} {}", v.label, format_value(*now), v.unit);
         }
-        if let Some(r) = self.frame.as_ref().and_then(|f| f.parts.get(&id)).and_then(|s| s.reading(p.kind)) {
+        if let Some(r) = self.frame.as_ref().and_then(|f| f.reading(p)) {
             text += &format!(", {r}");
         }
         match self.problems.iter().find(|f| f.part == Some(id)) {

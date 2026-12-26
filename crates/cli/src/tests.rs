@@ -843,13 +843,13 @@ fn displays_and_motion_sensors_are_added_and_tilted() {
 
 #[test]
 fn every_part_can_be_placed_and_all_its_values_set() {
-    for spec in crate::canvas::menu("") {
+    for spec in crate::canvas::menu("", &[]) {
         let mut b = Bench::sized(Template::Blink, 120, 40);
         b.key(KeySymbol::Function(2));
         b.keys("a");
         b.keys(spec.name);
         // One name can be part of another.
-        for _ in crate::canvas::menu(spec.name).iter().take_while(|s| s.kind != spec.kind) {
+        for _ in crate::canvas::menu(spec.name, &[]).iter().take_while(|s| s.kind != spec.kind) {
             b.key(KeySymbol::Down);
         }
         b.key(KeySymbol::Enter);
@@ -865,6 +865,37 @@ fn every_part_can_be_placed_and_all_its_values_set() {
         }
         assert!(crate::circuit::settings(&part(&b)).iter().all(|(v, now)| *now == v.max), "{}", spec.name);
     }
+}
+
+#[test]
+fn parts_from_the_projects_own_files_can_be_placed() {
+    let mut b = Bench::sized(Template::Blink, 120, 40);
+    let root = b.app.project.root.clone();
+    std::fs::create_dir_all(root.join("parts")).unwrap();
+    std::fs::write(root.join("parts/soil.toml"), solder_core::own::EXAMPLE).unwrap();
+    assert!(b.app.sync_circuit(), "a new file is noticed");
+    b.key(KeySymbol::Function(2));
+    b.keys("asoil");
+    assert!(b.screen().contains("Soil moisture sensor"), "{}", b.screen());
+    b.key(KeySymbol::Enter);
+    b.go("c30");
+    b.key(KeySymbol::Enter);
+    let id = b.app.sheet.selected.unwrap();
+    assert!(b.app.set_value(id, "70 %"));
+    assert!(b.screen().contains("Soil"), "{}", b.screen());
+    b.control('s');
+    assert!(!b.app.circuit_dirty());
+
+    // Another leg does not count as a change of the circuit, and a mistake is a problem in its file.
+    let with = |names: &str| solder_core::own::EXAMPLE.replace(r#"["VCC", "GND", "AO"]"#, names);
+    std::fs::write(root.join("parts/soil.toml"), with(r#"["AO", "GND", "VCC", "DO"]"#)).unwrap();
+    assert!(b.app.sync_circuit() && !b.app.circuit_dirty());
+    assert_eq!(b.circuit().part(id).unwrap().terminal_count(b.app.project.board), 4);
+    std::fs::write(root.join("parts/soil.toml"), with("[]")).unwrap();
+    assert!(b.app.sync_circuit());
+    let problem = b.app.problems.iter().find(|p| p.at.is_some()).expect("a problem in the file");
+    assert!(problem.text(&root).starts_with("parts/soil.toml:7: a part has 1 to 64 legs"), "{}", problem.text(&root));
+    assert!(!b.app.sync_circuit(), "nothing new");
 }
 
 #[test]

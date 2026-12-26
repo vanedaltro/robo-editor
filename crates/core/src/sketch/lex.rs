@@ -239,8 +239,9 @@ fn lex(text: &str, file: u16) -> Vec<Token> {
             }
             if matches!(*s, "@" | "$" | "\\" | "`") { Tok::Bad(format!("stray '{s}' in program").into()) } else { Tok::Sign(s) }
         } else {
-            let rest = std::str::from_utf8(&r.text[r.i..]).unwrap_or("");
-            let odd = rest.chars().next().unwrap_or('?');
+            // Only this one, because the rest may be long.
+            let end = (r.i + 1..r.text.len()).find(|i| r.text[*i] & 0xc0 != 0x80).unwrap_or(r.text.len());
+            let odd = std::str::from_utf8(&r.text[r.i..end]).ok().and_then(|s| s.chars().next()).unwrap_or('?');
             for _ in 0..odd.len_utf8() {
                 r.next();
             }

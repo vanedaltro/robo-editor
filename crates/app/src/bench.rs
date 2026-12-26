@@ -14,8 +14,9 @@ use solder_core::clock::Instant;
 use solder_core::disk;
 pub use solder_core::edit::{format_value, parse_value};
 use solder_core::edit::{self, History};
+use solder_core::own::{self, Shelf};
 use solder_core::pins::Severity;
-use solder_core::engine::{Frame, PartState};
+use solder_core::engine::{Frame, PartState, gist};
 use solder_core::scope::Point as Probe;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -44,6 +45,8 @@ pub struct Inspector {
 pub struct Bench {
     pub focus: FocusHandle,
     pub circuit: Circuit,
+    /// The files of the project's own parts.
+    pub shelf: Shelf,
     /// A circuit.json that cannot be read is never overwritten.
     pub unreadable: Option<String>,
     /// The file as last read or written.
@@ -80,6 +83,7 @@ impl Bench {
         Self {
             focus: cx.focus_handle(),
             circuit: Circuit::new(board),
+            shelf: Shelf::default(),
             unreadable: None,
             on_disk: None,
             history: History::default(),
@@ -124,7 +128,6 @@ impl Bench {
             let angle = self.spin.entry(*id).or_default();
             *angle = (*angle + shown * dt * std::f32::consts::TAU / 60.) % std::f32::consts::TAU;
         }
-        let gist = |m: &str| m.chars().filter(|c| !c.is_ascii_digit() && *c != '.').collect::<String>();
         let mut fresh = Vec::new();
         for (part, message) in &frame.alerts {
             if !self.alerts.iter().any(|a| a.0 == *part && gist(&a.1) == gist(message)) {
@@ -204,6 +207,11 @@ pub fn bezier(c: &[(f32, f32); 4], t: f32) -> (f32, f32) {
     (sum(|p| p.0), sum(|p| p.1))
 }
 
+/// How many wires of the file have no leg to go to.
+fn lost_wires(file: Option<&str>, c: &Circuit) -> usize {
+    file.map_or(0, Circuit::count_wires).saturating_sub(c.wires.len())
+}
+
 impl Workspace {
     // ---- File ----
 
@@ -214,10 +222,13 @@ impl Workspace {
 
     pub fn load_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.project else { return };
+        let mut lost = 0;
         let b = &mut self.bench;
         b.on_disk = disk::read_to_string(p.root.join(Circuit::FILE)).ok();
+        b.shelf = Shelf::of(&p.root);
         match Circuit::load(&p.root, p.board) {
             Ok(c) => {
+                lost = lost_wires(b.on_disk.as_deref(), &c);
                 b.circuit = c;
                 b.unreadable = None;
             }
@@ -233,6 +244,13 @@ impl Workspace {
         b.fit.set(true);
         self.select(None, window, cx);
         self.circuit_edited(cx);
+        self.tell_lost(lost, window, cx);
+    }
+
+    fn tell_lost(&mut self, lost: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if lost > 0 {
+            self.notify_error(format!("{lost} wires in circuit.json end at legs that their parts no longer have, so they are left out. They are gone for good once you change the circuit."), window, cx);
+        }
     }
 
     /// Takes over what another program wrote, as a step that can be undone.
@@ -243,6 +261,7 @@ impl Workspace {
         let (Ok(fresh), None) = (fresh, &self.bench.unreadable) else { return self.load_circuit(window, cx) };
         let b = &mut self.bench;
         b.on_disk = disk::read_to_string(p.root.join(Circuit::FILE)).ok();
+        b.shelf = Shelf::of(&p.root);
         let before = match b.drag.take() {
             Some(Drag::Move { before, .. }) => before,
             other => {
@@ -250,6 +269,7 @@ impl Workspace {
                 b.circuit.clone()
             }
         };
+        let lost = lost_wires(b.on_disk.as_deref(), &fresh);
         b.circuit = fresh;
         b.wiring = None;
         if before != b.circuit {
@@ -260,6 +280,7 @@ impl Workspace {
             self.select(still, window, cx);
         }
         self.circuit_edited(cx);
+        self.tell_lost(lost, window, cx);
         cx.notify();
     }
 
@@ -308,7 +329,65 @@ impl Workspace {
             part: Some(part),
         };
         let faults = self.bench.faults.iter().map(|f| make(f.part, f.severity, &f.message, "Circuit"));
-        faults.chain(self.bench.alerts.iter().map(|a| make(a.0, Severity::Error, &a.1, "Simulation"))).collect()
+        let files = self.bench.shelf.mistakes().into_iter().map(|(id, line, why)| Problem {
+            path: p.root.join(own::path(&id)),
+            line: line as u32,
+            column: 0,
+            severity: Severity::Error,
+            message: why.into(),
+            source: "Part",
+            part: None,
+        });
+        faults.chain(files).chain(self.bench.alerts.iter().map(|a| make(a.0, Severity::Error, &a.1, "Simulation"))).collect()
+    }
+
+    /// Takes over parts whose files have changed, also into a running simulation.
+    pub fn sync_parts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.project else { return };
+        let shelf = Shelf::of(&p.root);
+        if shelf == self.bench.shelf {
+            return;
+        }
+        let b = &mut self.bench;
+        b.shelf = shelf;
+        let before = b.circuit.clone();
+        let lost = b.circuit.fit(&b.shelf);
+        if lost > 0 {
+            // They would be gone for good with the next save, so Undo has to bring them back.
+            b.history.remember(before.clone());
+        }
+        // A drag would put the old parts back, and one that is being placed may be gone.
+        b.drag = None;
+        b.wiring = None;
+        b.placing = b.placing.filter(|(k, _)| !matches!(k, Kind::Own(_)));
+        if before != b.circuit {
+            let selected = b.selected;
+            self.select(selected, window, cx);
+            self.circuit_edited(cx);
+        }
+        if lost > 0 {
+            self.notify_error(format!("{lost} wires ended at legs that a part's file no longer has, so they are gone. Undo in the circuit brings them back once the legs are back."), window, cx);
+        }
+        self.schedule_analysis(window, cx);
+        cx.notify();
+    }
+
+    /// Makes the file of a new part and opens it.
+    pub fn new_part(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        match own::create(&root, own::EXAMPLE, "my-part") {
+            Ok(id) => {
+                self.sync_parts(window, cx);
+                self.refresh_tree(cx);
+                self.open_file(&root.join(own::path(&id)), None, window, cx);
+            }
+            Err(e) => self.notify_error(format!("Cannot make a new part: {e:#}"), window, cx),
+        }
+    }
+
+    pub fn open_part_file(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.project.as_ref().map(|p| p.root.join(own::path(id))) else { return };
+        self.open_file(&path, None, window, cx);
     }
 
     pub fn open_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,7 +447,9 @@ impl Workspace {
         b.drag = None;
         // The board may have been switched since.
         let board = self.board();
-        self.bench.circuit.prune(board);
+        let b = &mut self.bench;
+        b.circuit.fit(&b.shelf);
+        b.circuit.prune(board);
         let selected = self.bench.selected.filter(|id| self.bench.circuit.part(*id).is_some());
         self.select(selected, window, cx);
         self.circuit_edited(cx);
@@ -431,7 +512,7 @@ impl Workspace {
         for (ix, (v, now)) in part.dials().into_iter().enumerate() {
             let id = part.id;
             let slider = cx.new(|_| {
-                SliderState::new().min(v.min as f32).max(v.max as f32).step(1.).default_value(now as f32)
+                SliderState::new().min(v.min as f32).max(v.max as f32).step(v.step() as f32).default_value(now as f32)
             });
             inspector._changes.push(cx.subscribe_in(&slider, window, move |this, _, event: &SliderEvent, window, cx| {
                 let (SliderEvent::Change(x) | SliderEvent::Release(x)) = event;

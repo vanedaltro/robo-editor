@@ -31,6 +31,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 - **Your real code.** Arduino C++ and esp-hal Rust are compiled for your computer and run against a circuit solver.
 - **Your real libraries.** The Arduino libraries that a sketch uses are compiled too, and talk to simulated I2C and SPI parts.
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
+- **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer.
 - **A full parts box.** Resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:
 

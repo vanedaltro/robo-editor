@@ -705,7 +705,7 @@ impl App {
         if matches!(self.link, Some(Connection::Simulation(_))) {
             out.push("The user's own simulation is running. Its state at this moment:".into());
             if let (Some(f), Some(c)) = (&self.frame, &self.circuit) {
-                out.extend(c.parts.iter().filter_map(|p| Some(format!("  {}: {}", agent::label(p), f.parts.get(&p.id)?.reading(p.kind)?))).take(60));
+                out.extend(c.parts.iter().filter_map(|p| Some(format!("  {}: {}", agent::label(p), f.reading(p)?))).take(60));
             }
             // Only of this run: before it, a real board may have been connected.
             let lines = &self.monitor.lines;

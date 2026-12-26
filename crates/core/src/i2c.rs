@@ -15,6 +15,7 @@ use crate::clock::Instant;
 use crate::circuit::{Circuit, Device, Kind, Nets, Part};
 use crate::engine::{Frame, Pin};
 use crate::lcd::Backpack;
+use crate::own;
 use mpu6050::Mpu6050;
 use ssd1306::Ssd1306;
 use std::collections::BTreeMap;
@@ -38,6 +39,7 @@ enum Chip {
     Motion(Mpu6050),
     Laser(Vl53l0x),
     Text(Backpack),
+    Own(Box<own::Chip>),
 }
 
 struct Module {
@@ -88,6 +90,19 @@ pub fn address(p: &Part, nets: &Nets, pads: &Pads, board: &Board) -> Option<u8> 
             let high = select == net(p, "VCC", nets, board) || [pads.v3, pads.v5].contains(&Some(select));
             Some(if high { 0x69 } else { 0x68 })
         }
+        (Kind::Own(own), _) => {
+            // As far as the wires tell. A pin of the board may change it later.
+            let net = |t: usize| nets.of(p.id, t);
+            let ground = own.power.as_ref().map(|w| net(w.minus));
+            let volts = (0..own.legs()).map(|t| match Some(net(t)) {
+                n if n == ground => 0.,
+                n if n == pads.v3 => 3.3,
+                n if n == pads.v5 => 5.,
+                _ => 0.,
+            }).collect();
+            let shown = own::Shown { volts, ..Default::default() };
+            Some(own.i2c.as_ref()?.address(&shown, &own::settings(p)))
+        }
         // Until the sketch gives it another one.
         (Kind::LaserSensor, _) => Some(vl53l0x::ADDRESS),
         _ => None,
@@ -108,10 +123,13 @@ impl Bus {
         self.pads = pads(circuit, &nets, self.board);
         let mut old = std::mem::take(&mut self.modules);
         for p in &circuit.parts {
-            let Some(address) = address(p, &nets, &self.pads, self.board) else { continue };
+            // Code in a part runs here too, beside the chips, and needs no address.
+            let code = matches!(p.kind, Kind::Own(own) if own.code.is_some());
+            let Some(address) = address(p, &nets, &self.pads, self.board).or(code.then_some(0)) else { continue };
             let kept = old.iter().position(|m| m.part == p.id).map(|i| old.swap_remove(i));
             let (powered, fed, mut chip) = match kept {
                 Some(m) => (m.powered, m.fed, m.chip),
+                None if let Kind::Own(own) = p.kind => (false, false, Chip::Own(Box::new(own::Chip::new(own)))),
                 None if p.kind == Kind::Oled => (false, false, Chip::Oled(Ssd1306::new())),
                 None if p.kind == Kind::LaserSensor => (false, false, Chip::Laser(Vl53l0x::new(p.id))),
                 None if p.kind == Kind::LcdI2c => (false, false, Chip::Text(Backpack::new())),
@@ -123,14 +141,26 @@ impl Bus {
                 Chip::Motion(m) => m.motion.aim(dial(0), dial(1), dial(2), dial(3) / 100.),
                 Chip::Laser(m) => m.aim(dial(0), dial(1) / 100., dial(2) / 100.),
                 Chip::Text(m) => m.contrast = dial(0) / 100.,
+                Chip::Own(m) => {
+                    if let Kind::Own(own) = p.kind {
+                        m.set(own, own::settings(p));
+                    }
+                }
             }
             let at = |name| net(p, name, &nets, self.board);
             let gpio = |leg: usize| self.pads.gpio.iter().find(|(_, n)| **n == leg).map(|(g, _)| *g);
+            let (sda, scl, ground) = match p.kind {
+                Kind::Own(own) => {
+                    let leg = |t: Option<usize>| t.map_or(usize::MAX, |t| nets.of(p.id, t));
+                    (leg(own.i2c.as_ref().map(|b| b.sda)), leg(own.i2c.as_ref().map(|b| b.scl)), leg(own.power.as_ref().map(|w| w.minus)))
+                }
+                _ => (at("SDA"), at("SCL"), at("GND")),
+            };
             self.modules.push(Module {
                 part: p.id,
-                sda: at("SDA"),
-                scl: at("SCL"),
-                grounded: self.pads.gnd == Some(at("GND")),
+                sda,
+                scl,
+                grounded: self.pads.gnd == Some(ground),
                 address,
                 select: gpio(at("AD0")),
                 shut: gpio(at("XSHUT")),
@@ -187,6 +217,10 @@ impl Bus {
         for m in &mut self.modules {
             let Some(state) = frame.parts.get_mut(&m.part) else { continue };
             let mut powered = state.volts as f64 > ENOUGH;
+            if let Chip::Own(c) = &mut m.chip {
+                // The engine knows what its file says about power.
+                powered = state.level > 0. && c.fed(m.part, &frame.own);
+            }
             if let Chip::Laser(_) = m.chip {
                 // The engine says whether XSHUT is high.
                 m.fed = powered;
@@ -199,6 +233,7 @@ impl Bus {
                     Chip::Motion(c) => c.reset(),
                     Chip::Laser(c) => c.reset(),
                     Chip::Text(c) => c.reset(),
+                    Chip::Own(c) => c.reset(),
                 }
             }
             m.powered = powered;
@@ -224,6 +259,15 @@ impl Bus {
                     frame.texts.insert(m.part, Arc::new(text));
                 }
                 Chip::Text(_) => {}
+                Chip::Own(c) => c.follow(m.part, &mut frame.own, dt, powered),
+            }
+            if let (Chip::Own(c), true) = (&m.chip, powered)
+                && let Some(at) = c.unknown
+            {
+                frame.alerts.push((m.part, format!("The sketch reads register 0x{at:02X}, which the file of this part does not describe. It gets 0.")));
+            }
+            if let (Chip::Own(c), true) = (&m.chip, powered) {
+                frame.alerts.extend(c.trouble().map(|t| (m.part, t)));
             }
             if let (Chip::Text(Backpack { heard: false, missed: Some(at), .. }), true) = (&m.chip, powered) {
                 frame.alerts.push((m.part, format!("The sketch writes to address 0x{at:02X}, and this display has 0x{:02X}, so it shows nothing. Change the address in the sketch.", m.address)));
@@ -233,7 +277,7 @@ impl Bus {
                 Chip::Motion(c) => c.trouble(),
                 Chip::Laser(c) => c.doubled.then_some(
                     "Two laser sensors answered at the same address. Hold all but one off with XSHUT low, and give each its own address before the next one goes on."),
-                Chip::Text(_) => None,
+                Chip::Text(_) | Chip::Own(_) => None,
             };
             frame.alerts.extend(trouble.filter(|_| powered).map(|t| (m.part, t.to_string())));
         }
@@ -246,6 +290,11 @@ impl Bus {
     /// The parts whose interrupt output is on, for [`crate::engine::Engine::hold_low`].
     pub fn low(&self) -> Vec<u32> {
         self.modules.iter().filter(|m| m.powered && matches!(&m.chip, Chip::Laser(c) if c.holds_low())).map(|m| m.part).collect()
+    }
+
+    /// What the chips of parts from files hold, for [`crate::engine::Engine::set_registers`].
+    pub fn registers(&self) -> Vec<(u32, Vec<f64>)> {
+        self.modules.iter().filter_map(|m| if let Chip::Own(c) = &m.chip { Some((m.part, c.registers().to_vec())) } else { None }).collect()
     }
 
     /// One transaction: writes, then reads after a repeated start.
@@ -262,7 +311,11 @@ impl Bus {
         self.asked = now;
         let hears = |m: &&mut Module| {
             let high = m.select.is_some_and(|g| gpio.get(&g).is_some_and(|v| *v > 2.));
-            let own = if let Chip::Laser(c) = &m.chip { c.address() } else { m.address | high as u8 };
+            let own = match &m.chip {
+                Chip::Laser(c) => c.address(),
+                Chip::Own(c) => c.address(),
+                _ => m.address | high as u8,
+            };
             m.powered && m.grounded && (m.sda, m.scl) == (d, c) && own == address
         };
         let mut answer: Option<Vec<u8>> = None;
@@ -286,6 +339,16 @@ impl Bus {
                 Chip::Text(c) => {
                     c.write(data);
                     vec![c.read(); want]
+                }
+                Chip::Own(c) => {
+                    c.write(data, now);
+                    if want == 0 {
+                        Vec::new()
+                    } else if let Some(bytes) = c.read(want, now) {
+                        bytes
+                    } else {
+                        continue;
+                    }
                 }
             };
             // Chips sharing an address all pull the line down for their zeros.

@@ -520,7 +520,7 @@ fn bench(app: &App) -> Node {
                 Kind::Button => Some("Enter holds it down".into()),
                 _ if several => Some("+ - turn it, v: next".into()),
                 _ if spec.value.as_ref().is_some_and(|v| v.live) => Some("+ and - turn it".into()),
-                _ => state.and_then(|s| s.reading(p.kind)),
+                _ => app.frame.as_ref().and_then(|f| f.reading(p)),
             };
             let level = state.map_or(0., |s| s.level.clamp(0., 1.));
             let bar = "█".repeat((level * 10.).round() as usize);

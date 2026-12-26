@@ -115,13 +115,19 @@ pub struct Shape {
 pub struct Types {
     list: Vec<Kind>,
     known: HashMap<Kind, u32>,
+    /// How many types each one goes through, and whether that got too many.
+    depth: Vec<u16>,
+    pub deep: bool,
     pub classes: Vec<Shape>,
     pub enums: Vec<Shape>,
 }
 
+/// Names and sizes of types are found by going through them.
+const MOST_DEPTH: u16 = 100;
+
 impl Types {
     pub fn new() -> Self {
-        let mut t = Self { list: Vec::new(), known: HashMap::new(), classes: Vec::new(), enums: Vec::new() };
+        let mut t = Self { list: Vec::new(), known: HashMap::new(), depth: Vec::new(), deep: false, classes: Vec::new(), enums: Vec::new() };
         use Kind::*;
         for k in [Void, Bool, Char, SChar, UChar, Short, UShort, Int, UInt, Long, ULong, LLong, ULLong, Float, Double, Null] {
             t.of(k);
@@ -129,10 +135,22 @@ impl Types {
         t
     }
     pub fn of(&mut self, k: Kind) -> Ty {
+        let below = |t: &Ty| self.depth.get((t.0 >> 1) as usize).copied().unwrap_or(0);
+        let depth = 1 + match &k {
+            Kind::Ptr(t) | Kind::Ref(t) | Kind::Array(t, _) => below(t),
+            Kind::Func(r, p) => p.iter().chain([r]).map(below).max().unwrap_or(0),
+            _ => 0,
+        };
+        if depth > MOST_DEPTH {
+            // The sketch is refused for it in the end.
+            self.deep = true;
+            return Ty::INT;
+        }
         let next = self.list.len() as u32;
         let ix = *self.known.entry(k.clone()).or_insert(next);
         if ix == next {
             self.list.push(k);
+            self.depth.push(depth);
         }
         Ty(ix << 1)
     }

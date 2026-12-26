@@ -21,6 +21,8 @@ pub struct Memory {
     /// together again.
     freed: BTreeMap<u32, Vec<u32>>,
     holes: Vec<(u32, u32)>,
+    /// Blocks that were gone through to find room, which takes time.
+    pub sorted: usize,
 }
 
 /// Sizes grow in steps, so that freed blocks fit others.
@@ -39,7 +41,7 @@ impl Memory {
         marks.resize(from as usize, 0);
         marks.resize((from + stack) as usize, FREE);
         marks.resize(size as usize, 0);
-        Self { bytes, open: marks, freed: BTreeMap::new(), holes: vec![(from + stack + 16, size)] }
+        Self { bytes, open: marks, freed: BTreeMap::new(), holes: vec![(from + stack + 16, size)], sorted: 0 }
     }
 
     #[inline(always)]
@@ -204,6 +206,7 @@ impl Memory {
         for (size, list) in std::mem::take(&mut self.freed) {
             all.extend(list.into_iter().map(|p| (p, p + size)));
         }
+        self.sorted += all.len();
         all.sort_unstable();
         for h in all {
             match self.holes.last_mut() {

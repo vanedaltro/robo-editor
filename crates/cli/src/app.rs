@@ -247,7 +247,7 @@ pub struct App {
     /// The state of the board's pins now, simulated or reported. Empty if unknown.
     pub pins: Pins,
     pub scope: Scope,
-    warned: Vec<(u32, String)>,
+    warned: HashSet<(u32, String)>,
     pub language: Language,
     pub status: Option<(String, Tone)>,
     pub prompt: Option<Prompt>,
@@ -387,7 +387,7 @@ impl App {
             frame: None,
             pins: Pins::new(),
             scope: Scope::default(),
-            warned: Vec::new(),
+            warned: HashSet::new(),
             language: Language::default(),
             status: None,
             prompt: None,
@@ -645,6 +645,7 @@ impl App {
         b.dirty = false;
         self.language.saved(&path);
         self.say(format!("Saved {name}"), Tone::Success);
+        self.sync_parts();
         true
     }
 
@@ -723,7 +724,9 @@ impl App {
         let made = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path));
+            .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path))
+            // A part of one's own begins with an example that explains itself.
+            .and_then(|mut f| if solder_core::own::id_of(relative).is_some() { std::io::Write::write_all(&mut f, solder_core::own::EXAMPLE.as_bytes()) } else { Ok(()) });
         match made {
             Ok(_) => {
                 self.read_tree();
@@ -1522,10 +1525,9 @@ impl App {
             Incoming::Simulation(sim::Event::Pixel(..) | sim::Event::Started) => {}
             Incoming::Simulation(sim::Event::Frame(f)) => {
                 for a in &f.alerts {
-                    if !self.warned.contains(a) {
+                    if self.warned.insert((a.0, solder_core::engine::gist(&a.1))) {
                         let name = self.circuit.as_ref().and_then(|c| c.part(a.0)).map_or("Circuit", |p| p.kind.spec().name);
                         self.monitor.push(format!("{name}: {}", a.1), Tone::Warning);
-                        self.warned.push(a.clone());
                     }
                 }
                 self.pins = live::from_simulation(&f);

@@ -5,7 +5,7 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 ## Most important
 
 1. **More robot parts:** relays, voltage regulators, line sensors, laser distance sensors, stepper motors, LED strips, logic chips and text displays are done. Which one is missing for your robot? Open an issue.
-2. **Your own parts,** described in a small file that can be shared.
+2. **Your own parts:** done. [Describe one in a small file](docs/parts.md) and share it. Next for them would be SPI, and a place to find parts of others.
 
 ## What makes Solder special
 

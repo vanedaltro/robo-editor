@@ -115,6 +115,8 @@ pub struct Machine {
     /// Whether the circuit has power yet.
     started: bool,
     ended: Option<String>,
+    /// For the code of a part.
+    pub port: Option<Box<super::part::Port>>,
 }
 
 /// So that two runs differ, as on a chip.
@@ -133,11 +135,12 @@ fn fresh(p: &Program) -> (Memory, Vec<Task>) {
 }
 
 impl Machine {
-    pub fn new(program: Program) -> Self {
+    pub fn new(program: impl Into<Arc<Program>>) -> Self {
+        let program = program.into();
         let (mem, tasks) = fresh(&program);
         let mut m = Self {
-            program: Arc::new(program), mem, hw: Hardware::new(), tasks, current: 1, handling: false, now: 0, lost: 0, debt: 0, held: false, restart: false, input: VecDeque::new(),
-            text: Vec::new(), written: 0, lines: Vec::new(), dice: 0, started: false, ended: None,
+            program, mem, hw: Hardware::new(), tasks, current: 1, handling: false, now: 0, lost: 0, debt: 0, held: false, restart: false, input: VecDeque::new(),
+            text: Vec::new(), written: 0, lines: Vec::new(), dice: 0, started: false, ended: None, port: None,
         };
         m.seed(RUNS.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         m
@@ -350,6 +353,30 @@ impl Machine {
         self.hw.reset(self.now);
         (self.current, self.handling, self.held, self.lost) = (1, false, false, self.now);
         self.input.clear();
+    }
+
+    /// Runs for some simulated time, without a circuit. For the code of a part.
+    pub fn turn(&mut self, span: i64, bus: &mut Bus) -> Result<(), (usize, Crash)> {
+        for t in &mut self.tasks {
+            if matches!(t.s.wait, Wait::Readings) {
+                t.s.wait = Wait::No;
+            }
+        }
+        let end = self.now + span;
+        let r = self.work(end, bus);
+        self.now = end;
+        // Nobody looks at these.
+        self.hw.changes.clear();
+        self.hw.pixels.clear();
+        self.text.clear();
+        self.lines.clear();
+        r
+    }
+    /// The line that a task is at in one of the files.
+    pub fn line_in(&self, ix: usize, file: u16) -> Option<u32> {
+        let s = &self.tasks[ix].s;
+        let mut at = std::iter::once(s.pc).chain(s.frames.iter().rev().map(|f| f.pc)).filter_map(|pc| self.program.places.get(pc.wrapping_sub(1)));
+        at.find(|a| a.file == file && a.line != u32::MAX).map(|a| a.line)
     }
 
     /// The line of the sketch that a task is at, in its own code.

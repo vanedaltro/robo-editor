@@ -1,0 +1,72 @@
+name = "SHT31 climate sensor"
+about = "Temperature and humidity over I2C"
+legs = ["VIN", "GND", "SCL", "SDA", "ADR"]
+reading = "{Temperature:1} °C, {Humidity:0} %"
+
+[power]
+plus = "VIN"
+minus = "GND"
+least = 2.4
+most = 5.5
+
+[[dial]]
+name = "Temperature"
+unit = "°C"
+min = -40
+max = 125
+start = 21
+
+[[dial]]
+name = "Humidity"
+unit = "%"
+min = 0
+max = 100
+start = 45
+
+[[element]]
+kind = "current"
+legs = ["VIN", "GND"]
+amps = 0.0008
+
+[i2c]
+address = "if(V(ADR) > V(VIN) * 0.7, 0x45, 0x44)"
+pullup = 10000
+
+# One measurement, with and without holding the clock, in three qualities.
+[[i2c.command]]
+bytes = [0x24, 0x00]
+wait = 13
+answer = [{ bits = 16, value = "(Temperature + 45) / 175 * 65535" }, { crc = "last" }, { bits = 16, value = "Humidity / 100 * 65535" }, { crc = "last" }]
+
+[[i2c.command]]
+bytes = [0x24, 0x0B]
+wait = 5
+answer = [{ bits = 16, value = "(Temperature + 45) / 175 * 65535" }, { crc = "last" }, { bits = 16, value = "Humidity / 100 * 65535" }, { crc = "last" }]
+
+[[i2c.command]]
+bytes = [0x24, 0x16]
+wait = 3
+answer = [{ bits = 16, value = "(Temperature + 45) / 175 * 65535" }, { crc = "last" }, { bits = 16, value = "Humidity / 100 * 65535" }, { crc = "last" }]
+
+[[i2c.command]]
+bytes = [0x2C, 0x06]
+answer = [{ bits = 16, value = "(Temperature + 45) / 175 * 65535" }, { crc = "last" }, { bits = 16, value = "Humidity / 100 * 65535" }, { crc = "last" }]
+
+# The state of the chip: nothing to report.
+[[i2c.command]]
+bytes = [0xF3, 0x2D]
+answer = [{ bits = 16, value = 0 }, { crc = "last" }]
+
+[look]
+color = "white"
+
+[[look.shape]]
+kind = "box"
+at = [1.2, -4.2, 2.8, -2.6]
+color = "black"
+
+[[look.shape]]
+kind = "circle"
+at = [2, -3.4]
+radius = 0.35
+color = "silver"

@@ -12,10 +12,11 @@ use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use solder_core::board::{Board, Led as BoardLed, Pad};
-use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, SPECS, WIRE_COLORS, board_pad, board_width};
+use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, WIRE_COLORS, board_pad, board_width};
 use solder_core::engine::PartState;
 use solder_core::i2c::Screen;
 use solder_core::lcd::Text;
+use solder_core::own::{self, Form, Own, Shown};
 use solder_core::scope::Point as Probe;
 use solder_core::spi::Picture;
 use std::f32::consts::{PI, TAU};
@@ -149,6 +150,9 @@ struct Live {
     strip: Option<Arc<Vec<u32>>>,
     /// What a text display shows.
     text: Option<Arc<Text>>,
+    /// What a part from a file shows.
+    own: Option<Arc<Shown>>,
+    reading: Option<String>,
 }
 
 const LEAD: u32 = 0xaab2b5;
@@ -193,6 +197,7 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
             }
         }
         Kind::Board => draw_esp32(pen, board, live),
+        Kind::Own(own) => draw_own(pen, part, own, live),
         Kind::Battery => {
             pen.line(&[(0., 0.), (-0.8, 0.)], 0.3, hex(0xe5534b));
             pen.line(&[(0., 2.), (-0.8, 2.)], 0.3, hex(0x15181a));
@@ -665,6 +670,59 @@ fn draw_text(pen: &mut Pen, text: &Text, (l, t, r, b): (f32, f32, f32, f32), (co
     }
 }
 
+/// A part as its file describes it. Without a drawing it is a small board with names on its legs.
+fn draw_own(pen: &mut Pen, part: &Part, own: Own, live: &Live) {
+    let (l, t, r, b) = part.body();
+    let legs = own.spec.terminals;
+    // Legs outside the body are wires that lead to it.
+    for (_, x, y) in legs {
+        let (x, y) = (*x as f32, *y as f32);
+        let to = (x.clamp(l + 0.1, r - 0.1), y.clamp(t + 0.1, b - 0.1));
+        if to != (x, y) {
+            pen.line(&[(x, y), to], 0.16, hex(LEAD));
+        }
+    }
+    pen.rect(l, t, r, b, 0.2, hex(own.color));
+    let shown = live.own.as_deref().cloned().unwrap_or_default();
+    let dials = own::settings(part);
+    let values = shown.values(&dials);
+    for s in &own.shapes {
+        let c = match &s.light {
+            Some((light, lit)) if live.running => {
+                let (light, lit, dark) = (light.value(&values).clamp(0., 1.) as f32, gpui::Rgba::from(hex(*lit)), gpui::Rgba::from(hex(s.color)));
+                let mix = |a: f32, b: f32| a + (b - a) * light;
+                gpui::Rgba { r: mix(dark.r, lit.r), g: mix(dark.g, lit.g), b: mix(dark.b, lit.b), a: 1. }.into()
+            }
+            _ => hex(s.color),
+        };
+        match &s.form {
+            Form::Box([l, t, r, b], round) => pen.rect(*l, *t, *r, *b, *round, c),
+            Form::Circle([x, y], radius) => pen.dot((*x, *y), *radius, c),
+            Form::Line(points, width) => pen.line(points, *width, c),
+            Form::Text([x, y], height, text) => pen.text((*x, *y), *height, c, text.show(&values)),
+        }
+    }
+    let bright = (own.color >> 16 & 255) + (own.color >> 8 & 255) + (own.color & 255) > 460;
+    for (name, x, y) in legs {
+        let (x, y) = (*x as f32, *y as f32);
+        let inside = (l..=r).contains(&x) && (t..=b).contains(&y);
+        if inside {
+            pen.dot((x, y), 0.28, pcb::gold());
+            pen.dot((x, y), 0.14, hex(INK));
+        }
+        // Beside the leg, towards the middle of the part.
+        let ink = if bright { hex(INK) } else { white() };
+        let step = |v: f32, lo: f32, hi: f32| if v < (lo + hi) / 2. { v.max(lo) + 0.55 } else { v.min(hi) - 0.55 };
+        let sideways = !(l..=r).contains(&x);
+        let at = if sideways { (step(x, l, r) + if x < l { 0.3 } else { -0.3 }, y) } else { (x, step(y, t, b)) };
+        pen.text(at, 0.42, ink, *name);
+    }
+    if own.problem.is_some() {
+        pen.outline(l, t, r, b, 0.2, 2., hex(0xe5534b));
+        pen.text(((l + r) / 2., (t + b) / 2.), 1.4, hex(0xe5534b), "?");
+    }
+}
+
 fn draw_esp32(pen: &mut Pen, board: &Board, live: &Live) {
     let (n, w) = (board.left.len() as f32, board_width(board) as f32);
     pen.rect(-1.2, -0.7, n + 0.2, w + 0.7, 0.35, pcb::mask_edge());
@@ -734,6 +792,8 @@ fn live_of(b: &Bench, p: &Part) -> Live {
         picture: b.frame.as_ref().and_then(|f| f.pictures.get(&p.id)).cloned(),
         strip: b.frame.as_ref().and_then(|f| f.strips.get(&p.id)).cloned(),
         text: b.frame.as_ref().and_then(|f| f.texts.get(&p.id)).cloned(),
+        own: b.frame.as_ref().and_then(|f| f.own.get(&p.id)).cloned(),
+        reading: b.frame.as_ref().and_then(|f| f.reading(p)),
     }
 }
 
@@ -816,7 +876,7 @@ impl Scene {
             pen.alpha = 1.;
         }
         for ((p, live), _) in parts().filter(|((_, live), _)| live.running) {
-            if let Some(text) = live.state.reading(p.kind) {
+            if let Some(text) = live.reading.clone() {
                 let (l, t, r, _) = p.bounds(self.board);
                 pen.words(((l + r) / 2., t - 0.9), 11., self.text, Some(self.panel.opacity(0.88)), text.into());
             }
@@ -843,15 +903,10 @@ impl Workspace {
     fn scene(&self, cx: &Context<Self>) -> Scene {
         let (b, board, theme) = (&self.bench, self.board(), cx.theme());
         let ghost = b.placing.zip(b.mouse).map(|((kind, turns), (x, y))| Part {
-            id: 0,
-            kind,
             x: x.round() as i32,
             y: y.round() as i32,
             turns,
-            model: 0,
-            value: kind.spec().value.map_or(0., |v| v.default),
-            more: Vec::new(),
-            extra: Default::default(),
+            ..Part::new(kind)
         });
         let start = b.wiring.and_then(|e| b.circuit.end_position(e, board)).map(|p| (p.0 as f32, p.1 as f32));
         let hover = b.mouse.filter(|m| b.placing.is_none() && b.end_near(*m, board).is_some()).map(|m| (m.0.round(), m.1.round()));
@@ -1032,7 +1087,20 @@ impl Workspace {
         let rotate = Button::new("rotate").ghost().xsmall().icon(IconName::RotateCw)
             .tooltip_with_action("Turn", &Rotate, Some("Bench"))
             .on_click(cx.listener(|this, _, window, cx| this.rotate_selected(&Rotate, window, cx)));
+        let reading = self.bench.frame.as_ref().and_then(|f| f.reading(part));
+        let own = if let Kind::Own(own) = part.kind { Some(own) } else { None };
+        let live = self.bench.state(id).zip(reading).map(|(s, r)| {
+            // Without a supply of its own there is no such voltage to tell.
+            let volts = if own.is_some_and(|o| o.power.is_none()) { String::new() } else { format!("{:.2} V  ", s.volts) };
+            mono().text_xs().child(format!("{volts}{r}"))
+        });
+        let about = own.filter(|o| !o.about.is_empty()).map(|o| div().text_xs().text_color(theme.muted_foreground).child(o.about.clone()));
+        let edit = own.map(|o| {
+            Button::new("edit-part").ghost().xsmall().icon(IconName::File).tooltip(format!("Open {}", own::path(&o.id)))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_part_file(&o.id, window, cx)))
+        });
         let buttons = h_flex()
+            .children(edit)
             .when(part.kind.columns().is_none(), |d| d.child(rotate))
             .when(part.kind != Kind::Board, |d| d.child(remove));
         let model = (spec.models.len() > 1).then(|| {
@@ -1056,7 +1124,7 @@ impl Workspace {
         });
         let inspector = self.bench.inspector.as_ref().filter(|i| i.part == id);
         let dials: Vec<_> = inspector.into_iter().flat_map(|i| part.dials().into_iter().zip(&i.sliders)).map(|((v, now), s)| {
-            let text = format!("{}: {now:.0} {}", v.label, v.unit);
+            let text = format!("{}: {} {}", v.label, v.show(now), v.unit);
             v_flex().gap_1().child(div().text_xs().text_color(theme.muted_foreground).child(text)).child(Slider::new(s))
         }).collect();
         let value = spec.value.filter(|v| !v.live).zip(inspector).map(|(v, i)| {
@@ -1071,8 +1139,6 @@ impl Workspace {
                         "Enter {} to {} {}.", format_value(v.min), format_value(v.max), v.unit)))
                 })
         });
-        let state = self.bench.state(id).filter(|_| PartState::default().reading(part.kind).is_some());
-        let live = state.map(|s| mono().text_xs().child(format!("{:.2} V  {}", s.volts, s.reading(part.kind).unwrap_or_default())));
         let faults = self.bench.faults.iter().filter(|f| f.part == id).map(|f| (f.severity, f.message.clone()));
         let alerts = self.bench.alerts.iter().filter(|a| a.0 == id).map(|a| (Severity::Error, a.1.clone()));
         let notes: Vec<_> = faults.chain(alerts).map(|(s, text)| {
@@ -1080,6 +1146,7 @@ impl Workspace {
         }).collect();
         Some(card
             .child(h_flex().justify_between().font_weight(FontWeight::SEMIBOLD).child(title).child(buttons))
+            .children(about)
             .children(model)
             .children(dials)
             .children(value)
@@ -1092,7 +1159,8 @@ impl Workspace {
         let armed = self.bench.placing.map(|p| p.0);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut group = "";
-        for spec in SPECS.iter().filter(|s| s.kind != Kind::Board) {
+        let own = self.bench.shelf.parts();
+        for spec in own::specs(&own).filter(|s| s.kind != Kind::Board) {
             if spec.group != group {
                 group = spec.group;
                 rows.push(div().px_3().pt_3().pb_1().text_xs().text_color(theme.muted_foreground).child(group).into_any_element());
@@ -1100,7 +1168,7 @@ impl Workspace {
             let kind = spec.kind;
             rows.push(
                 h_flex()
-                    .id(spec.name)
+                    .id(if let Kind::Own(own) = kind { SharedString::from(own::path(&own.id)) } else { spec.name.into() })
                     .mx_1()
                     .px_2()
                     .py_0p5()
@@ -1115,6 +1183,16 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        if own.is_empty() {
+            rows.push(div().px_3().pt_3().pb_1().text_xs().text_color(theme.muted_foreground).child(own::GROUP).into_any_element());
+        }
+        rows.push(
+            div().px_3().pt_1().child(
+                Button::new("new-part").ghost().xsmall().icon(IconName::Plus).label("New part")
+                    .tooltip("Describe a part of your own in a small file that you can share")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_part(window, cx))),
+            ).into_any_element(),
+        );
         v_flex()
             .size_full()
             .bg(theme.sidebar)
@@ -1127,8 +1205,7 @@ impl Workspace {
 fn icon(kind: Kind, board: &'static Board) -> impl IntoElement {
     const SIDE: f32 = 30.;
     canvas(|_, _, _| {}, move |b, _, window, cx| {
-        let value = kind.spec().value.map_or(0., |v| v.default);
-        let part = Part { id: 0, kind, x: 0, y: 0, turns: 0, model: 0, value, more: Vec::new(), extra: Default::default() };
+        let part = Part::new(kind);
         let (l, t, r, bottom) = part.bounds(board);
         let legs = kind.spec().terminals.iter().map(|t| t.2 as f32 + 0.2).fold(bottom, f32::max);
         // Only a corner of a breadboard fits.

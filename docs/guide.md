@@ -169,7 +169,7 @@ It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on ma
 - `Preferences` and `EEPROM` keep their values in the project's `.solder/sim` folder, so they outlast a restart. Delete `sketch.flash` there to start empty.
 - Not simulated: suspending tasks, sleep, Bluetooth, SD cards and file systems. Sketches that use them do not compile in the simulator.
 - Keep times in `unsigned long`, as Arduino's examples do. In the simulator, a sketch that keeps `micros()` in a `uint32_t` goes wrong after 71 minutes, and `millis()` after 49 days. On a board both are right.
-- `Wire` and `SPI` reach the displays, motion sensors and laser distance sensors in the circuit.
+- `Wire` and `SPI` reach the displays, motion sensors and laser distance sensors in the circuit, and `Wire` your own I2C parts.
 - WiFi always connects.
 - Most ordinary Arduino libraries work, see below.
 - Memory limits, exact timing, brownouts and electrical noise are not modelled. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
@@ -269,6 +269,14 @@ The circuit can hold an SSD1306 OLED display (128x64), an ST7735 colour display 
 Sketches can use `Wire` and `SPI` directly, or libraries. For `Adafruit_SSD1306`, `Adafruit_GFX`, `Adafruit_MPU6050` and `ESP32Servo`, Solder also has its own version of the common functions, so new projects run before anything is downloaded. Anything missing there, such as `setFont` or display scrolling, is a compile error that goes away with the real library.
 
 Not simulated: I2C and SPI slave mode, and the MPU-6050's interrupt pin, FIFO and motion processor. The "Tilt level" project builds for the ESP32-C3 with the real libraries, but has not been run on a board yet.
+
+### Your own parts
+
+A part that Solder does not have can be described in a small file, `parts/name.toml` in the project: its legs, its dials, what is inside, and how it looks. It can be a plain circuit, a sensor that answers over I2C, or have some C++ code. The file can be shared, and nothing in it can reach your files or the network.
+
+In the desktop app, **New part** at the end of the parts list makes such a file with an example in it. In the terminal, create a file with that name. Save it, and the part is in the list under **Your parts**. A mistake in the file is shown with its line among the problems.
+
+[How to describe a part](parts.md) has all fields and ready-made examples. They were tried with the real libraries for the ADS1115, SHT31, AHT20, BH1750, MCP4725, PCF8574 and DS3231, but not compared with real chips.
 
 ### Rust programs
 
@@ -462,7 +470,7 @@ It needs a debugger for your computer:
 
 ## Assistants
 
-A language model can work on a project with 16 tools: read and edit files, check pins and wiring, build, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), simulate with button presses and serial input, read pin states, and capture and decode signals. Over MCP, building for the board is offered only if you allow it.
+A language model can work on a project with 17 tools: read and edit files, check pins and wiring, build, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), simulate with button presses and serial input, read pin states, and capture and decode signals. Over MCP, building for the board is offered only if you allow it.
 
 These limits hold for every assistant:
 
@@ -542,7 +550,7 @@ The key is kept in the system's keychain, never in the project or a settings fil
 
 The [demo](https://vanedaltro.github.io/robo-editor/demo/) is the desktop app compiled to WebAssembly. The circuit, the solver, the live pins, the plotter and the scope are the same code. It needs WebGPU or WebGL 2.
 
-A web page has no C++ compiler, so there a small interpreter in `crates/core/src/sketch.rs` runs the sketch. The desktop app does not use it.
+A web page has no C++ compiler, so there a small interpreter in `crates/core/src/sketch.rs` runs the sketch. The desktop app uses it only for the [code in your own parts](parts.md#code).
 
 - **It knows** classes, structs, pointers, lambdas without captures and several source files; `String`, `Serial`, pins, PWM, interrupts, `pulseIn`, servos and I2C; the Adafruit libraries for the SSD1306 display and the MPU6050 motion sensor; LiquidCrystal and LiquidCrystal_I2C; and FreeRTOS tasks and queues.
 - **It does not know** templates, `std::` containers, exceptions, WiFi, hardware timers, sleep and other libraries. It names the line that uses one, before the sketch starts. The demo therefore leaves out the "WiFi switch" project.
@@ -686,6 +694,7 @@ The mouse chooses, moves parts, scrolls and zooms.
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
   - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
+  - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
   - `syntax.rs` says which language a file is and how to edit it, for both apps. `syntax/lex.rs` finds the words of Verilog and SPICE, `syntax/words/` lists and describes them. `index.rs` knows what is defined where, with `index/verilog.rs` and `index/netlist.rs`. To look for false alarms in real designs, run `SOLDER_CORPUS=~/designs cargo test -p solder-core --lib -- --ignored corpus --nocapture`.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
@@ -701,6 +710,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
 ## Limits
 
+- Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
 - Schematics have no buses. They were simulated with ngspice 47 on macOS only, and Verilog-A only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.

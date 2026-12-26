@@ -1,0 +1,65 @@
+name = "BH1750 light sensor"
+about = "Brightness in lux over I2C"
+legs = ["VCC", "GND", "SCL", "SDA", "ADDR"]
+reading = "{Light:0} lx"
+
+[power]
+plus = "VCC"
+minus = "GND"
+least = 2.4
+most = 5.5
+
+[[dial]]
+name = "Light"
+unit = "lx"
+min = 0
+max = 50000
+start = 300
+
+[[element]]
+kind = "current"
+legs = ["VCC", "GND"]
+amps = 0.00012
+
+[i2c]
+address = "if(V(ADDR) > V(VCC) * 0.7, 0x5C, 0x23)"
+pullup = 4700
+
+# Over and over, and once: in steps of 1, 0.5 and 4 lux.
+[[i2c.command]]
+bytes = [0x10]
+wait = 120
+answer = [{ bits = 16, value = "Light * 1.2" }]
+
+[[i2c.command]]
+bytes = [0x11]
+wait = 120
+answer = [{ bits = 16, value = "Light * 2.4" }]
+
+[[i2c.command]]
+bytes = [0x13]
+wait = 16
+answer = [{ bits = 16, value = "Light * 1.2" }]
+
+[[i2c.command]]
+bytes = [0x20]
+wait = 120
+answer = [{ bits = 16, value = "Light * 1.2" }]
+
+[[i2c.command]]
+bytes = [0x21]
+wait = 120
+answer = [{ bits = 16, value = "Light * 2.4" }]
+
+[[i2c.command]]
+bytes = [0x23]
+wait = 16
+answer = [{ bits = 16, value = "Light * 1.2" }]
+
+[look]
+color = "#2456a8"
+
+[[look.shape]]
+kind = "box"
+at = [1.4, -4, 2.6, -2.8]
+color = "#d8c27a"

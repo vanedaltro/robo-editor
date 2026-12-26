@@ -32,6 +32,7 @@ pub mod live;
 pub mod logic;
 pub mod lsp;
 pub mod mcp;
+pub mod own;
 pub mod pins;
 pub mod probe;
 pub mod project;
@@ -42,7 +43,6 @@ pub mod serial;
 pub mod schematic;
 pub mod setup;
 pub mod sim;
-#[cfg(any(target_family = "wasm", test))]
 pub mod sketch;
 pub mod solve;
 pub mod source;

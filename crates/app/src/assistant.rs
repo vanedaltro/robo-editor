@@ -828,7 +828,7 @@ impl Workspace {
         if self.session.simulation().is_some() && self.session.link_state == LinkState::Open {
             out.push(("The user's own simulation is running. Its state at this moment:".into(), ANY));
             if let Some(f) = &self.bench.frame {
-                let parts = self.bench.circuit.parts.iter().filter_map(|p| Some((format!("  {}: {}", agent::label(p), f.parts.get(&p.id)?.reading(p.kind)?), ANY)));
+                let parts = self.bench.circuit.parts.iter().filter_map(|p| Some((format!("  {}: {}", agent::label(p), f.reading(p)?), ANY)));
                 out.extend(parts.take(60));
                 let used = self.facts.borrow();
                 let pins: Vec<String> = f.gpio.iter().filter(|(g, _)| used.report.uses.iter().any(|u| u.gpio == **g)).map(|(g, v)| format!("GPIO{g} {v:.2} V")).collect();

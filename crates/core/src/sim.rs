@@ -579,7 +579,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         {
             let mut bus = bus.lock().unwrap();
             bus.follow(&mut frame, TICK.as_secs_f64());
-            world.hold_low(bus.low());
+            world.hold_low(bus.low()); world.set_registers(bus.registers());
         }
         recorder.feed(world);
         let mut moved: Vec<u8> = Vec::new();
@@ -661,7 +661,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             {
                 let mut bus = bus.lock().unwrap();
                 bus.follow(&mut frame, 1e-6);
-                world.hold_low(bus.low());
+                world.hold_low(bus.low()); world.set_registers(bus.registers());
             }
             late.extend(sensed.encoders);
             frame.pins = frame.gpio.keys().map(|g| (*g, pins.activity(*g, levels.get(g) == Some(&true)))).collect();
