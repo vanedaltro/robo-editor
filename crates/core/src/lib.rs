@@ -31,6 +31,7 @@ pub mod lcd;
 pub mod live;
 pub mod logic;
 pub mod lsp;
+pub mod machine;
 pub mod mcp;
 pub mod own;
 pub mod pins;

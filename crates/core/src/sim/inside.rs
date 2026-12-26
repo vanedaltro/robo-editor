@@ -21,7 +21,12 @@ pub fn compile(project: &Project) -> Result<Program, Vec<Diagnostic>> {
         let text = "Here only Arduino C++ sketches can be simulated. The desktop app also runs Rust programs that use esp-hal.";
         return Err(vec![fault(project.main_file().unwrap_or(project.root.clone()), 0, 0, text.into())]);
     }
-    let code: Vec<_> = code(project).into_iter().map(|(p, text)| (p.to_string_lossy().into_owned(), text)).collect();
+    let watched = crate::machine::files::watched(project);
+    let code: Vec<_> = code(project).into_iter().map(|(p, text)| {
+        // Drawn state machines also say what they do. The lines are the same.
+        let text = watched.iter().find(|w| w.0 == project.root.join(&p)).map_or(text, |w| w.1.clone());
+        (p.to_string_lossy().into_owned(), text)
+    }).collect();
     match Vm::new(&code, project.board) {
         Ok(_) => Ok(Program(code)),
         Err(found) => Err(found.into_iter().map(|p| fault(project.root.join(&p.file), p.line, p.column, p.message)).collect()),
@@ -140,6 +145,9 @@ impl Runner {
         self.pins.levels = now.into_iter().filter_map(level).collect();
         step.lines.into_iter().for_each(|l| self.say(Event::Line(l)));
 
+        for (name, state) in std::mem::take(&mut step.machines) {
+            self.say(Event::Machine(name, state));
+        }
         for (gpio, data) in std::mem::take(&mut step.pixels) {
             if let [g, r, b, ..] = data[..] {
                 self.say(Event::Pixel(gpio, [r, g, b]));
@@ -309,6 +317,33 @@ mod tests {
         assert_eq!(colours(), "1 #640000, 1 #641000, 1 #646400, 1 #106400, 1 #006400, 1 #006410, 1 #006464, 1 #001064, 1 #000064, 1 #100064, 1 #640064, 1 #640010");
         run(&sim, 1.);
         assert_eq!(colours(), "2 off, 3 #640000, 7 off");
+    }
+
+    #[test]
+    fn a_drawn_machine_runs_and_says_which_state_it_is_in() {
+        use crate::machine::{Language, examples::EXAMPLES, files};
+        for language in [Language::Cpp, Language::C] {
+            for e in EXAMPLES {
+                let (dir, board) = (tempfile::tempdir().unwrap(), by_id("esp32-devkit-v1").unwrap());
+                let p = create(dir.path(), "sketch", Template::Blink, board).unwrap();
+                let mut m = e.build();
+                // The examples print, which C cannot do in this way.
+                if language == Language::C && m.to_text().contains("Serial.") {
+                    continue;
+                }
+                (m.name, m.language) = ("Lamp".into(), language);
+                files::create(&p.root.join("src"), m, files::clock(Some(&p))).unwrap();
+                let main = if language == Language::Cpp { "Lamp lamp;\nvoid setup() { lamp.begin(); }\nvoid loop() { lamp.update(); delay(1); }\n" }
+                    else { "void setup() { lamp_begin(); }\nvoid loop() { lamp_update(); delay(1); }\n" };
+                std::fs::write(p.root.join("src/main.cpp"), format!("#include <Arduino.h>\n#include \"lamp.h\"\n{main}")).unwrap();
+                let seen = Seen::default();
+                let program = compile(&p).unwrap_or_else(|f| panic!("{} {f:?}", e.slug));
+                let sim = Simulation::inside(program, Circuit::load(&p.root, board).unwrap(), board, { let seen = seen.clone(); move |t, e| seen.lock().unwrap().push((t, e)) });
+                run(&sim, 12.);
+                let states: Vec<usize> = seen.lock().unwrap().iter().filter_map(|(_, e)| if let Event::Machine(n, s) = e { assert_eq!(n, "Lamp"); Some(*s) } else { None }).collect();
+                assert!(states.len() >= if e.slug == "traffic-light" { 3 } else { 1 }, "{} {states:?}", e.slug);
+            }
+        }
     }
 
     #[test]

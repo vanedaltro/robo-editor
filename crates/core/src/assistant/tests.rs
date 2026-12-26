@@ -64,7 +64,8 @@ fn server(answers: Vec<String>) -> (String, Seen) {
             let answer = match answer {
                 _ if unknown => refuses(404, "", json!({"message": "Item with id 'rs_1' not found. Items are not persisted when `store` is set to false."})),
                 a if asked => a,
-                a => a.replace("\"encrypted_content\":\"zzz\",", ""),
+                // The fields come in either order, depending on what else is built.
+                a => a.replace("\"encrypted_content\":\"zzz\",", "").replace(",\"encrypted_content\":\"zzz\"", ""),
             };
             log.lock().unwrap().push((head, body));
             stream.write_all(answer.as_bytes()).unwrap();

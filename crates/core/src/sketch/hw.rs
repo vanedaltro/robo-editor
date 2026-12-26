@@ -163,6 +163,8 @@ pub struct Hardware {
     to: i64,
     pub changes: Vec<(f64, u8, Pin)>,
     pub pixels: Vec<(u8, Vec<u8>)>,
+    /// The states that drawn state machines went to.
+    pub machines: Vec<(String, usize)>,
 }
 
 pub fn valid(pin: i64) -> Option<usize> {
@@ -177,7 +179,7 @@ impl Hardware {
         };
         Self {
             pins: vec![pin; 64], channels: vec![Channel { hz: 5000., bits: 8, ..Channel::default() }; 16], analog_bits: 12, pwm_bits: 8, pwm_hz: 1000, encoders: Vec::new(),
-            echoes: Vec::new(), shifters: Vec::new(), tones: VecDeque::new(), playing: None, tone_end: 0, raised: 0, next: i64::MAX, from: 0, to: 0, changes: Vec::new(), pixels: Vec::new(),
+            echoes: Vec::new(), shifters: Vec::new(), tones: VecDeque::new(), playing: None, tone_end: 0, raised: 0, next: i64::MAX, from: 0, to: 0, changes: Vec::new(), pixels: Vec::new(), machines: Vec::new(),
         }
     }
 

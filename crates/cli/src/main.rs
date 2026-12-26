@@ -15,6 +15,7 @@ mod knobs;
 mod instrument;
 mod language;
 mod live;
+mod machine;
 mod marks;
 mod panel;
 mod picker;
@@ -126,6 +127,9 @@ enum Command {
     /// Check, simulate and convert analog circuits: schematics (.schem) and SPICE files
     #[command(subcommand)]
     Spice(spice::Command),
+    /// State machines (.fsm): make one, check it, write its C++ or C code, draw it
+    #[command(subcommand)]
+    Machine(machine::Command),
     /// Install PlatformIO into its own folder, ~/.platformio/penv
     InstallPlatformio,
     #[command(flatten)]
@@ -197,6 +201,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Monitor { port, baud } => batch::monitor(&find_port(port)?, baud),
         Command::Simulate { folder, seconds } => batch::simulate(&open(folder)?, seconds),
         Command::Debug { folder, breaks, probe, simulate } => debug::run(&open(folder)?, &breaks, probe.as_deref(), simulate),
+        Command::Machine(c) => machine::run(c),
         Command::Scope(o) => scope::run(&o),
         Command::Instrument(o) => instrument::run(&o),
         Command::Pins(o) => live::run(&o),

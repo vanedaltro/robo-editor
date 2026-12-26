@@ -388,6 +388,42 @@ No other program is needed for this:
 
 For checks of a whole Verilog design, install [slang-server](https://github.com/hudson-trading/slang-server) or [Verible](https://github.com/chipsalliance/verible) (`verible-verilog-ls`) and put it on your PATH. Solder starts it with the first `.v` or `.sv` file, beside the server for the program. `SOLDER_VERILOG_SERVER` names a particular one. There is no server for SPICE and Verilog-A.
 
+## State machines
+
+A robot that searches, approaches and avoids is a state machine. Solder lets you draw one and writes clean C++ or C for it, which you use in your sketch like any other class or module. [State machines](machines.md) describes the code and the file.
+
+![A traffic light as a state machine while it is simulated: the state Yellow and the way to it are lit, and the C++ code is on the right](machine.png)
+
+**Start one** with the button above the file list, or with **New state machine** in the project menu. There are examples to begin with. It makes a `.fsm` file with its code beside it.
+
+**Draw it:**
+
+| To do | How |
+| --- | --- |
+| Add a state | Double click in free space, or S |
+| Add a transition | Drag from a circle at the edge of a state to another one. Let go in free space for a new state. Or press T, then drag from state to state |
+| React in every state, such as to an emergency stop | **Any state**, and drag from it |
+| Move, bend | Drag states, and drag a line to bend it. Shift with a click selects more |
+| Look around | Drag free space or scroll to move. Pinch, or turn the wheel of a mouse, to zoom. F shows everything |
+| Take back | Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z |
+
+The panel on the right has the details of what is selected: the code of a state when it begins, while it lasts and when it ends, and for a transition its event, condition, time and action. With nothing selected it shows the machine: its name, events, variables and headers. Mistakes, such as a state that nothing leads to, are listed at the bottom left. Click one to go there.
+
+**The code** is shown below the details as you draw, and is written when you save. Those files open as read only, because the next save writes them again. Solder never writes over a file of yours, and writes nothing while the machine has mistakes. In an ESP-IDF project, add the new file to `SRCS` in `main/CMakeLists.txt` yourself.
+
+**Simulate**, and the state that the program is in lights up in the drawing, with the way it came. This needs one instance of the class; with more, the last change of any of them is shown.
+
+**In the terminal** a `.fsm` file is edited as text. Saving it writes the code and names mistakes. For scripts there are commands:
+
+```sh
+solder-cli machine new Door --example button   # --c for C
+solder-cli machine check src/door.fsm
+solder-cli machine generate src/door.fsm
+solder-cli machine draw src/door.fsm           # an SVG picture
+```
+
+Assistants can make machines too: `machine_format` explains the file to them, and Solder writes the code after each change.
+
 ## Debugging on the board
 
 Solder can stop your program on the chip, step through it line by line and show its values. This works with PlatformIO projects. It has been tested with emulated ESP32 and ESP32-C3 chips, not yet with real boards or probes, and not at all on the ESP32-S3.
@@ -719,6 +755,7 @@ The mouse chooses, moves parts, scrolls and zooms.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
   - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
+  - `machine.rs` has state machines: `machine/write.rs` makes the code, `machine/check.rs` finds mistakes, `machine/draw.rs` knows where lines and boxes are, and `machine/files.rs` keeps the code beside the file. The app's editor is `machine.rs` and `view/machine.rs` in `crates/app`.
   - `syntax.rs` says which language a file is and how to edit it, for both apps. `syntax/lex.rs` finds the words of Verilog and SPICE, `syntax/words/` lists and describes them. `index.rs` knows what is defined where, with `index/verilog.rs` and `index/netlist.rs`. To look for false alarms in real designs, run `SOLDER_CORPUS=~/designs cargo test -p solder-core --lib -- --ignored corpus --nocapture`.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
@@ -734,6 +771,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
 ## Limits
 
+- State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
 - Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
 - Schematics have no buses. They were simulated with ngspice 47 on macOS only, and Verilog-A only with a stand-in for OpenVAF.

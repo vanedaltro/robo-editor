@@ -445,7 +445,7 @@ impl Workspace {
 
     /// Sends the server what a tab says now.
     pub fn sync_language(&self, ix: usize, cx: &App) {
-        let Some(tab) = self.tabs.get(ix).filter(|t| t.schematic.is_none()) else { return };
+        let Some(tab) = self.tabs.get(ix).filter(|t| !t.is_drawn()) else { return };
         self.language.with(|c| c.sync(&tab.path, &tab.editor.read(cx).value()));
     }
 
@@ -496,7 +496,7 @@ impl Workspace {
     }
 
     pub fn go_to_definition(&mut self, _: &Definition, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab().filter(|t| !self.show_circuit && t.schematic.is_none()) else { return };
+        let Some(tab) = self.active_tab().filter(|t| !self.show_circuit && !t.is_drawn()) else { return };
         const NOTHING: &str = "No definition found here. Put the cursor on a name and press F12.";
         if tab.language.is_hardware() {
             let editor = tab.editor.read(cx);

@@ -12,6 +12,25 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # The browser version has files and a clock of its own, so it can break alone.
+  browser:
+    name: browser version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --profile minimal --target wasm32-unknown-unknown
+      - run: sudo apt-get update && sudo apt-get install -y clang
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: tests-browser-${{ hashFiles('Cargo.lock') }}
+          restore-keys: tests-browser-
+      - run: crates/app/web/build.sh --check
+        env:
+          TOOLCHAIN: +nightly
   test:
     name: ${{ matrix.suite }} on ${{ matrix.os }}
     strategy:

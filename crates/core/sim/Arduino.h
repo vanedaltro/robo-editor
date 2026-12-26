@@ -143,6 +143,8 @@ extern "C" {
 #endif
 // Interrupts and the other tasks wait until the end of a critical section.
 void solderCritical(int depth);
+// Tells Solder which state a drawn state machine is in.
+void solderMachine(const char *name, int state);
 void noInterrupts(void);
 void interrupts(void);
 void pinMode(int pin, int mode);

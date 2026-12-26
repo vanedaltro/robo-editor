@@ -55,6 +55,8 @@ pub struct Step {
     pub ended: Option<String>,
     /// Colours given to addressable LEDs, as red, green and blue.
     pub pixels: Vec<(u8, Vec<u8>)>,
+    /// The states that drawn state machines went to, by the machine's name.
+    pub machines: Vec<(String, usize)>,
 }
 
 impl Step {

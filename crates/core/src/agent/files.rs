@@ -74,7 +74,7 @@ pub fn writable(s: &Session, relative: &str) -> Result<PathBuf> {
         return Ok(path);
     }
     let name = folded(&path.file_name().unwrap_or_default().to_string_lossy());
-    let text = path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e, "md" | "txt" | "csv" | "html" | "css"));
+    let text = path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e, "md" | "txt" | "csv" | "html" | "css" | "fsm"));
     if !(is_source(&path) || text) || matches!(&*name, "build.rs" | "cmakelists.txt" | "requirements.txt") {
         bail!("{relative} is not a source or text file. Settings and scripts decide what runs on this computer, so tell the user what to change there.");
     }
@@ -357,6 +357,17 @@ pub fn edit_schema() -> Value {
 
 /// A part with a mistake would lose its place in the circuit's simulation.
 fn whole_part(path: &Path, text: &str) -> Result<()> {
+    if crate::machine::is_file(path) {
+        let found = crate::machine::Machine::from_text(text).map(|m| crate::machine::check::check(&m));
+        let why = match found {
+            Err(e) => e,
+            Ok(all) => match all.into_iter().find(|f| f.severity == crate::machine::check::Severity::Error) {
+                Some(f) => f.message,
+                None => return Ok(()),
+            },
+        };
+        bail!("Nothing was changed, because the state machine has a mistake. {why} machine_format explains the file.");
+    }
     let Some((line, why)) = own::id_of(path).and_then(|id| own::mistake(&id, text)) else { return Ok(()) };
     bail!("Nothing was changed, because Solder could not use this part. Line {}: {why}. part_format explains the file.", line + 1);
 }

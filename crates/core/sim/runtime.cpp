@@ -1204,6 +1204,10 @@ static void writeLatch(int pin, int value, int64_t now) {
       }
   }
 }
+void solderMachine(const char *name, int state) {
+  Call c;
+  sendf("Q %s %d", name, state);
+}
 void digitalWrite(int pin, int value) {
   {
     Call c;

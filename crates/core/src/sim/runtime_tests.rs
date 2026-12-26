@@ -922,3 +922,29 @@ void loop() {}
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "{pid} is still there");
     }
 }
+
+/// Also where the machine is in C, and its header is looked for from another folder.
+#[test]
+fn a_drawn_machine_says_which_state_it_is_in() {
+    use crate::machine::{Language, Machine, files};
+    for (language, main) in [
+        (Language::Cpp, "#include \"parts/lamp.h\"\nLamp lamp;\nvoid setup() { lamp.begin(); }\nvoid loop() { lamp.update(); delay(1); }\n"),
+        (Language::C, "#include \"parts/lamp.h\"\nvoid setup() { lamp_begin(); }\nvoid loop() { lamp_update(); delay(1); }\n"),
+    ] {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let p = create(dir.path(), "sketch", Template::Blink, by_id("esp32-devkit-v1").unwrap()).unwrap();
+        let mut m = Machine::from_text("solder_machine = 1\nname = \"Lamp\"\nstart = \"Off\"\nincludes = [\"level.h\"]\n\
+            [[state]]\nname = \"On\"\nenter = \"digitalWrite(2, LEVEL);\"\n[[state]]\nname = \"Off\"\nenter = \"digitalWrite(2, LOW);\"\n\
+            [[transition]]\nfrom = \"Off\"\nto = \"On\"\nafter = \"100\"\n[[transition]]\nfrom = \"On\"\nto = \"Off\"\nafter = \"100\"\n").unwrap();
+        m.language = language;
+        std::fs::create_dir(p.root.join("src/parts")).unwrap();
+        std::fs::write(p.root.join("src/parts/level.h"), "#define LEVEL HIGH\n").unwrap();
+        files::create(&p.root.join("src/parts"), m, files::clock(Some(&p))).unwrap();
+        std::fs::write(p.root.join("src/main.cpp"), format!("#include <Arduino.h>\n{main}")).unwrap();
+        let r = super::tests::start(turn, dir, &p, |_, _| Box::new(Bench(|_: &Held, _: u32| Sensed::default(), 0)));
+        for want in [1, 0, 1] {
+            r.until("a state", |e| matches!(e, crate::sim::Event::Machine(name, state) if name == "Lamp" && *state == want).then_some(()));
+        }
+    }
+}

@@ -177,11 +177,27 @@ fn prepare(project: &Project, compiler: &Path, outside: bool) -> Result<Plan> {
         }
     }
     args.extend(found.includes);
+    let watched: Vec<(PathBuf, String)> = crate::machine::files::watched(project).into_iter()
+        .map(|(p, t)| (p.strip_prefix(&project.root).unwrap_or(&p).to_path_buf(), t)).collect();
+    // Their copies are elsewhere and still have to find the headers beside the originals.
+    args.extend(watched.iter().map(|w| format!("-I./{}", w.0.parent().unwrap_or(Path::new("")).to_string_lossy())));
     let mut sources = 0;
     for (relative, text) in code {
         let path = &relative;
         match path.extension().and_then(|e| e.to_str()) {
-            Some("cpp" | "cc" | "c") => args.push(relative.to_string_lossy().into_owned()),
+            Some("cpp" | "cc" | "c") => match watched.iter().find(|w| w.0 == *path) {
+                // The code of a drawn state machine, which here also says what it does. The debugger
+                // and the compiler still name the user's file.
+                Some((_, text)) => {
+                    // C is compiled as C++ here, which clang remarks on unless the name says so.
+                    let copy = dir.join("machines").join(format!("{}.cpp", path.display()));
+                    std::fs::create_dir_all(copy.parent().unwrap_or(&dir))?;
+                    let shown = path.to_string_lossy().replace('\\', "/");
+                    write_if_changed(&copy, &format!("#line 1 \"{shown}\"\n{text}"))?;
+                    args.push(format!(".solder/sim/machines/{shown}.cpp"));
+                }
+                None => args.push(relative.to_string_lossy().into_owned()),
+            },
             Some("ino") => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let copy = dir.join(format!("{name}.cpp"));
@@ -253,6 +269,8 @@ pub enum Event {
     /// Colour of the first addressable LED on a pin, for the one on the board.
     Pixel(u8, [u8; 3]),
     Frame(Frame),
+    /// A drawn state machine is in this state now: its name, and the place in its list of states.
+    Machine(String, usize),
     /// The sketch ended by itself, with the reason.
     Ended(String),
 }
@@ -758,6 +776,9 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
             }
             "H" => pins.loaded = true,
             "B" => on_event(Event::Started),
+            "Q" => if let (Some(name), Some(state)) = (w.get(1), w.get(2).and_then(|s| s.parse().ok())) {
+                on_event(Event::Machine(name.to_string(), state));
+            },
             "L" => pins.owed += Duration::from_micros(number(1).max(0.) as u64),
             "V" => drop(pins.held.insert(gpio, Pin::Volts(number(2)))),
             "N" => {

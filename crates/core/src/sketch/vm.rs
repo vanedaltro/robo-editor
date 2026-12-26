@@ -261,6 +261,7 @@ impl Machine {
         let pins = self.hw.shown();
         self.hw.changes.clear();
         self.hw.pixels.clear();
+        self.hw.machines.clear();
         // The first step comes before the circuit has seen anything. A sketch that ran now
         // would find its displays without power and its sensors at zero.
         if !std::mem::replace(&mut self.started, true) && sensed.gpio.is_empty() {
@@ -285,6 +286,7 @@ impl Machine {
             lines: std::mem::take(&mut self.lines),
             ended: self.ended.clone(),
             pixels: std::mem::take(&mut self.hw.pixels),
+            machines: std::mem::take(&mut self.hw.machines),
         }
     }
 
@@ -368,6 +370,7 @@ impl Machine {
         // Nobody looks at these.
         self.hw.changes.clear();
         self.hw.pixels.clear();
+        self.hw.machines.clear();
         self.text.clear();
         self.lines.clear();
         r

@@ -1,7 +1,7 @@
 //! Draws the schematic editor. What it does is in `crate::schematic`.
 
 mod fields;
-mod paint;
+pub(super) mod paint;
 mod palette;
 mod simulate;
 mod waves;

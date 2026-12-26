@@ -366,6 +366,8 @@ inline unsigned long pulseInLong(int pin, int state, unsigned long timeout = 100
 inline void noTone(int pin) { tone(pin, 0, 0); }
 // Sends bytes to a chain of addressable LEDs.
 [[strip]] void solderShow(int pin, const uint8_t *data, int n);
+// Tells Solder which state a drawn state machine is in.
+[[machine]] void solderMachine(const char *name, int state);
 inline void neopixelWrite(int pin, int r, int g, int b) {
   uint8_t grb[] = {(uint8_t)g, (uint8_t)r, (uint8_t)b};
   solderShow(pin, grb, 3);

@@ -22,7 +22,7 @@ gpui_kit_assets::icon_assets!(pub Icons, [
     CircleQuestionMark, CircleX, CircuitBoard, Copy, Cpu, Crosshair, Dot, Download, Eraser, File, FileCode, FilePlus,
     Folder, FolderOpen, Hammer, KeyRound, ListEnd, LoaderCircle, Maximize, MessageSquarePlus, Minimize, Minus, Pause, Pencil, Play, Plug,
     Plus, Redo2, RedoDot, RotateCcw, RotateCw, Ruler, Search, ShieldAlert, Square, Trash, TriangleAlert, Undo2, Unplug,
-    Upload, Usb, Wrench, X,
+    Upload, Usb, Workflow, Wrench, X,
     // The schematic editor's.
     AudioWaveform, ChartLine, Code, CornerDownRight, FlipHorizontal2, Gauge, PanelRight, Pipette, SlidersHorizontal, Spline, Sigma, Zap,
     // Those of the parts Solder uses from gpui-component.
@@ -62,6 +62,7 @@ fn bind_keys(cx: &mut App) {
     if !cx.platform_info().is_mac() {
         return;
     }
+    crate::machine::bind_keys("cmd", cx);
     crate::schematic::bind_keys("cmd", cx);
     cx.bind_keys([
         KeyBinding::new("cmd-s", crate::workspace::Save, None),

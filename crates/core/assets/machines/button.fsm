@@ -1,0 +1,63 @@
+solder_machine = 1
+name = "PushButton"
+start = "Released"
+variables = """
+static const int PIN = 4;
+int shortPresses = 0;
+int longPresses = 0;
+
+bool pressed() { return digitalRead(PIN) == LOW; }"""
+begin = "pinMode(PIN, INPUT_PULLUP);"
+
+[[state]]
+name = "Released"
+at = [0, 0]
+
+[[state]]
+name = "Settling"
+at = [340, 0]
+note = "The contacts bounce for some milliseconds."
+
+[[state]]
+name = "Pressed"
+at = [340, 200]
+
+[[state]]
+name = "Held"
+at = [0, 200]
+enter = '''
+longPresses++;
+Serial.println("long press");'''
+
+[[transition]]
+from = "Released"
+to = "Settling"
+when = "pressed()"
+
+[[transition]]
+from = "Settling"
+to = "Released"
+when = "!pressed()"
+
+[[transition]]
+from = "Settling"
+to = "Pressed"
+after = "20"
+
+[[transition]]
+from = "Pressed"
+to = "Released"
+when = "!pressed()"
+do = '''
+shortPresses++;
+Serial.println("short press");'''
+
+[[transition]]
+from = "Pressed"
+to = "Held"
+after = "800"
+
+[[transition]]
+from = "Held"
+to = "Released"
+when = "!pressed()"

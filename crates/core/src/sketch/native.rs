@@ -34,7 +34,7 @@ natives! {
     string_starts string_ends string_equals string_compare string_equals_loose string_lower string_upper string_remove string_trim string_replace_char
     string_replace string_add string_add_text string_add_char string_equals_text string_set string_join
     millis micros clock delay delay_us idle handling serial_write serial_available serial_peek serial_read serial_wait
-    pin_mode digital_write digital_read analog_read analog_volts analog_bits analog_write pwm_bits pwm_hz dac_write touch_read pulse_in tone strip
+    pin_mode digital_write digital_read analog_read analog_volts analog_bits analog_write pwm_bits pwm_hz dac_write touch_read pulse_in tone strip machine
     ledc_attach ledc_setup ledc_attach_pin ledc_detach ledc_write ledc_read ledc_tone attach attach_arg detach
     task_start task_delete task_current restart bus letter inset paint
     part_next part_done part_span part_volts part_get part_set part_take part_give
@@ -570,6 +570,13 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
         Native::dac_write => {
             if let Some(pin) = pin {
                 v.hw.dac(pin, (a[1] as i64).clamp(0, 255) as f64 * 3.3 / 255., now);
+            }
+        }
+        Native::machine => {
+            // One that never rests would only fill the memory.
+            if v.hw.machines.len() < 64 {
+                let name = String::from_utf8_lossy(&optional(&v.mem, p(0))?).into_owned();
+                v.hw.machines.push((name, p(1) as usize));
             }
         }
         Native::strip => {

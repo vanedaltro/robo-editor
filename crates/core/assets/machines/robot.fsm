@@ -1,0 +1,73 @@
+solder_machine = 1
+name = "Robot"
+start = "Idle"
+events = ["Start", "Stop", "Bumped"]
+variables = """
+int turns = 0;
+
+// Fill these in for your sensor, in cm, and your motors.
+float distance() { return 100; }
+void drive(int left, int right) {}"""
+
+[[state]]
+name = "Idle"
+at = [0, 0]
+enter = "drive(0, 0);"
+
+[[state]]
+name = "Search"
+at = [340, 0]
+enter = "drive(120, -120);"
+
+[[state]]
+name = "Approach"
+at = [680, 0]
+during = "drive(200, 200);"
+
+[[state]]
+name = "Avoid"
+at = [520, 240]
+enter = """
+turns++;
+drive(-150, -80);"""
+exit = "drive(0, 0);"
+
+[[transition]]
+from = "*"
+to = "Idle"
+event = "Stop"
+
+[[transition]]
+from = "Idle"
+to = "Search"
+event = "Start"
+
+[[transition]]
+from = "Search"
+to = "Approach"
+when = "distance() < 80"
+
+[[transition]]
+from = "Search"
+to = "Idle"
+after = "10000"
+
+[[transition]]
+from = "Approach"
+to = "Avoid"
+event = "Bumped"
+
+[[transition]]
+from = "Approach"
+to = "Avoid"
+when = "distance() < 10"
+
+[[transition]]
+from = "Approach"
+to = "Search"
+when = "distance() > 100"
+
+[[transition]]
+from = "Avoid"
+to = "Search"
+after = "700"
