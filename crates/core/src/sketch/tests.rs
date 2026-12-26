@@ -56,6 +56,7 @@ impl Rig {
             let (mut frame, sensed) = self.world.step(&s.held(DT), DT);
             self.bus.follow(&mut frame, DT);
             self.world.hold_low(self.bus.low());
+            self.world.set_registers(self.bus.registers());
             self.world.follow(&s.changes, DT);
             (self.frame, self.sensed) = (frame, sensed);
             self.now += DT;

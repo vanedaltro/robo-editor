@@ -2,6 +2,7 @@
 
 use crate::board::{Board, Led, Pad};
 use crate::logic::{Chip, Function};
+use crate::own::{Own, Shelf};
 use crate::project::Template;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -51,6 +52,8 @@ pub enum Kind {
     LaserSensor,
     LcdI2c,
     Lcd,
+    /// From a file in the project's `parts` folder.
+    Own(Own),
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -97,6 +100,18 @@ pub struct Value {
     pub default: f64,
     /// Can be changed while the circuit runs, such as turning a knob.
     pub live: bool,
+}
+
+impl Value {
+    /// How finely a slider moves it.
+    pub fn step(&self) -> f64 {
+        10f64.powf(((self.max - self.min) / 50.).log10().floor()).min(1.)
+    }
+
+    /// With as many decimals as its slider gives.
+    pub fn show(&self, x: f64) -> String {
+        format!("{x:.*}", (-self.step().log10()).round().clamp(0., 9.) as usize)
+    }
 }
 
 #[derive(Debug)]
@@ -303,6 +318,9 @@ const INVERTER: &[&str] = &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A
 
 impl Kind {
     pub fn spec(self) -> &'static Spec {
+        if let Kind::Own(own) = self {
+            return &own.design().spec;
+        }
         SPECS.iter().find(|s| s.kind == self).expect("every kind has a spec")
     }
 
@@ -313,6 +331,7 @@ impl Kind {
             Kind::LineSensor => THRESHOLD,
             Kind::LineArray => LINE_WIDTH,
             Kind::LaserSensor => TARGET,
+            Kind::Own(own) => &own.design().dials,
             _ => &[],
         }
     }
@@ -345,6 +364,12 @@ pub struct Part {
     /// Values of `Kind::more` that were changed. Missing ones are at their default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<f64>,
+    /// The names of the legs that the wires count by, for a part from a file, which may change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legs: Vec<String>,
+    /// And of its dials, which `more` counts by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knobs: Vec<String>,
     /// Fields written by a newer version, kept as they are.
     #[serde(flatten)]
     pub extra: Extra,
@@ -387,6 +412,14 @@ pub fn board_width(board: &Board) -> i32 {
 }
 
 impl Part {
+    /// At the origin and with everything at its default.
+    pub fn new(kind: Kind) -> Self {
+        let value = kind.spec().value.map_or(0., |v| v.default);
+        let legs = if let Kind::Own(own) = kind { own.names() } else { Vec::new() };
+        let knobs = if let Kind::Own(own) = kind { own.dials.iter().map(|d| d.label.to_string()).collect() } else { Vec::new() };
+        Part { id: 0, kind, x: 0, y: 0, turns: 0, model: 0, value, more: Vec::new(), legs, knobs, extra: Extra::new() }
+    }
+
     pub fn model(&self) -> Option<&'static Model> {
         let models = self.kind.spec().models;
         models.get(self.model).or(models.first())
@@ -538,11 +571,40 @@ impl Circuit {
             Ok(s) => {
                 let mut c: Self = serde_json::from_str(&s)
                     .map_err(|e| anyhow::anyhow!("circuit.json could not be read: {e}"))?;
+                c.settle_ids();
+                c.fit(&Shelf::of(root));
                 c.prune(board);
                 Ok(c)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::new(board)),
             Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Gives everything a number of its own that leaves room for more. A file that was
+    /// written by hand or put together from two may have some twice.
+    fn settle_ids(&mut self) {
+        const MOST: u32 = 1 << 30;
+        let mut seen = std::collections::HashSet::new();
+        let clean = self.parts.iter().map(|p| p.id).chain(self.wires.iter().map(|w| w.id)).all(|id| id < MOST && seen.insert(id));
+        if clean {
+            return;
+        }
+        // Wires belong to the first part with a number.
+        let mut new = HashMap::new();
+        for (i, p) in self.parts.iter_mut().enumerate() {
+            let id = i as u32 + 1;
+            new.entry(p.id).or_insert(id);
+            p.id = id;
+        }
+        let parts = self.parts.len() as u32;
+        self.wires.retain_mut(|w| {
+            let (Some(a), Some(b)) = (new.get(&w.a.part), new.get(&w.b.part)) else { return false };
+            (w.a.part, w.b.part) = (*a, *b);
+            true
+        });
+        for (i, w) in self.wires.iter_mut().enumerate() {
+            w.id = parts + 1 + i as u32;
         }
     }
 
@@ -570,8 +632,7 @@ impl Circuit {
 
     pub fn add(&mut self, kind: Kind, x: i32, y: i32) -> u32 {
         let id = self.next_id();
-        let value = kind.spec().value.map_or(0., |v| v.default);
-        self.parts.push(Part { id, kind, x, y, turns: 0, model: 0, value, more: Vec::new(), extra: Extra::new() });
+        self.parts.push(Part { id, x, y, ..Part::new(kind) });
         id
     }
 

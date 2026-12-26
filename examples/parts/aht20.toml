@@ -1,0 +1,59 @@
+name = "AHT20 climate sensor"
+about = "Temperature and humidity over I2C"
+legs = ["VIN", "GND", "SCL", "SDA"]
+reading = "{Temperature:1} °C, {Humidity:0} %"
+
+[power]
+plus = "VIN"
+minus = "GND"
+least = 2.0
+most = 5.5
+
+[[dial]]
+name = "Temperature"
+unit = "°C"
+min = -40
+max = 85
+start = 21
+
+[[dial]]
+name = "Humidity"
+unit = "%"
+min = 0
+max = 100
+start = 45
+
+[[element]]
+kind = "current"
+legs = ["VIN", "GND"]
+amps = 0.001
+
+[i2c]
+address = 0x38
+pullup = 10000
+
+# Reset, and the two ways to set it up. 0x18 says that it is ready to use.
+[[i2c.command]]
+bytes = [0xBA]
+wait = 20
+answer = [{ value = 0x18 }]
+
+[[i2c.command]]
+bytes = [0xBE]
+wait = 10
+answer = [{ value = 0x18 }]
+
+[[i2c.command]]
+bytes = [0xE1]
+wait = 10
+answer = [{ value = 0x18 }]
+
+[[i2c.command]]
+bytes = [0x71]
+answer = [{ value = 0x18 }]
+
+# One measurement. Both numbers have 20 bits.
+[[i2c.command]]
+bytes = [0xAC]
+wait = 80
+answer = [{ value = 0x18 }, { bits = 20, value = "Humidity / 100 * 2 ^ 20" }, { bits = 20, value = "(Temperature + 50) / 200 * 2 ^ 20" }, { crc = "all" }]

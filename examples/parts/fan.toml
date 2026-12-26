@@ -1,0 +1,68 @@
+name = "Fan with speed signal"
+about = "Takes a moment to speed up and to stop, and has two pulses a turn on TACH"
+legs = ["+", "-", "PWM", "TACH"]
+reading = "{Speed:0} rpm"
+
+[power]
+plus = "+"
+minus = "-"
+least = 4
+most = 13.2
+
+[[dial]]
+name = "Blocked"
+unit = "%"
+min = 0
+max = 100
+start = 0
+
+# Without a signal PWM is high, and the fan runs at full speed.
+[[element]]
+kind = "voltage"
+legs = ["PWM", "-"]
+volts = 3.3
+ohms = 100000
+
+[[element]]
+kind = "current"
+legs = ["+", "-"]
+amps = "0.02 + 0.13 * Speed / 1500"
+
+# TACH only pulls to ground, so it needs a pull-up.
+[[element]]
+kind = "switch"
+legs = ["TACH", "-"]
+on = "Low"
+ohms = 50
+
+[code]
+sets = ["Speed", "Angle", "Low"]
+text = '''
+void step(double seconds) {
+  // The signal at PWM, as a share of the time that it is high.
+  double wanted = fmin(V("PWM", "-") / 3.3, 1) * fmin(V("+", "-") / 12, 1) * 1500 * (1 - Blocked / 100);
+  // It speeds up faster than it runs down.
+  double inertia = wanted > Speed ? 0.8 : 2.0;
+  Speed += (wanted - Speed) * seconds / inertia;
+  Angle = fmod(Angle + Speed / 60 * 360 * seconds, 360);
+  Low = fmod(Angle, 180) < 90;
+}
+'''
+
+[look]
+color = "#23262b"
+size = [-1, -7, 4, -0.5]
+
+[[look.shape]]
+kind = "circle"
+at = [1.5, -4]
+radius = 2.2
+color = "grey"
+
+[[look.shape]]
+kind = "circle"
+at = [1.5, -4]
+radius = 0.6
+color = "black"
+light = "Speed / 1500"
+lit = "blue"

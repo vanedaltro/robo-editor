@@ -1,0 +1,49 @@
+name = "TMP102 thermometer"
+about = "Temperature over I2C in steps of a sixteenth of a degree"
+legs = ["VCC", "GND", "SDA", "SCL", "ALT", "ADD0"]
+reading = "{Temperature:1} °C"
+
+[power]
+plus = "VCC"
+minus = "GND"
+least = 1.4
+most = 3.6
+
+[[dial]]
+name = "Temperature"
+unit = "°C"
+min = -40
+max = 125
+start = 21
+
+[i2c]
+address = "if(V(ADD0) > V(VCC) * 0.7, 0x49, 0x48)"
+addressing = "register"
+pullup = 1000
+
+[[i2c.register]]
+at = 0
+name = "Result"
+bits = 16
+value = "floor(Temperature / 0.0625) * 16"
+
+[[i2c.register]]
+at = 1
+name = "Config"
+bits = 16
+start = 0x60A0
+
+[[i2c.register]]
+at = 2
+name = "Low limit"
+bits = 16
+start = 0x4B00
+
+[[i2c.register]]
+at = 3
+name = "High limit"
+bits = 16
+start = 0x5000
+
+[look]
+color = "#a8322d"

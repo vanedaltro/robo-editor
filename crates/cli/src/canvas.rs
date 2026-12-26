@@ -1,8 +1,9 @@
 //! Draws the circuit in terminal cells: two columns and one row for each 0.1 inch hole.
 
 use crate::view::{BLUE, COPPER, DIM, GREEN, RED, SILK, YELLOW, severity_color};
+use solder_core::own::{self, Own};
 use solder_core::board::{Board, Pad};
-use solder_core::circuit::{Circuit, Device, End, HOLE_ROWS, Kind, Part, SPECS, Spec, WIRE_COLORS, Wire, board_pad};
+use solder_core::circuit::{Circuit, Device, End, HOLE_ROWS, Kind, Part, Spec, WIRE_COLORS, Wire, board_pad};
 use solder_core::diagnostics::Severity;
 use solder_core::edit::format_value;
 use solder_core::engine::Frame;
@@ -64,15 +65,17 @@ pub const HELP: &[(&str, &str)] = &[
 ];
 
 /// The part kinds a user can add whose name or group contains `filter`.
-pub fn menu(filter: &str) -> Vec<&'static Spec> {
+pub fn menu(filter: &str, own: &[Own]) -> Vec<&'static Spec> {
     let filter = filter.trim().to_lowercase();
     let fits = |s: &&Spec| !s.group.is_empty() && (s.name.to_lowercase().contains(&filter) || s.group.to_lowercase().contains(&filter));
-    SPECS.iter().filter(fits).collect()
+    own::specs(own).filter(fits).collect()
 }
 
 /// The mounted view. The app fills it before each frame and reads `inputs` after.
 pub struct Canvas {
     pub circuit: Option<Circuit>,
+    /// The parts from the project's own files.
+    pub own: Vec<Own>,
     pub board: &'static Board,
     pub cursor: Spot,
     pub selected: Option<u32>,
@@ -224,6 +227,7 @@ impl Canvas {
     pub fn new(board: &'static Board) -> Self {
         Self {
             circuit: None,
+            own: Vec::new(),
             board,
             cursor: (0, 0),
             selected: None,
@@ -279,7 +283,7 @@ impl Canvas {
         let ix = self.list_top.get() + row as usize;
         match &self.tool {
             // The first row holds what was typed.
-            Tool::Choose { filter, .. } => match ix.checked_sub(1).filter(|i| row > 0 && *i < menu(filter).len()) {
+            Tool::Choose { filter, .. } => match ix.checked_sub(1).filter(|i| row > 0 && *i < menu(filter, &self.own).len()) {
                 Some(i) => Hit::Menu(i),
                 None => Hit::Nothing,
             },
@@ -294,7 +298,7 @@ impl Canvas {
         let mut rows = vec![head(format!("PARTS {}", c.parts.len()))];
         for p in &c.parts {
             let fault = self.faults.iter().filter(|f| f.0 == p.id).map(|f| f.1).min();
-            let reading = self.frame.as_ref().and_then(|f| f.parts.get(&p.id)).and_then(|s| s.reading(p.kind));
+            let reading = self.frame.as_ref().and_then(|f| f.reading(p));
             rows.push(Row {
                 id: Some(p.id),
                 text: format!("{} #{}{}", part_title(p), p.id, reading.map(|r| format!("  {r}")).unwrap_or_default()),
@@ -331,7 +335,7 @@ impl Canvas {
             Tool::Choose { filter, at } => {
                 let asked = if filter.is_empty() { "Add: type a name".into() } else { format!("Add: {filter}▏") };
                 buf.set_stringn(x, area.y, &asked, width, ink(COPPER).bold());
-                let found = menu(filter);
+                let found = menu(filter, &self.own);
                 if found.is_empty() {
                     buf.set_stringn(x, area.y + 1, "No part has this name.", width, ink(DIM));
                 }

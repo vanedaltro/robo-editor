@@ -1,0 +1,55 @@
+# A part of your own. Save this file and it is in the list of parts, under "Your parts".
+# To share it, give the file to someone: it belongs in the parts folder of their project.
+name = "Soil moisture sensor"
+about = "Analog sensor that gives less voltage in wet soil"
+
+# From left to right, one hole apart. { name = "VCC", at = [0, 3] } puts one elsewhere.
+legs = ["VCC", "GND", "AO"]
+
+# Shown under the part while the simulation runs. The number after : is for decimals.
+reading = "{Moisture:0} % wet, {V(AO):2} V"
+
+# Solder tells when these are not wired, or have the wrong voltage.
+[power]
+plus = "VCC"
+minus = "GND"
+least = 3.0
+most = 5.5
+
+# A slider in the panel of the part. Every formula below can use its name.
+[[dial]]
+name = "Moisture"
+unit = "%"
+min = 0
+max = 100
+start = 40
+
+# What is inside, piece by piece. Kinds: resistor, capacitor, voltage, current, switch, diode,
+# npn, pnp, nmos and pmos. A number can be a formula, with V(AO) for the volts at a leg.
+[[element]]
+kind = "resistor"
+legs = ["VCC", "GND"]
+ohms = 1000
+
+[[element]]
+kind = "voltage"
+legs = ["AO", "GND"]
+volts = "min(V(VCC), 3.0) * (0.9 - 0.5 * Moisture / 100)"
+ohms = 1000
+
+# The drawing. One step is the distance between two holes, and up is minus.
+[look]
+color = "#1c2023"
+size = [-0.7, -9, 2.7, -0.5]
+
+[[look.shape]]
+kind = "box"
+at = [-0.2, -8.5, 2.2, -4]
+color = "#b08a3a"
+
+[[look.shape]]
+kind = "text"
+at = [1, -3]
+height = 0.6
+color = "white"
+text = "{Moisture:0} %"

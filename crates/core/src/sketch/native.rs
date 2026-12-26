@@ -5,7 +5,7 @@ use super::code::FUNCTIONS;
 use crate::font::FONT;
 use super::hw::valid;
 use super::memory::{Crash, Memory};
-use super::text;
+use super::{part, text};
 use super::types::Cell;
 use super::vm::{Machine, Pulse, State, Wait};
 use crate::i2c::{Bus, NO_ANSWER};
@@ -37,6 +37,7 @@ natives! {
     pin_mode digital_write digital_read analog_read analog_volts analog_bits analog_write pwm_bits pwm_hz dac_write touch_read pulse_in tone strip
     ledc_attach ledc_setup ledc_attach_pin ledc_detach ledc_write ledc_read ledc_tone attach attach_arg detach
     task_start task_delete task_current restart bus letter inset paint
+    part_next part_done part_span part_volts part_get part_set part_take part_give
 }
 
 /// What the sketch does after a function.
@@ -145,7 +146,7 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             None => Ok(m.text(at)?.to_vec()),
         }
     };
-    v.debt += 200;
+    v.debt += 200 + std::mem::take(&mut v.mem.sorted) as i64 * 100;
     // About what the chip needs to look at each byte of a text.
     let work = |v: &mut Machine, bytes: usize| v.debt += bytes as i64 * 10;
     match n {
@@ -246,12 +247,21 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             work(v, size);
         }
         Native::to_whole => {
-            let (n, _, minus) = text::whole(v.mem.text(p(0))?, 10);
+            let s = v.mem.text(p(0))?;
+            let ((n, _, minus), size) = (text::whole(s, 10), s.len());
+            work(v, size);
             a[0] = text::long(n, minus) as u64;
         }
-        Native::to_real => a[0] = text::float(v.mem.text(p(0))?).0.to_bits(),
+        Native::to_real => {
+            let s = v.mem.text(p(0))?;
+            let (value, size) = (text::float(s).0, s.len());
+            work(v, size);
+            a[0] = value.to_bits();
+        }
         Native::parse_whole | Native::parse_whole_unsigned => {
-            let (value, size, minus) = text::whole(v.mem.text(p(0))?, a[2] as u32);
+            let s = v.mem.text(p(0))?;
+            let ((value, size, minus), all) = (text::whole(s, a[2] as u32), s.len());
+            work(v, all);
             if p(1) != 0 {
                 v.mem.store(Cell::U32, p(1), u64::from(p(0)) + size as u64)?;
             }
@@ -263,7 +273,9 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             };
         }
         Native::parse_real => {
-            let (value, size) = text::float(v.mem.text(p(0))?);
+            let s = v.mem.text(p(0))?;
+            let ((value, size), all) = (text::float(s), s.len());
+            work(v, all);
             if p(1) != 0 {
                 v.mem.store(Cell::U32, p(1), u64::from(p(0)) + size as u64)?;
             }
@@ -678,6 +690,7 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             a[0] = if r > 0 && up > 0 { r - (((r as f64 + 0.5).powi(2) - (up * up) as f64).sqrt() - 0.5).round() as i64 } else { 0 } as u64;
         }
         Native::paint => paint(v, a)?,
+        Native::part_next | Native::part_done | Native::part_span | Native::part_volts | Native::part_get | Native::part_set | Native::part_take | Native::part_give => return part::call(v, t, n, a),
     }
     Ok(Next)
 }

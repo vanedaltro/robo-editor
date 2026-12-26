@@ -383,6 +383,7 @@ impl Workspace {
         if self.project.is_some() && self.circuit_changed_on_disk() {
             self.adopt_circuit(window, cx);
         }
+        self.sync_parts(window, cx);
         for tab in self.tabs.iter_mut().filter(|t| !t.dirty) {
             if let Ok(text) = disk::read_to_string(&tab.path)
                 && text != tab.saved
@@ -615,6 +616,7 @@ impl Workspace {
         if name == solder_core::circuit::Circuit::FILE && self.circuit_changed_on_disk() {
             self.load_circuit(window, cx);
         }
+        self.sync_parts(window, cx);
         cx.notify();
         true
     }
@@ -763,7 +765,7 @@ impl Workspace {
 
     // ---- Analysis ----
 
-    fn schedule_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn schedule_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.analysis = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(250)).await;
             let _ = this.update_in(cx, |this, window, cx| this.analyze_now(window, cx));

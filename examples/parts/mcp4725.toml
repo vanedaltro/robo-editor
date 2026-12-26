@@ -1,0 +1,28 @@
+name = "MCP4725 analog output"
+about = "Gives a voltage with 12 bits over I2C"
+legs = ["OUT", "GND", "SCL", "SDA", "VCC", "A0"]
+reading = "{V(OUT):2} V"
+
+[power]
+plus = "VCC"
+minus = "GND"
+least = 2.7
+most = 5.5
+
+[[element]]
+kind = "voltage"
+legs = ["OUT", "GND"]
+volts = "V(VCC) * (Output >> 4) / 4096"
+ohms = 1
+
+[i2c]
+address = "if(V(A0) > V(VCC) * 0.7, 0x63, 0x62)"
+pullup = 10000
+# 0x60 also keeps the value for the next start, which this file leaves out.
+mask = 0x5F
+
+[[i2c.register]]
+at = 0x40
+name = "Output"
+bits = 16
+start = 0x8000

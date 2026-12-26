@@ -5,7 +5,9 @@ use solder_core::check;
 use solder_core::circuit::Circuit;
 use solder_core::debug;
 use solder_core::diagnostics::{self, Diagnostic, Severity};
-use solder_core::engine::Frame;
+use solder_core::engine::{Frame, gist};
+use std::collections::HashSet;
+use solder_core::own::{self, Shelf};
 use solder_core::pins::{self, Report};
 use solder_core::index::Index;
 use solder_core::project::{Kind, Project};
@@ -57,6 +59,9 @@ pub fn problems(report: &Report, compiler: &[Diagnostic], circuit: Option<&Circu
             Problem { severity: f.severity, message: format!("{name}: {}", f.message), at: None, part: Some(f.part) }
         }));
     }
+    out.extend(Shelf::of(&project.root).mistakes().into_iter().map(|(id, line, message)| {
+        Problem { severity: Severity::Error, message, at: Some((project.root.join(own::path(&id)), line as u32, 0)), part: None }
+    }));
     out.sort_by(|a, b| (a.severity, &a.at).cmp(&(b.severity, &b.at)));
     out
 }
@@ -291,7 +296,7 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
         drop(tx.send(Event::Simulation(e)));
     });
     let mut last = Frame::default();
-    let mut warned = Vec::new();
+    let mut warned = HashSet::new();
     loop {
         let wait = end.map_or(Duration::from_secs(3600), |e| e.saturating_duration_since(Instant::now()));
         if wait.is_zero() {
@@ -301,10 +306,9 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
             Ok(Event::Simulation(sim::Event::Line(l))) => println!("{l}"),
             Ok(Event::Simulation(sim::Event::Frame(f))) => {
                 for a in &f.alerts {
-                    if !warned.contains(a) {
+                    if warned.insert((a.0, gist(&a.1))) {
                         let name = circuit.part(a.0).map_or("Circuit", |p| p.kind.spec().name);
                         eprintln!("{name}: {}", a.1);
-                        warned.push(a.clone());
                     }
                 }
                 last = f;
@@ -317,7 +321,7 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
     }
     drop(simulation);
     for p in &circuit.parts {
-        if let Some(r) = last.parts.get(&p.id).and_then(|s| s.reading(p.kind)) {
+        if let Some(r) = last.reading(p) {
             println!("{}: {r}", p.kind.spec().name);
         }
         for line in last.screens.get(&p.id).filter(|s| s.share_lit() > 0.).map(|s| s.braille()).unwrap_or_default() {

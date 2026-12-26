@@ -5,15 +5,21 @@
 //! `ROADMAP.md` for the plan to add one built on rustscape.
 
 use crate::board::Board;
-use crate::circuit::{Circuit, End, Kind};
+use crate::circuit::{Circuit, End, Kind, Part};
 use crate::i2c::Screen;
 use crate::lcd::Text;
 use crate::logic::Answer;
+use crate::own::Shown;
 use crate::spi::Picture;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Advances a circuit, and whatever its motors move, through time.
+/// Which alert it is, however its numbers change.
+pub fn gist(alert: &str) -> String {
+    alert.chars().filter(|c| !c.is_ascii_digit() && !matches!(c, '.' | '-')).collect()
+}
+
 pub trait Engine: Send {
     /// Takes edits while running. Parts that remain keep their state.
     fn set_circuit(&mut self, circuit: Circuit);
@@ -35,6 +41,8 @@ pub trait Engine: Send {
     }
     /// The parts whose interrupt output holds its line low from now on. The I2C bus knows them.
     fn hold_low(&mut self, _parts: Vec<u32>) {}
+    /// What the registers of parts from files hold, for the formulas in their circuits.
+    fn set_registers(&mut self, _parts: Vec<(u32, Vec<f64>)>) {}
     /// Chooses the terminals that `trace` measures. They stay through `set_circuit`.
     fn set_probes(&mut self, _ends: &[End]) {}
     /// The voltages at the probes over `dt` seconds, for the oscilloscope. Unlike
@@ -159,8 +167,20 @@ pub struct Frame {
     pub strips: HashMap<u32, Arc<Vec<u32>>>,
     /// What each text display shows.
     pub texts: HashMap<u32, Arc<Text>>,
+    /// What each part from a file shows.
+    pub own: HashMap<u32, Arc<Shown>>,
     /// What the sketch does with each GPIO. The simulator fills this in, so engines leave it empty.
     pub pins: BTreeMap<u8, Activity>,
+}
+
+impl Frame {
+    /// The reading shown under a part.
+    pub fn reading(&self, p: &Part) -> Option<String> {
+        match p.kind {
+            Kind::Own(own) => own.read_out(p, self.own.get(&p.id)?),
+            kind => self.parts.get(&p.id)?.reading(kind),
+        }
+    }
 }
 
 /// What the board's pins sense, fed back to the sketch.

@@ -14,6 +14,8 @@ use std::rc::Rc;
 /// What the chip has room for.
 const MOST_DATA: usize = 300 * 1024;
 const MOST_OPS: usize = 400_000;
+/// Virtual functions of all classes together.
+const MOST_TABLES: usize = 100_000;
 /// Expressions inside each other.
 pub const DEEPEST: usize = 300;
 pub const MOST_LOOKS: usize = 1_000_000;
@@ -64,6 +66,8 @@ pub struct Class {
     pub own: [Option<usize>; 4],
     /// From Solder's own headers.
     pub library: bool,
+    /// What an object of a finished class does, once it was looked up. See `Gen::traits`.
+    pub traits: std::cell::Cell<Option<super::expr::Traits>>,
 }
 
 /// What the compiler writes by itself for a class.
@@ -192,6 +196,7 @@ pub struct Gen {
     pub own: u16,
     pub files: Vec<String>,
     pub arduino: bool,
+    tables: usize,
 }
 
 fn array_error(at: Pos) -> Fail {
@@ -204,7 +209,7 @@ impl Gen {
             t: Types::new(), classes: Vec::new(), funcs: Vec::new(), globals: HashMap::new(), types: HashMap::new(), image: vec![0; LOWEST as usize],
             open: vec![0; LOWEST as usize], texts: HashMap::new(), wide: Vec::new(), extras: Vec::new(), f: State::default(), around: Vec::new(), queue: Vec::new(),
             done: Vec::new(), ops: Vec::new(), places: Vec::new(), fails: Vec::new(), wanted: Vec::new(), takers: HashSet::new(),
-            sides: HashMap::new(), lambdas: HashMap::new(), looked: 0, deep: 0, own, files, arduino,
+            sides: HashMap::new(), lambdas: HashMap::new(), looked: 0, deep: 0, own, files, arduino, tables: 0,
         }
     }
 
@@ -252,6 +257,10 @@ impl Gen {
         while let Some(f) = self.queue.pop() {
             let r = self.function(f);
             self.note(r);
+            if self.t.deep {
+                self.fails.push(Fail { at: self.funcs[f].at, message: "A type is nested too deeply.".into() });
+                break;
+            }
             if self.ops.len() > MOST_OPS {
                 self.fails.push(Fail { at: self.funcs[f].at, message: format!("This sketch is too large for the browser demo. {NOT_HERE}") });
                 break;
@@ -394,7 +403,7 @@ impl Gen {
     fn count(&mut self, e: &Expr) -> R<u32> {
         let v = self.constant(e)?;
         match v {
-            Some(v) if (0..=i64::from(i32::MAX)).contains(&(v as i64)) => Ok(v as u32),
+            Some(v) if (1..=i64::from(i32::MAX)).contains(&(v as i64)) => Ok(v as u32),
             Some(_) => Err(array_error(e.at)),
             None => fail(e.at, format!("Arrays whose size is only known while the sketch runs are not available in the browser demo. {NOT_HERE}")),
         }
@@ -508,6 +517,10 @@ impl Gen {
             let Some(b) = self.t.class(t) else { return fail(b.at, "This is not a class.") };
             let base = &self.classes[b as usize];
             let (tag, table) = (base.tag, base.table.clone());
+            self.tables += table.len();
+            if self.tables > MOST_TABLES {
+                return fail(c.at, format!("This sketch is too large for the browser demo. {NOT_HERE}"));
+            }
             let mine = &mut self.classes[ix as usize];
             (mine.base, mine.tag, mine.table) = (Some(b), tag, table);
             self.t.classes[ix as usize].base = Some(b);
@@ -520,6 +533,8 @@ impl Gen {
         r?;
         let shape = &mut self.t.classes[ix as usize];
         (shape.size, shape.align, shape.complete) = (size.max(1).next_multiple_of(align), align, true);
+        // Now, while those inside it are known, so that nobody has to go down through all of them.
+        self.traits(ix);
         Ok(())
     }
     fn is_library(&self, name: &str) -> bool {

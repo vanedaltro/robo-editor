@@ -7,8 +7,10 @@ use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
 use crate::engine::{Engine, Frame, PartState, Pin, Reading, Sensed};
 use crate::lcd;
 use crate::logic::Logic;
+use crate::own::{self, Formula, Own, Shown, What};
 use crate::stepper::{Motor, Rotor, coils};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 const VT: f64 = 0.02585;
 const GMIN: f64 = 1e-9;
@@ -346,6 +348,9 @@ impl Engine for World {
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
         World::follow(self, changes, dt);
     }
+    fn set_registers(&mut self, parts: Vec<(u32, Vec<f64>)>) {
+        self.registers = parts.into_iter().collect();
+    }
     fn hold_low(&mut self, parts: Vec<u32>) {
         self.low = parts;
     }
@@ -419,7 +424,8 @@ pub struct World {
     nodes: usize,
     guess: Vec<f64>,
     states: HashMap<u32, PartState>,
-    capacitors: HashMap<u32, f64>,
+    /// Volts of each capacitor: the part, and which of its own elements it is.
+    capacitors: HashMap<(u32, usize), f64>,
     /// Winding current at this point of the PWM period.
     windings: HashMap<u32, f64>,
     /// Fractional encoder counts, LED overload time and ESC arming time.
@@ -442,11 +448,17 @@ pub struct World {
     probes: Vec<End>,
     /// Capacitor volts and winding amps as `trace` left them. It follows every
     /// edge, so between them its values swing around those of `step`.
-    fine: Option<(HashMap<u32, f64>, HashMap<u32, f64>)>,
+    fine: Option<(HashMap<(u32, usize), f64>, HashMap<u32, f64>)>,
     logic: Logic,
     /// The chips before the last edges that they followed, and as `trace` left them.
     earlier: Option<Logic>,
     traced: Option<Logic>,
+    /// Parts from files: their first inner node, and what they show.
+    inner: HashMap<u32, usize>,
+    shown: HashMap<u32, Arc<Shown>>,
+    registers: HashMap<u32, Vec<f64>>,
+    /// Seconds since the start.
+    time: f64,
     /// Seconds for which some gates have kept changing.
     ringing: f64,
 }
@@ -478,6 +490,10 @@ impl World {
             logic: Logic::default(),
             earlier: None,
             traced: None,
+            inner: HashMap::new(),
+            shown: HashMap::new(),
+            registers: HashMap::new(),
+            time: 0.,
             ringing: 0.,
             circuit: Circuit::default(),
             board,
@@ -501,8 +517,16 @@ impl World {
                 }
             }
         }
+        self.inner.clear();
+        for p in &circuit.parts {
+            if let Kind::Own(own) = p.kind {
+                self.inner.insert(p.id, self.nodes);
+                self.nodes += own.inner;
+            }
+        }
         self.guess = Vec::new();
         self.states.retain(|id, _| circuit.part(*id).is_some());
+        self.shown.retain(|id, _| circuit.part(*id).is_some());
         self.circuit = circuit;
         let of = |kind| self.circuit.parts.iter().filter(move |p| p.kind == kind);
         self.has_motor = of(Kind::DcMotor).chain(of(Kind::EncoderMotor)).next().is_some();
@@ -636,6 +660,55 @@ impl World {
         p.terminal(name, self.board).map_or(NONE, |t| self.node[self.nets.of(p.id, t)])
     }
 
+    /// The nodes of a part from a file: its legs, and then those inside it.
+    fn nodes_of(&self, p: &Part, own: Own) -> Vec<usize> {
+        let first = self.inner.get(&p.id).copied().unwrap_or(0);
+        (0..own.legs()).map(|t| self.node[self.nets.of(p.id, t)]).chain(first..first + own.inner).collect()
+    }
+
+    /// What is inside a part from a file. Its formulas see the volts of the last step.
+    fn own_elements(&self, p: &Part, own: Own, dt: f64, els: &mut Vec<El>) {
+        let (nodes, dials) = (self.nodes_of(p, own), own::settings(p));
+        let mut shown = self.shown.get(&p.id).map(|s| Shown::clone(s)).unwrap_or_default();
+        if let Some(r) = self.registers.get(&p.id) {
+            shown.registers.clone_from(r);
+        }
+        let v = shown.values(&dials);
+        let ohms = |f: &Formula| f.value(&v).clamp(0.01, 1e12);
+        if let (Some(bus), Some(w)) = (&own.i2c, &own.power) {
+            for line in [bus.sda, bus.scl] {
+                // Only with power, or the lines would feed the part.
+                if let Some(r) = bus.pullup.filter(|_| own.powered(&shown)) {
+                    els.push(El::Resistor(nodes[line], nodes[w.plus], r));
+                }
+            }
+        }
+        for (i, e) in own.elements.iter().enumerate() {
+            let [a, b, c] = e.nodes.map(|n| nodes[n]);
+            match &e.what {
+                What::Resistor { ohms: r } => els.push(El::Resistor(a, b, ohms(r))),
+                What::Capacitor { farads } => {
+                    let charge = self.capacitors.get(&(p.id, i)).copied().unwrap_or(0.);
+                    els.push(El::Supply(a, b, charge, (dt / farads).max(0.05)));
+                }
+                What::Voltage { volts, ohms: r } => els.push(El::Supply(a, b, volts.value(&v).clamp(-1000., 1000.), ohms(r))),
+                // It takes a current and never makes one, so it is a resistor that adapts.
+                What::Current { amps } => {
+                    let at = |n: usize| shown.volts.get(n).copied().unwrap_or(0.);
+                    els.push(El::Resistor(a, b, ((at(e.nodes[0]) - at(e.nodes[1])).max(0.2) / amps.value(&v).max(1e-12)).clamp(0.01, 1e12)));
+                }
+                What::Switch { on, ohms: r } => els.push(El::Resistor(a, b, if on.holds(&v) { ohms(r) } else { 1e9 })),
+                What::Diode { volts } => els.push(El::Junction(a, b, 0.01 / (volts / (1.5 * VT)).exp(), 1.5)),
+                What::Bipolar { gain, sign } => els.push(El::Bjt(a, b, c, *gain, *sign)),
+                What::Mosfet { threshold, k, sign } => {
+                    els.push(El::Fet(a, b, c, *threshold, *k, *sign));
+                    let (from, to) = if *sign > 0. { (c, a) } else { (a, c) };
+                    els.push(El::Junction(from, to, 1e-12, 1.));
+                }
+            }
+        }
+    }
+
     fn gpio_at(&self, node: usize) -> Option<u8> {
         if node == NONE {
             return None;
@@ -667,6 +740,7 @@ impl World {
             let n = |name: &str| self.n(p, name);
             let state = self.states.get(&p.id).copied().unwrap_or_default();
             match (p.kind, p.device()) {
+                (Kind::Own(own), _) => self.own_elements(p, own, dt, &mut els),
                 (Kind::Battery, _) => els.push(El::Supply(n("+"), n("-"), p.value, 0.1)),
                 (Kind::Resistor, _) => els.push(El::Resistor(n("1"), n("2"), p.value.max(0.1))),
                 (Kind::Buzzer, _) => els.push(El::Resistor(n("+"), n("-"), 150.)),
@@ -686,7 +760,7 @@ impl World {
                 (Kind::Capacitor, _) => {
                     // Backward Euler: a resistor in series with the remembered charge.
                     let ohms = (dt / (p.value * 1e-6)).max(0.05);
-                    els.push(El::Supply(n("+"), n("-"), self.capacitors.get(&p.id).copied().unwrap_or(0.), ohms));
+                    els.push(El::Supply(n("+"), n("-"), self.capacitors.get(&(p.id, 0)).copied().unwrap_or(0.), ohms));
                 }
                 (Kind::Led, Device::Led { vf, .. }) if !state.burnt => {
                     els.push(El::Junction(n("A"), n("K"), 0.01 / (vf / (2. * VT)).exp(), 2.));
@@ -945,7 +1019,7 @@ impl World {
         if self.probes.is_empty() || dt <= 0. {
             return out;
         }
-        let moving = |p: &Part| matches!(p.kind, Kind::Capacitor | Kind::DcMotor | Kind::EncoderMotor);
+        let moving = |p: &Part| matches!(p.kind, Kind::Capacitor | Kind::DcMotor | Kind::EncoderMotor) || matches!(p.kind, Kind::Own(own) if own.has_capacitor());
         let moving = self.circuit.parts.iter().any(moving);
         let edges = changes.chunk_by(|a, b| a.0 == b.0).count();
         // The solutions for all edges must fit in a part of the time that passes.
@@ -1029,14 +1103,29 @@ impl World {
         out
     }
 
+    /// Takes over the charge of the capacitors inside parts from files.
+    fn charge(&mut self, v: &[f64]) {
+        for p in &self.circuit.parts {
+            let Kind::Own(own) = p.kind else { continue };
+            if !own.has_capacitor() {
+                continue;
+            }
+            let nodes = self.nodes_of(p, own);
+            for (i, e) in own.elements.iter().enumerate().filter(|(_, e)| matches!(e.what, What::Capacitor { .. })) {
+                self.capacitors.insert((p.id, i), volt(v, nodes[e.nodes[0]]) - volt(v, nodes[e.nodes[1]]));
+            }
+        }
+    }
+
     /// Takes over the charge and the winding currents after a step of `h`.
     fn settle(&mut self, v: &[f64], h: f64) {
+        self.charge(v);
         for p in &self.circuit.parts {
             let across = |a: &str, b: &str| volt(v, self.n(p, a)) - volt(v, self.n(p, b));
             let volts = match p.kind {
                 Kind::Capacitor => {
                     let charge = across("+", "-");
-                    self.capacitors.insert(p.id, charge);
+                    self.capacitors.insert((p.id, 0), charge);
                     continue;
                 }
                 Kind::DcMotor => across("+", "-"),
@@ -1200,6 +1289,8 @@ impl World {
         }
         self.logic.rest(|g| matches!(pins.get(&g), Some(Pin::Drive { .. } | Pin::Volts(_))));
 
+        self.time += dt;
+        self.charge(&average);
         let mut sensed = Sensed { gpio: frame.gpio.clone(), ..Default::default() };
         let parts = std::mem::take(&mut self.circuit.parts);
         for p in &parts {
@@ -1233,6 +1324,28 @@ impl World {
             }
         };
         match p.kind {
+            Kind::Own(own) => {
+                let nodes = self.nodes_of(p, own);
+                let ground = own.power.as_ref().map_or(0., |w| volt(v, nodes[w.minus]));
+                let shown = Shown { volts: nodes.iter().map(|n| volt(v, *n) - ground).collect(), registers: self.registers.get(&p.id).cloned().unwrap_or_default(), time: self.time };
+                if let Some(w) = &own.power {
+                    s.volts = shown.volts[w.plus] as f32;
+                    if shown.volts[w.plus] > w.most * 1.02 {
+                        frame.alerts.push((p.id, format!("{:.1} V is too much for this part. It takes {} V at most.", s.volts, w.most)));
+                    } else if s.volts < -0.5 {
+                        frame.alerts.push((p.id, "The power of this part is the wrong way round, which destroys it.".into()));
+                    }
+                }
+                s.level = own.powered(&shown) as u8 as f32;
+                let dials = own::settings(p);
+                let values = shown.values(&dials);
+                // In the first moment nothing has its voltage yet.
+                let said = own.warnings.iter().filter(|w| self.time > 0.05 && w.0.holds(&values)).map(|w| (p.id, w.1.show(&values)));
+                frame.alerts.extend(said);
+                let shown = Arc::new(shown);
+                self.shown.insert(p.id, shown.clone());
+                frame.own.insert(p.id, shown);
+            }
             Kind::Led => {
                 s.volts = across(self, "A", "K") as f32;
                 s.level = if s.burnt { 0. } else { ((amps / 0.02).clamp(0., 1.) as f32).powf(0.6) };
@@ -1259,7 +1372,7 @@ impl World {
             Kind::Capacitor => {
                 let across = across(self, "+", "-");
                 s.volts = across as f32;
-                self.capacitors.insert(p.id, across);
+                self.capacitors.insert((p.id, 0), across);
             }
             Kind::Battery => s.volts = across(self, "+", "-") as f32,
             Kind::DcMotor | Kind::EncoderMotor => {

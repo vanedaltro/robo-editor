@@ -2,7 +2,8 @@
 
 use super::{Change, Session, listed, number};
 use crate::board::Board;
-use crate::circuit::{Circuit, End, HOLE_ROWS, Kind, Nets, Part, SPECS, Value as Range, WIRE_COLORS};
+use crate::own::{self, Own};
+use crate::circuit::{Circuit, End, HOLE_ROWS, Kind, Nets, Part, Value as Range, WIRE_COLORS};
 use crate::edit::{format_value, parse_value, wire_color};
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
@@ -13,6 +14,9 @@ const COLORS: [&str; WIRE_COLORS.len()] = ["red", "black", "yellow", "blue", "gr
 const ROWS: [&str; 14] = ["top+", "top-", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "bottom+", "bottom-"];
 
 fn slug(kind: Kind) -> String {
+    if let Kind::Own(own) = kind {
+        return own.id.clone();
+    }
     serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(Into::into)).unwrap_or_default()
 }
 
@@ -42,6 +46,8 @@ fn end_name(c: &Circuit, e: End, board: &Board) -> String {
 struct Work<'a> {
     c: Circuit,
     board: &'a Board,
+    /// The parts from the project's own files.
+    own: Vec<Own>,
     names: HashMap<String, u32>,
 }
 
@@ -317,7 +323,7 @@ impl Work<'_> {
         let text = |k: &str| s[k].as_str().with_context(|| format!("{k} is missing"));
         match text("do")? {
             "add" => {
-                let kind = kind(text("kind")?)?;
+                let kind = kind(text("kind")?, &self.own)?;
                 if kind == Kind::Board {
                     bail!("The circuit has its board already.");
                 }
@@ -475,16 +481,20 @@ fn settings(kind: Kind) -> Vec<String> {
     }).collect()
 }
 
-fn kind(name: &str) -> Result<Kind> {
+fn kind(name: &str, own: &[Own]) -> Result<Kind> {
+    // `parts/led` is the project's own one, when Solder has an `led` as well.
+    if let Some(o) = own.iter().find(|o| own::path(&o.id).trim_end_matches(".toml") == name.trim().trim_end_matches(".toml")) {
+        return Ok(o.spec.kind);
+    }
     let name = name.trim().to_lowercase().replace([' ', '-'], "_");
-    SPECS.iter().find(|s| slug(s.kind) == name || s.name.to_lowercase().replace([' ', '-'], "_") == name).map(|s| s.kind).with_context(|| {
+    own::specs(own).find(|s| slug(s.kind).replace('-', "_") == name || s.name.to_lowercase().replace([' ', '-'], "_") == name).map(|s| s.kind).with_context(|| {
         format!("There is no kind of part called {name}. list_parts shows them.")
     })
 }
 
 /// What an end is called in other tools. Used by probes and presses.
 pub fn find_end(c: &Circuit, board: &Board, name: &str) -> Result<End> {
-    Work { c: c.clone(), board, names: HashMap::new() }.end(name)
+    Work { c: c.clone(), board, own: Vec::new(), names: HashMap::new() }.end(name)
 }
 
 pub fn find_part<'a>(c: &'a Circuit, name: &str) -> Result<&'a Part> {
@@ -499,7 +509,7 @@ pub fn board_pins_schema() -> Value {
 
 pub fn board_pins(s: &mut Session, a: &Value) -> Result<String> {
     let (board, code, c) = (s.project.board, s.code(), s.circuit()?);
-    let work = Work { c, board, names: HashMap::new() };
+    let work = Work { c, board, own: Vec::new(), names: HashMap::new() };
     let nets = work.c.nets(board);
     let free_only = a["free_only"].as_bool().unwrap_or(false);
     let mut out = vec![format!("{} ({}). Pins give 3.3 V and 40 mA at most, and tolerate 3.3 V.", board.name, board.chip.name())];
@@ -546,17 +556,27 @@ fn joined(c: &Circuit, nets: &Nets, net: usize, board: &Board) -> Vec<String> {
     out
 }
 
+/// How a file of one's own describes a part.
+pub fn part_format(_: &mut Session, _: &Value) -> Result<String> {
+    Ok(format!("{}\n\nAn example, as a whole file:\n\n{}", own::FORMAT, own::EXAMPLE))
+}
+
 pub fn list_parts_schema() -> Value {
     json!({"type": "object", "additionalProperties": false, "properties": {
         "kind": {"type": "string", "description": "Only this kind, with the place of each leg"},
     }})
 }
 
-pub fn list_parts(_: &mut Session, a: &Value) -> Result<String> {
-    let only = a["kind"].as_str().map(kind).transpose()?;
+pub fn list_parts(session: &mut Session, a: &Value) -> Result<String> {
+    let shelf = session.shelf();
+    let own = shelf.parts();
+    let only = a["kind"].as_str().map(|k| kind(k, &own)).transpose()?;
     let mut out = Vec::new();
-    for s in SPECS.iter().filter(|s| s.kind != Kind::Board && only.is_none_or(|k| k == s.kind)) {
+    for s in own::specs(&own).filter(|s| s.kind != Kind::Board && only.is_none_or(|k| k == s.kind)) {
         let mut line = vec![format!("{} - {}", slug(s.kind), s.name)];
+        if let Kind::Own(o) = s.kind {
+            line.push(format!("from the project's file {}{}", own::path(&o.id), if o.about.is_empty() { String::new() } else { format!(": {}", o.about) }));
+        }
         if !s.terminals.is_empty() && s.models.iter().all(|m| m.legs.is_empty()) {
             line.push(format!("terminals {}", s.terminals.iter().map(|t| t.0).collect::<Vec<_>>().join(" ")));
         }
@@ -578,6 +598,10 @@ pub fn list_parts(_: &mut Session, a: &Value) -> Result<String> {
             out.push("Between e and f there are 3 rows, and 2 between a rail and the rows beside it.".into());
         }
     }
+    out.extend(shelf.mistakes().into_iter().map(|(id, line, why)| format!("{} cannot be used. Line {}: {why}", own::path(&id), line + 1)));
+    if only.is_none() {
+        out.push("For a part that is not here, describe one in a file: part_format explains how.".into());
+    }
     Ok(out.join("\n"))
 }
 
@@ -590,7 +614,7 @@ pub fn read(s: &mut Session, _: &Value) -> Result<String> {
 }
 
 fn describe(c: &Circuit, board: &Board) -> Vec<String> {
-    let work = Work { c: c.clone(), board, names: HashMap::new() };
+    let work = Work { c: c.clone(), board, own: Vec::new(), names: HashMap::new() };
     let nets = c.nets(board);
     let mut out = vec!["Parts:".to_string()];
     for p in &c.parts {
@@ -690,7 +714,7 @@ pub fn change_schema() -> Value {
 
 pub fn change(s: &Session, a: &Value) -> Result<Change> {
     let before = super::files::current(s, std::path::Path::new(Circuit::FILE))?;
-    let mut work = Work { c: s.circuit()?, board: s.project.board, names: HashMap::new() };
+    let mut work = Work { c: s.circuit()?, board: s.project.board, own: s.shelf().parts(), names: HashMap::new() };
     let lost = before.as_deref().map_or(0, Circuit::count_wires).saturating_sub(work.c.wires.len());
     let steps = a["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
     if steps.is_empty() {
@@ -702,7 +726,7 @@ pub fn change(s: &Session, a: &Value) -> Result<Change> {
         done.push(work.step(step).with_context(|| format!("Step {} ({}) failed, so nothing was changed", i + 1, step["do"].as_str().unwrap_or("?")))?);
     }
     if lost > 0 {
-        done.push("Wires to legs that this board does not have are dropped from the file".into());
+        done.push("Wires to legs that the board or a part no longer has are dropped from the file".into());
     }
     // A leg takes its strip's connections with it only in the user's mind.
     let (joined_after, legs_after) = (joints(&work.c, work.board), legs(&work.c, work.board));

@@ -87,6 +87,63 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
     for p in &c.parts {
         let name = p.kind.spec().name;
         match p.kind {
+            Kind::Own(own) => {
+                if let Some(why) = &own.problem {
+                    say(p.id, Error, why.clone());
+                }
+                let Some(w) = &own.power else { continue };
+                let (plus, minus) = (nets.of(p.id, w.plus), nets.of(p.id, w.minus));
+                let (up, down) = (own.spec.terminals[w.plus].0, own.spec.terminals[w.minus].0);
+                if !(0..own.legs()).any(|t| wired(nets.of(p.id, t))) {
+                    continue;
+                }
+                let source = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == plus).map(|q| q.value)
+                    .or((Some(plus) == pads.v5).then_some(5.)).or((Some(plus) == pads.v3).then_some(3.3)).or(regulated(plus));
+                let range = if w.least > 0. { format!("{} to {} V", w.least, w.most) } else { format!("up to {} V", w.most) };
+                if Some(plus) == pads.gnd && supply(minus) {
+                    say(p.id, Error, format!("{up} and {down} are swapped, which destroys this part."));
+                } else if !wired(plus) || !wired(minus) {
+                    say(p.id, Error, format!("This part has no power. Wire {up} to a supply of {range} and {down} to GND."));
+                } else if pads.gnd.is_some_and(|g| g != minus) {
+                    say(p.id, Error, format!("This part's {down} is not joined to the board's GND, so its signals have no reference."));
+                } else if let Some(v) = source.filter(|v| !(w.least..=w.most).contains(v)) {
+                    say(p.id, if v > w.most { Error } else { Warning }, format!("{up} gets {v} V, and this part takes {range}."));
+                } else if let Some(pin) = gpio_on(plus) {
+                    say(p.id, Warning, format!("GPIO{pin} powers this part, so it only works while that pin is high. Use a supply pin."));
+                }
+                let Some(bus) = &own.i2c else { continue };
+                let (sda, scl) = (nets.of(p.id, bus.sda), nets.of(p.id, bus.scl));
+                let (data, clock) = (own.spec.terminals[bus.sda].0, own.spec.terminals[bus.scl].0);
+                let loose: Vec<&str> = [(data, sda), (clock, scl)].into_iter().filter(|l| !wired(l.1)).map(|l| l.0).collect();
+                if !loose.is_empty() {
+                    say(p.id, Error, format!("{} is not connected, so this part cannot talk to the board.", loose.join(" and ")));
+                    continue;
+                }
+                if let Some(line) = [(data, sda), (clock, scl)].into_iter().find(|l| Some(l.1) == pads.gnd || supply(l.1)) {
+                    say(p.id, Error, format!("{} is wired to a supply or ground, which blocks the whole I2C bus.", line.0));
+                } else if sda == scl {
+                    say(p.id, Error, format!("{data} and {clock} are joined, which blocks the whole I2C bus. Give each its own pin."));
+                } else if let (Some(d), Some(c)) = (gpio_on(sda), gpio_on(scl)) {
+                    if code.i2c.contains(&(c, d)) {
+                        say(p.id, Error, format!("{data} and {clock} are swapped: your code has SDA on GPIO{c} and SCL on GPIO{d}. Swap the two wires."));
+                    } else if let Some((a, b)) = code.i2c.first().filter(|_| !code.i2c.contains(&(d, c))) {
+                        say(p.id, Error, format!("{data} is on GPIO{d} and {clock} on GPIO{c}, but your code starts I2C on GPIO{a} and GPIO{b}."));
+                    }
+                    if bus.pullup.is_some() && source.is_some_and(|v| v > 3.6) {
+                        say(p.id, Warning, format!("This part pulls {data} and {clock} up to {up}, so with more than 3.3 V there the ESP32's pins get more than they tolerate."));
+                    }
+                }
+                let at = i2c::address(p, &nets, &pads, board);
+                let lines = |q: &Part| match q.kind {
+                    Kind::Own(o) => o.i2c.as_ref().map(|b| (nets.of(q.id, b.sda), nets.of(q.id, b.scl))),
+                    _ => Some((net(q, "SDA"), net(q, "SCL"))),
+                };
+                if let (Some(q), Some(at)) = (c.parts.iter().find(|q| q.id != p.id && !(matches!(q.kind, Kind::Own(_)) && q.id > p.id)
+                    && at.is_some() && lines(q) == Some((sda, scl)) && i2c::address(q, &nets, &pads, board) == at), at)
+                {
+                    say(p.id, Error, format!("This part and another {} both have the address 0x{at:02X}, so they answer at once. Give one of them another address.", q.kind.spec().name));
+                }
+            }
             Kind::Battery => {
                 let (plus, minus) = (net(p, "+"), net(p, "-"));
                 if plus == minus {
@@ -579,7 +636,16 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 say(board_id, Warning, format!("Your code uses GPIO{g} ({label}), but nothing is wired to it."));
             }
         }
+        // A library may start the usual bus by itself, for the parts on it.
+        let (sda, scl) = board.default_i2c();
+        let bus: Vec<usize> = c.parts.iter().filter(|p| i2c::address(p, &nets, &pads, board).is_some()).flat_map(|p| match p.kind {
+            Kind::Own(own) => own.i2c.iter().flat_map(|b| [nets.of(p.id, b.sda), nets.of(p.id, b.scl)]).collect(),
+            _ => vec![net(p, "SDA"), net(p, "SCL")],
+        }).collect();
         for (g, n) in &pads.gpio {
+            if code.i2c.is_empty() && [sda, scl].contains(g) && bus.contains(n) {
+                continue;
+            }
             if !used.is_empty() && wired(*n) && !used.contains(g) && !code.listed.contains(g) {
                 say(board_id, Warning, format!("GPIO{g} is wired, but your code never uses it."));
             }

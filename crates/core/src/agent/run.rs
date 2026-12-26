@@ -13,6 +13,7 @@ use crate::toolchain::{self, Action, Step};
 use anyhow::{Result, bail};
 use regex::Regex;
 use serde_json::{Value, json};
+use crate::engine::gist;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -277,6 +278,7 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     }
     let mut run = Run { name: s.handle("run"), frames: Vec::new() };
     let (mut lines, mut last, mut alerts, mut ended) = (Vec::new(), Frame::default(), Vec::<(u32, String)>::new(), None);
+    let mut told_of = HashSet::new();
     let (mut held, mut range) = (HashSet::new(), HashMap::<u32, (PartState, PartState)>::new());
     let mut told = 0;
     // Time counts from the moment the program begins, or else presses would come too early
@@ -324,7 +326,7 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
             Ok((at, Event::Line(l))) => lines.push((at, l)),
             Ok((at, Event::Frame(f))) => {
                 for alert in &f.alerts {
-                    if !alerts.contains(alert) {
+                    if told_of.insert((alert.0, gist(&alert.1))) {
                         alerts.push(alert.clone());
                     }
                 }
@@ -371,8 +373,8 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     }
     let mut parts = Vec::new();
     for p in &c.parts {
-        let Some((now, (lo, hi))) = last.parts.get(&p.id).zip(range.get(&p.id)) else { continue };
-        let Some(text) = now.reading(p.kind) else { continue };
+        let Some((lo, hi)) = range.get(&p.id) else { continue };
+        let Some(text) = last.reading(p) else { continue };
         let moved = match p.kind {
             Kind::DcMotor | Kind::EncoderMotor | Kind::Brushless if hi.rpm - lo.rpm > 1. => format!(" (during the run {:.0} to {:.0} rpm)", lo.rpm, hi.rpm),
             Kind::Stepper | Kind::GearedStepper if hi.angle - lo.angle > 1. => format!(" (during the run {:.2} to {:.2} turns)", lo.angle / 360., hi.angle / 360.),

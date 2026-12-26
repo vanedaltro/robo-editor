@@ -9,10 +9,13 @@ use std::rc::Rc;
 
 /// Nesting beyond this is a mistake, and would use up the stack of whoever walks it.
 const DEEPEST: u16 = 90;
+/// Types inside of classes that others get from them, all together.
+const MOST_INHERITED: usize = 20_000;
 /// The same for a chain such as `1 + 1 + 1`, which costs less of it.
 const LONGEST: u16 = 250;
 
 pub struct Parser {
+    inherited: usize,
     toks: Vec<Token>,
     i: usize,
     /// Names of types, those of the innermost block last.
@@ -73,6 +76,7 @@ fn unsupported<T>(at: Pos, what: &str) -> R<T> {
 impl Parser {
     pub fn new(toks: Vec<Token>, own: u16) -> Self {
         Self {
+            inherited: 0,
             toks, i: 0, types: vec![HashSet::new()], inside: HashMap::new(), class: Vec::new(), defs: Vec::new(), depth: 0, unnamed: 0, own, fails: Vec::new(),
         }
     }
@@ -559,6 +563,10 @@ impl Parser {
             if let Tx::Named(path) = &b.k {
                 let path: Name = path.join("::").into();
                 let inherited = self.inside.get(&path).cloned().unwrap_or_default();
+                self.inherited += inherited.len();
+                if self.inherited > MOST_INHERITED {
+                    return fail(at, format!("This sketch is too large for the browser demo. {NOT_HERE}"));
+                }
                 self.inside.entry(full.clone()).or_default().extend(inherited);
             }
             base = Some(b);
@@ -733,7 +741,7 @@ impl Parser {
         self.step();
         let scoped = self.take("class") || self.take("struct");
         let name = if matches!(self.tok(), Tok::Word(_)) { Some(self.word("a name")?) } else { None };
-        let under = if self.take(":") { Some(self.spec()?.ty) } else { None };
+        let under = if self.take(":") { Some(self.deeper(Self::spec)?.ty) } else { None };
         if !self.is("{") {
             let Some(name) = name else { return self.expected("'{'") };
             self.declare_type(&name);
@@ -1179,7 +1187,7 @@ impl Parser {
                     look += 1;
                 }
                 if look < close {
-                    first = Some(Box::new(self.statement()?));
+                    first = Some(Box::new(self.deeper(Self::statement)?));
                 }
                 let test = self.test()?;
                 self.need(")")?;
@@ -1563,7 +1571,7 @@ impl Parser {
             Tok::Sign("[") => self.lambda(),
             Tok::Sign("::") => {
                 self.step();
-                self.primary()
+                self.deeper(Self::primary)
             }
             Tok::Word(w) => {
                 self.check_unsupported()?;
@@ -1618,7 +1626,7 @@ impl Parser {
                 }
                 self.step();
                 if &*w == "std" && self.take("::") {
-                    return self.primary();
+                    return self.deeper(Self::primary);
                 }
                 if !self.is("::") {
                     return leaf(Ex::Name(w));

@@ -1,0 +1,91 @@
+name = "ADS1115 analog converter"
+about = "Four analog inputs with 16 bits over I2C, finer than the ESP32's own"
+legs = ["VDD", "GND", "SCL", "SDA", "ADDR", "ALRT", "A0", "A1", "A2", "A3"]
+reading = "{V(A0):3} {V(A1):3} {V(A2):3} {V(A3):3} V"
+
+[power]
+plus = "VDD"
+minus = "GND"
+least = 2.0
+most = 5.5
+
+[[element]]
+kind = "current"
+legs = ["VDD", "GND"]
+amps = 0.00015
+
+# Each input takes a little current.
+[[element]]
+kind = "resistor"
+legs = ["A0", "GND"]
+ohms = "10M"
+
+[[element]]
+kind = "resistor"
+legs = ["A1", "GND"]
+ohms = "10M"
+
+[[element]]
+kind = "resistor"
+legs = ["A2", "GND"]
+ohms = "10M"
+
+[[element]]
+kind = "resistor"
+legs = ["A3", "GND"]
+ohms = "10M"
+
+[[warning]]
+when = "max(max(V(A0), V(A1)), max(V(A2), V(A3))) > V(VDD) + 0.3"
+say = "An input has more volts than VDD, which damages this chip."
+
+# The chosen inputs are bits 12 to 14 of the configuration, and the range bits 9 to 11.
+[[value]]
+name = "Plus"
+value = "if(Config >> 14 & 1, if(Config >> 13 & 1, if(Config >> 12 & 1, V(A3), V(A2)), if(Config >> 12 & 1, V(A1), V(A0))), if(Config >> 13 & 1, if(Config >> 12 & 1, V(A2), V(A1)), V(A0)))"
+
+[[value]]
+name = "Minus"
+value = "if(Config >> 14 & 1, 0, if((Config >> 12 & 3) == 0, V(A1), V(A3)))"
+
+[[value]]
+name = "Range"
+value = "if((Config >> 9 & 7) == 0, 6.144, 4.096 / 2 ^ (min(Config >> 9 & 7, 5) - 1))"
+
+[i2c]
+address = "if(V(ADDR) > V(VDD) * 0.7, 0x49, 0x48)"
+addressing = "register"
+pullup = 10000
+
+[[i2c.register]]
+at = 0
+name = "Result"
+bits = 16
+value = "clamp((Plus - Minus) / Range * 32768, -32768, 32767)"
+
+[[i2c.register]]
+at = 1
+name = "Config"
+bits = 16
+start = 0x8583
+
+[[i2c.register]]
+at = 2
+name = "Low limit"
+bits = 16
+start = 0x8000
+
+[[i2c.register]]
+at = 3
+name = "High limit"
+bits = 16
+start = 0x7FFF
+
+[look]
+color = "#23262b"
+
+[[look.shape]]
+kind = "text"
+at = [4.5, -3]
+height = 0.9
+text = "ADS1115"

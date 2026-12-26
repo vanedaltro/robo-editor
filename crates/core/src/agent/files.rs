@@ -2,6 +2,8 @@
 
 use super::folder::Folder;
 use super::{Change, Session, listed};
+use crate::diagnostics::deceives;
+use crate::own;
 use crate::project::{Node, Project, is_source};
 use crate::tune;
 use anyhow::{Result, bail};
@@ -68,7 +70,7 @@ pub fn inside(relative: &str) -> Result<PathBuf> {
 /// programs run during a build is left to the user.
 pub fn writable(s: &Session, relative: &str) -> Result<PathBuf> {
     let path = inside(relative)?;
-    if path == Path::new(crate::circuit::Circuit::FILE) {
+    if path == Path::new(crate::circuit::Circuit::FILE) || own::id_of(&path).is_some() {
         return Ok(path);
     }
     let name = folded(&path.file_name().unwrap_or_default().to_string_lossy());
@@ -178,12 +180,6 @@ pub fn current(s: &Session, path: &Path) -> Result<Option<String>> {
 /// A path as the tools write it.
 pub fn shown(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
-}
-
-/// Characters that a person cannot see, or that change what is around them.
-fn deceives(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Those, and characters that look like nothing or like a space. Some of them
@@ -359,6 +355,12 @@ pub fn edit_schema() -> Value {
     }})
 }
 
+/// A part with a mistake would lose its place in the circuit's simulation.
+fn whole_part(path: &Path, text: &str) -> Result<()> {
+    let Some((line, why)) = own::id_of(path).and_then(|id| own::mistake(&id, text)) else { return Ok(()) };
+    bail!("Nothing was changed, because Solder could not use this part. Line {}: {why}. part_format explains the file.", line + 1);
+}
+
 /// These two are left to `change_circuit` and `create_file`.
 fn editable(s: &Session, name: &str) -> Result<PathBuf> {
     let path = writable(s, name)?;
@@ -395,6 +397,7 @@ pub fn edit(s: &Session, a: &Value) -> Result<Change> {
             places.iter().take(10).map(|l| l.to_string()).collect::<Vec<_>>().join(", ")),
     }
     let after = before.replacen(&old, &new, 1);
+    whole_part(&path, &after)?;
     Ok(Change {
         title: format!("Edit {name}"),
         path: shown(&s.project.root, &path),
@@ -422,6 +425,7 @@ pub fn create(s: &Session, a: &Value) -> Result<Change> {
     if text.len() as u64 > LARGEST {
         bail!("The file would be larger than 1 MB.");
     }
+    whole_part(&path, text)?;
     Ok(Change {
         title: format!("Create {name}"),
         path: shown(&s.project.root, &path),

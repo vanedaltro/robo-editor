@@ -30,6 +30,11 @@ impl Buses {
         self.i2c.low()
     }
 
+    /// See [`crate::engine::Engine::set_registers`].
+    pub fn registers(&self) -> Vec<(u32, Vec<f64>)> {
+        self.i2c.registers()
+    }
+
     /// Follows the engine by one step, through the voltages in its frame.
     pub fn follow(&mut self, frame: &mut Frame, dt: f64) {
         self.i2c.follow(frame, dt);

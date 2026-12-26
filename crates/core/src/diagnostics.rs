@@ -25,6 +25,21 @@ static USAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(RAM|Flash):.*\(used (\d+) bytes from (\d+) bytes\)").unwrap()
 });
 
+/// Characters that a person cannot see, or that change what is around them.
+pub fn deceives(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Somebody else's words on one line that is not too long.
+pub fn tame(text: &str, most: usize) -> String {
+    let mut out: String = text.chars().take(most).map(|c| if c.is_whitespace() { ' ' } else if deceives(c) { '\u{fffd}' } else { c }).collect();
+    if text.chars().nth(most).is_some() {
+        out.push('…');
+    }
+    out
+}
+
 pub fn strip_ansi(line: &str) -> String {
     ANSI.replace_all(line, "").into_owned()
 }

@@ -247,13 +247,39 @@ fn rule_problems_come_back_with_the_change_and_unwiring_works_by_leg() {
 fn every_part_can_be_added_and_described() {
     let mut b = bench(Template::Blink);
     let all = b.ok("list_parts", json!({}));
-    let kinds: Vec<&str> = all.lines().map(|l| l.split(" - ").next().unwrap()).collect();
+    let kinds: Vec<&str> = all.lines().filter_map(|l| Some(l.split_once(" - ")?.0)).collect();
     assert_eq!(kinds.len(), crate::circuit::SPECS.len() - 1);
     let steps: Vec<Value> = kinds.iter().map(|k| json!({"do": "add", "kind": k})).collect();
     b.ok("change_circuit", json!({"steps": steps}));
     let text = b.ok("read_circuit", json!({}));
     assert!(kinds.iter().all(|k| k.contains("breadboard") || text.contains(k)), "{text}");
     assert!(b.ok("list_parts", json!({"kind": "motor_driver"})).contains("VM: column +0, row +6"));
+}
+
+#[test]
+fn an_agent_can_describe_a_part_and_use_it() {
+    let mut b = bench(Template::Sensor);
+    assert!(b.ok("part_format", json!({})).contains("[[element]]"));
+    let e = b.no("create_file", json!({"path": "parts/soil.toml", "text": "name = \"Soil\"\nlegs = []"}));
+    assert!(e.contains("Line 2: a part has 1 to 64 legs"), "{e}");
+    // Only there, and only as a part. Other settings stay the user's.
+    for path in ["parts/x/soil.toml", "soil.toml", "platformio.toml"] {
+        b.no("create_file", json!({"path": path, "text": crate::own::EXAMPLE}));
+    }
+    b.ok("create_file", json!({"path": "parts/soil.toml", "text": crate::own::EXAMPLE}));
+    let all = b.ok("list_parts", json!({}));
+    assert!(all.contains("soil - Soil moisture sensor | from the project's file parts/soil.toml: Analog sensor"), "{all}");
+    assert!(b.ok("list_parts", json!({"kind": "soil"})).contains("AO: column +2, row +0"));
+    b.ok("change_circuit", json!({"steps": [
+        {"do": "add", "kind": "parts/soil", "as": "s"}, {"do": "set", "part": "s", "setting": "Moisture", "value": 70},
+        {"do": "wire", "from": "s.VCC", "to": "board.3V3"}, {"do": "wire", "from": "s.GND", "to": "board.GND"},
+    ]}));
+    let text = b.ok("read_circuit", json!({}));
+    assert!(text.contains("Soil moisture sensor, Moisture 70 %") && text.contains("soil"), "{text}");
+    let e = b.no("edit_file", json!({"path": "parts/soil.toml", "old": "\"GND\"]\nohms = 1000\n\n[[element]]", "new": "\"GND\"]\nohms = \"Rain\"\n\n[[element]]"}));
+    assert!(e.contains("nothing is called Rain"), "{e}");
+    b.ok("edit_file", json!({"path": "parts/soil.toml", "old": "\"AO\"]\n\n# Shown", "new": "\"AO\", \"DO\"]\n\n# Shown"}));
+    assert!(b.ok("read_circuit", json!({})).contains(".DO"));
 }
 
 fn uart_capture(text: &[u8]) -> Channels {

@@ -147,6 +147,17 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// What happens with an object by itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Traits {
+    /// When it begins, and when it ends.
+    makes: bool,
+    ends: bool,
+    /// A copy is only one of its bytes, for a new object and for one that is there.
+    copies: bool,
+    assigns: bool,
+}
+
 impl Gen {
     // ---- Names ----
 
@@ -335,6 +346,10 @@ impl Gen {
         }
         if self.around.iter().any(|n| **n == *name) {
             return fail(at, format!("Lambdas that use the variables around them, such as '{name}', are not available in the browser demo. Make it global or static."));
+        }
+        // Looking for a similar name is slow, and nobody reads that many mistakes.
+        if self.fails.len() >= 50 {
+            return fail(at, format!("'{name}' was not declared in this scope."));
         }
         let members = self.f.class.into_iter().flat_map(|c| self.classes[c as usize].fields.iter().map(|f| &f.name).chain(self.classes[c as usize].funcs.keys()));
         let names = self.f.vars.iter().map(|v| &v.name).chain(members).chain(self.globals.keys());
@@ -2279,14 +2294,33 @@ impl Gen {
         if let Some((e, _)) = self.t.array(ty) {
             return self.makes(e);
         }
-        let Some(c) = self.t.class(ty) else { return false };
-        let k = &self.classes[c as usize];
-        let field = |f: &super::r#gen::Field| !matches!(self.field_init(f), Init::None) || self.makes(f.ty);
-        !k.makers.is_empty() || k.tag.is_some() || k.fields.iter().any(field) || k.base.is_some_and(|b| self.class_makes(b))
+        self.t.class(ty).is_some_and(|c| self.class_makes(c))
     }
     fn class_makes(&self, c: u32) -> bool {
+        self.traits(c).makes
+    }
+    /// Looked up once for each class. Going through all the fields each time could take
+    /// forever, as each class may have several of the one before.
+    pub fn traits(&self, c: u32) -> Traits {
         let k = &self.classes[c as usize];
-        !k.makers.is_empty() || k.tag.is_some() || k.fields.iter().any(|f| !matches!(self.field_init(f), Init::None) || self.makes(f.ty)) || k.base.is_some_and(|b| self.class_makes(b))
+        if let Some(t) = k.traits.get() {
+            return t;
+        }
+        let base = k.base.map(|b| self.traits(b));
+        let simple = |assign: bool| {
+            self.copier(c, assign).is_none() && k.tag.is_none() && k.fields.iter().all(|f| self.simple_copy(f.ty, assign))
+                && base.is_none_or(|b| if assign { b.assigns } else { b.copies })
+        };
+        let t = Traits {
+            makes: !k.makers.is_empty() || k.tag.is_some() || k.fields.iter().any(|f| !matches!(self.field_init(f), Init::None) || self.makes(f.ty)) || base.is_some_and(|b| b.makes),
+            ends: k.ender.is_some() || k.fields.iter().any(|f| self.needs_end(f.ty)) || base.is_some_and(|b| b.ends),
+            copies: simple(false),
+            assigns: simple(true),
+        };
+        if self.t.classes[c as usize].complete {
+            k.traits.set(Some(t));
+        }
+        t
     }
     fn field_init<'a>(&self, f: &'a super::r#gen::Field) -> &'a Init {
         match &f.from.0.members[f.from.1].1 {
@@ -2302,8 +2336,7 @@ impl Gen {
         self.t.class(ty).is_some_and(|c| self.class_ends(c))
     }
     fn class_ends(&self, c: u32) -> bool {
-        let k = &self.classes[c as usize];
-        k.ender.is_some() || k.fields.iter().any(|f| self.needs_end(f.ty)) || k.base.is_some_and(|b| self.class_ends(b))
+        self.traits(c).ends
     }
     /// Whether a copy is only a copy of its bytes.
     fn simple_copy(&self, ty: Ty, assign: bool) -> bool {
@@ -2311,14 +2344,8 @@ impl Gen {
             return self.simple_copy(e, assign);
         }
         let Some(c) = self.t.class(ty) else { return true };
-        let k = &self.classes[c as usize];
-        if self.copier(c, assign).is_some() || k.tag.is_some() {
-            return false;
-        }
-        k.fields.iter().all(|f| self.simple_copy(f.ty, assign)) && k.base.is_none_or(|b| {
-            let base = &self.classes[b as usize];
-            self.copier(b, assign).is_none() && base.fields.iter().all(|f| self.simple_copy(f.ty, assign))
-        })
+        let t = self.traits(c);
+        if assign { t.assigns } else { t.copies }
     }
     /// The constructor or operator that the class itself has for a copy.
     fn copier(&self, c: u32, assign: bool) -> Option<usize> {

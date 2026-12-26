@@ -20,6 +20,7 @@ mod lex;
 mod memory;
 mod native;
 mod parse;
+pub mod part;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -145,6 +146,12 @@ fn defines(board: &Board) -> String {
 }
 
 fn compile(sources: &[(String, String)], board: &Board) -> Result<code::Program, Vec<Problem>> {
+    let library: Vec<(String, String)> = LIBRARY.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+    compile_with(sources, &defines(board), &library)
+}
+
+/// The first file of the library is always read.
+fn compile_with(sources: &[(String, String)], defines: &str, library: &[(String, String)]) -> Result<code::Program, Vec<Problem>> {
     // Headers come in when a file asks for them.
     let source = |n: &str| [".ino", ".cpp", ".cc", ".c"].iter().any(|e| n.to_ascii_lowercase().ends_with(e));
     let ino = |n: &str| n.to_ascii_lowercase().ends_with(".ino");
@@ -152,12 +159,14 @@ fn compile(sources: &[(String, String)], board: &Board) -> Result<code::Program,
     if own > 1000 || sources.iter().map(|s| s.1.len()).sum::<usize>() > 4 << 20 {
         return Err(vec![Problem { file: String::new(), line: 0, column: 0, message: format!("This sketch is too large for the browser demo. {NOT_HERE}") }]);
     }
-    let files: Vec<(String, String)> = sources.iter().cloned().chain(LIBRARY.iter().map(|(n, t)| (n.to_string(), t.to_string()))).collect();
+    let files: Vec<(String, String)> = sources.iter().cloned().chain(library.iter().cloned()).collect();
     let explain = |mut fails: Vec<Fail>| -> Vec<Problem> {
+        fails.truncate(1000);
+        let ends: Vec<u32> = files.iter().map(|f| f.1.lines().count() as u32).collect();
         for f in &mut fails {
             // Behind the last line there is nothing to mark.
-            if let Some((_, text)) = files.get(f.at.file as usize) {
-                f.at.line = f.at.line.min((text.lines().count() as u32).saturating_sub(1));
+            if let Some(lines) = ends.get(f.at.file as usize) {
+                f.at.line = f.at.line.min(lines.saturating_sub(1));
             }
         }
         fails.sort_by_key(|f| (f.at.file, f.at.line, f.at.column));
@@ -178,8 +187,7 @@ fn compile(sources: &[(String, String)], board: &Board) -> Result<code::Program,
         };
         return Err(vec![Problem { file: String::new(), line: 0, column: 0, message }]);
     }
-    let defines = defines(board);
-    let mut pre = lex::Preprocessor::new(&files, own, &defines);
+    let mut pre = lex::Preprocessor::new(&files, own, defines);
     let read = |pre: &mut lex::Preprocessor| -> R<bool> {
         pre.file(own, 1)?;
         // The Arduino builder adds this to .ino files.

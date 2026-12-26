@@ -1,0 +1,111 @@
+name = "PCF8574 port expander"
+about = "Eight more pins over I2C. High is weak, and low is strong"
+legs = ["VCC", "GND", "SDA", "SCL", "A0", "A1", "A2", "P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7"]
+reading = "P7 to P0: {Port >> 7 & 1}{Port >> 6 & 1}{Port >> 5 & 1}{Port >> 4 & 1} {Port >> 3 & 1}{Port >> 2 & 1}{Port >> 1 & 1}{Port & 1}"
+
+[power]
+plus = "VCC"
+minus = "GND"
+least = 2.5
+most = 6
+
+[i2c]
+address = "0x20 + (V(A0) > 1.5) + 2 * (V(A1) > 1.5) + 4 * (V(A2) > 1.5)"
+pullup = 10000
+# There is only one register, so nothing chooses it.
+pointer = 0
+
+# Written, it sets the pins. Read, it tells the level that they really have.
+[[i2c.register]]
+at = 0
+name = "Port"
+start = 0xFF
+value = "(V(P0) > V(VCC) / 2) + 2 * (V(P1) > V(VCC) / 2) + 4 * (V(P2) > V(VCC) / 2) + 8 * (V(P3) > V(VCC) / 2) + 16 * (V(P4) > V(VCC) / 2) + 32 * (V(P5) > V(VCC) / 2) + 64 * (V(P6) > V(VCC) / 2) + 128 * (V(P7) > V(VCC) / 2)"
+
+[[element]]
+kind = "resistor"
+legs = ["VCC", "P0"]
+ohms = "33k"
+
+[[element]]
+kind = "switch"
+legs = ["P0", "GND"]
+on = "not (Port >> 0 & 1)"
+ohms = 20
+
+[[element]]
+kind = "resistor"
+legs = ["VCC", "P1"]
+ohms = "33k"
+
+[[element]]
+kind = "switch"
+legs = ["P1", "GND"]
+on = "not (Port >> 1 & 1)"
+ohms = 20
+
+[[element]]
+kind = "resistor"
+legs = ["VCC", "P2"]
+ohms = "33k"
+
+[[element]]
+kind = "switch"
+legs = ["P2", "GND"]
+on = "not (Port >> 2 & 1)"
+ohms = 20
+
+[[element]]
+kind = "resistor"
+legs = ["VCC", "P3"]
+ohms = "33k"
+
+[[element]]
+kind = "switch"
+legs = ["P3", "GND"]
+on = "not (Port >> 3 & 1)"
+ohms = 20
+
+[[element]]
+kind = "resistor"
+legs = ["VCC", "P4"]
+ohms = "33k"
+
+[[element]]
+kind = "switch"
+legs = ["P4", "GND"]
+on = "not (Port >> 4 & 1)"
+ohms = 20
+
+[[element]]
+kind = "resistor"
+legs = ["VCC", "P5"]
+ohms = "33k"
+
+[[element]]
+kind = "switch"
+legs = ["P5", "GND"]
+on = "not (Port >> 5 & 1)"
+ohms = 20
+
+[[element]]
+kind = "resistor"
+legs = ["VCC", "P6"]
+ohms = "33k"
+
+[[element]]
+kind = "switch"
+legs = ["P6", "GND"]
+on = "not (Port >> 6 & 1)"
+ohms = 20
+
+[[element]]
+kind = "resistor"
+legs = ["VCC", "P7"]
+ohms = "33k"
+
+[[element]]
+kind = "switch"
+legs = ["P7", "GND"]
+on = "not (Port >> 7 & 1)"
+ohms = 20
