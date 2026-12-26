@@ -43,6 +43,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("Preferences.h", include_str!("../sim/Preferences.h")),
     ("EEPROM.h", include_str!("../sim/EEPROM.h")),
     ("Ticker.h", include_str!("../sim/Ticker.h")),
+    ("binary.h", include_str!("../sim/binary.h")),
     ("pgmspace.h", include_str!("../sim/pgmspace.h")),
     ("esp_err.h", include_str!("../sim/esp_err.h")),
     ("esp_idf_version.h", include_str!("../sim/esp_idf_version.h")),
@@ -69,6 +70,12 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("libraries/Adafruit_Sensor.h", include_str!("../sim/libraries/Adafruit_Sensor.h")),
     ("libraries/Adafruit_MPU6050.h", include_str!("../sim/libraries/Adafruit_MPU6050.h")),
     ("libraries/Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
+    ("libraries/solder_laser.h", include_str!("../sim/libraries/solder_laser.h")),
+    ("libraries/VL53L0X.h", include_str!("../sim/libraries/VL53L0X.h")),
+    ("libraries/Adafruit_VL53L0X.h", include_str!("../sim/libraries/Adafruit_VL53L0X.h")),
+    ("libraries/SolderLcd.h", include_str!("../sim/libraries/SolderLcd.h")),
+    ("libraries/LiquidCrystal.h", include_str!("../sim/libraries/LiquidCrystal.h")),
+    ("libraries/LiquidCrystal_I2C.h", include_str!("../sim/libraries/LiquidCrystal_I2C.h")),
     ("spi.inc", include_str!("../sim/spi.inc")),
     ("timers.inc", include_str!("../sim/timers.inc")),
     ("more.inc", include_str!("../sim/more.inc")),
@@ -569,7 +576,11 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             pins.held.clone()
         };
         let (mut frame, sensed) = world.step(&held, TICK.as_secs_f64());
-        bus.lock().unwrap().follow(&mut frame, TICK.as_secs_f64());
+        {
+            let mut bus = bus.lock().unwrap();
+            bus.follow(&mut frame, TICK.as_secs_f64());
+            world.hold_low(bus.low());
+        }
         recorder.feed(world);
         let mut moved: Vec<u8> = Vec::new();
         for (g, v) in sensed.gpio {
@@ -647,7 +658,11 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             let mut pins = shared_pins.lock().unwrap();
             pins.shine(world);
             let (mut frame, sensed) = world.step(&pins.held, 1e-6);
-            bus.lock().unwrap().follow(&mut frame, 1e-6);
+            {
+                let mut bus = bus.lock().unwrap();
+                bus.follow(&mut frame, 1e-6);
+                world.hold_low(bus.low());
+            }
             late.extend(sensed.encoders);
             frame.pins = frame.gpio.keys().map(|g| (*g, pins.activity(*g, levels.get(g) == Some(&true)))).collect();
             drop(pins);
@@ -877,7 +892,6 @@ pub(crate) mod tests {
         crate::telemetry::parse(l).into_iter().find(|f| f.0 == name).map_or(f64::NAN, |f| f.1)
     }
 
-    /// The promise ROADMAP.md relies on: physics can be replaced from outside.
     /// A sketch with these parts on the board. Wires are (part, leg, part, leg), part 0 being the board.
     fn wired(source: &str, parts: &[(crate::circuit::Kind, f64)], wires: &[(usize, &str, usize, &str)]) -> (Rig, Vec<u32>) {
         let mut r = launch(Template::Blink, "esp32-devkit-v1", Some(source));
@@ -955,6 +969,77 @@ pub(crate) mod tests {
         }
     }
 
+    /// The same on a display with an I2C board as `lcd`, and on one that is wired to pins as `wired`.
+    pub(crate) const TEXTS: &str = r#"
+#include <LiquidCrystal_I2C.h>
+#include <LiquidCrystal.h>
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+LiquidCrystal wired(16, 17, 18, 19, 23, 25);
+byte heart[8] = {B00000, B01010, B11111, B11111, B01110, B00100, B00000, B00000};
+void show(SolderLcd &d) {
+  d.createChar(1, heart);
+  d.clear();
+  d.print("lost");
+  d.clear();
+  d.setCursor(0, 0);
+  d.print("Hello, ");
+  d.write(1);
+  d.setCursor(3, 1);
+  d.print(23.456, 1);
+  d.write(0xDF);
+  d.print('C');
+  d.cursor();
+  d.scrollDisplayRight();
+}
+void setup() {
+  Serial.begin(115200);
+  lcd.init();
+  lcd.backlight();
+  wired.begin(16, 2);
+  show(lcd);
+  show(wired);
+  Serial.println("shown");
+  delay(400);
+  lcd.noBacklight();
+  wired.noDisplay();
+  Serial.println("off");
+}
+void loop() { delay(10); }
+"#;
+    pub(crate) const TEXT_WIRES: &[(usize, &str, usize, &str)] = &[
+        (1, "VCC", 0, "3V3"), (1, "GND", 0, "GND"), (1, "SDA", 0, "GPIO21"), (1, "SCL", 0, "GPIO22"),
+        (2, "VSS", 0, "GND"), (2, "VDD", 0, "5V"), (2, "V0", 0, "GND"), (2, "RW", 0, "GND"), (2, "RS", 0, "GPIO16"), (2, "E", 0, "GPIO17"),
+        (2, "D4", 0, "GPIO18"), (2, "D5", 0, "GPIO19"), (2, "D6", 0, "GPIO23"), (2, "D7", 0, "GPIO25"), (2, "A", 0, "5V"), (2, "K", 0, "GND"),
+    ];
+    /// What both displays show after `shown`.
+    pub(crate) fn check_texts(f: &Frame, ids: &[u32]) {
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+        for id in &ids[1..] {
+            let t = &f.texts[id];
+            assert_eq!(t.lines(), [" Hello, ①       ", "    23.5°C      "]);
+            assert_eq!((t.own[1], t.cursor), ([0, 10, 31, 31, 14, 4, 0, 0], Some(16 + 10)));
+        }
+        let state = |i: usize| f.parts[&ids[i]].reading(f_kind(i)).unwrap();
+        assert_eq!((state(1).as_str(), state(2).as_str()), ("contrast 45%, light on", "contrast 100%, light on"));
+    }
+    fn f_kind(i: usize) -> crate::circuit::Kind {
+        if i == 1 { crate::circuit::Kind::LcdI2c } else { crate::circuit::Kind::Lcd }
+    }
+
+    #[test]
+    fn text_displays_show_what_the_libraries_send() {
+        let (r, ids) = wired(TEXTS, &[(f_kind(1), 90.), (f_kind(2), 0.)], TEXT_WIRES);
+        let after = |line: &str| {
+            r.line(line, |l| l == line);
+            (0..4).for_each(|_| r.until("a frame", |e| matches!(e, Event::Frame(_)).then_some(())));
+            r.until("a frame", |e| if let Event::Frame(f) = e { Some(f.clone()) } else { None })
+        };
+        check_texts(&after("shown"), &ids);
+        let f = after("off");
+        assert_eq!((f.texts[&ids[1]].light, f.texts[&ids[2]].lines()[0].trim()), (0., ""));
+        assert!(f.texts[&ids[1]].lines()[0].contains("Hello") && f.texts[&ids[2]].light > 0.9);
+    }
+
     /// Gives two laser sensors their own addresses as fast as it can, then measures with both.
     pub(crate) const LASERS: &str = r#"
 #include <Arduino.h>
@@ -998,10 +1083,70 @@ void loop() {
         (2, "VIN", 0, "3V3"), (2, "GND", 0, "GND"), (2, "SDA", 0, "GPIO21"), (2, "SCL", 0, "GPIO22"), (2, "XSHUT", 0, "GPIO17"),
     ];
 
+    /// Pololu's names for the first sensor and Adafruit's for the second, with Solder's own
+    /// versions of both. The first one tells by its interrupt pin.
+    pub(crate) const LASER_LIBRARIES: &str = r#"
+#include <Arduino.h>
+#include <Wire.h>
+#include <VL53L0X.h>
+#include <Adafruit_VL53L0X.h>
+VL53L0X near;
+Adafruit_VL53L0X far = Adafruit_VL53L0X();
+volatile int told = 0;
+void IRAM_ATTR tell() { told = told + 1; }
+void setup() {
+  Serial.begin(115200);
+  Wire.begin(21, 22);
+  for (int pin : {16, 17}) { pinMode(pin, OUTPUT); digitalWrite(pin, LOW); }
+  delay(20);
+  digitalWrite(16, HIGH);
+  delay(20);
+  bool ok = near.init();
+  near.setAddress(0x30);
+  near.setTimeout(500);
+  digitalWrite(17, HIGH);
+  delay(20);
+  ok = far.begin(0x31) && ok;
+  ok = near.setMeasurementTimingBudget(50000) && ok;
+  int whole = near.getMeasurementTimingBudget();
+  ok = near.setVcselPulsePeriod(VL53L0X::VcselPeriodPreRange, 18) && ok;
+  int same = near.getMeasurementTimingBudget();
+  Serial.printf("begin %d %d %d\n", ok, abs(whole - 50000) < 200, abs(same - 50000) < 200);
+  Serial.printf("wrong %d %d\n", near.setMeasurementTimingBudget(10000), near.setVcselPulsePeriod(VL53L0X::VcselPeriodFinalRange, 18));
+  far.configSensor(Adafruit_VL53L0X::VL53L0X_SENSE_LONG_RANGE);
+  pinMode(23, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(23), tell, FALLING);
+  near.startContinuous(100);
+}
+void loop() {
+  static int seen = 0;
+  if (told == seen) return;
+  seen = told;
+  int mm = near.readRangeContinuousMillimeters();
+  VL53L0X_RangingMeasurementData_t data;
+  far.rangingTest(&data, false);
+  Serial.printf("near %d late %d far %d status %d\n", mm, near.timeoutOccurred(), data.RangeMilliMeter, data.RangeStatus);
+}
+"#;
+
+    #[test]
+    fn own_laser_libraries_measure_and_tell_by_the_interrupt_pin() {
+        use crate::circuit::Kind::LaserSensor;
+        let wires = [&LASER_WIRES[..], &[(1, "GPIO1", 0, "GPIO23")]].concat();
+        let (mut r, ids) = wired(LASER_LIBRARIES, &[(LaserSensor, 321.), (LaserSensor, 1900.)], &wires);
+        r.change(|c| ids[1..].iter().for_each(|id| c.part_mut(*id).unwrap().set_dial(2, 0.)));
+        r.line("the beginning", |l| l == "begin 1 1 1");
+        r.line("what does not go", |l| l == "wrong 0 0");
+        r.line("both", |l| l == "near 321 late 0 far 1900 status 0");
+        r.change(|c| c.part_mut(ids[2]).unwrap().value = 2400.);
+        r.line("one out of reach", |l| l == "near 321 late 0 far 8190 status 4");
+    }
+
     #[test]
     fn two_laser_sensors_measure_on_one_bus() {
         use crate::circuit::Kind::LaserSensor;
         let (mut r, ids) = wired(LASERS, &[(LaserSensor, 456.), (LaserSensor, 1500.)], &LASER_WIRES);
+        r.change(|c| ids[1..].iter().for_each(|id| c.part_mut(*id).unwrap().set_dial(2, 0.)));
         r.line("both", |l| l.starts_with("a 456 b 8190 model ee"));
         r.line("the time they take", |l| l.ends_with("in time"));
         r.change(|c| c.part_mut(ids[2]).unwrap().value = 77.);
@@ -1140,6 +1285,7 @@ void loop() {
         assert_eq!(*said.lock().unwrap(), [n, n, n, 3, 4]);
     }
 
+    /// The promise ROADMAP.md relies on: physics can be replaced from outside.
     #[test]
     fn another_engine_can_take_over() {
         /// Puts half of the voltage driven on pin 25 on pin 34.

@@ -186,7 +186,7 @@ The simulator compiles the real source of the libraries that your sketch include
 
 The first run takes longer, up to a minute with a big library. After that only what you change is compiled again.
 
-These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, FastLED, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. So were the VL53L0X libraries of Pololu and Adafruit, with the sensor in the circuit.
+These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, FastLED, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. So were the VL53L0X libraries of Pololu and Adafruit, with the sensor in the circuit, and for text displays LiquidCrystal, LiquidCrystal_I2C, LiquidCrystal_PCF8574 and hd44780.
 
 - A library that writes to the pins' registers works, but the circuit only sees the result at its next call of an Arduino function. Very short pulses made that way are lost, and Solder says so once.
 - `build_flags` in `platformio.ini` are not used.
@@ -206,7 +206,7 @@ Power line sensors from 3V3, since their outputs reach as high as their supply.
 - **NEMA 17** needs a stepper driver, an A4988 or DRV8825, with its own supply at VMOT. One coil goes to 1A and 1B, the other to 2A and 2B. MS1 to MS3 choose smaller steps, as on the real boards. Solder tells you what a driver is missing: RST left open, a sleeping DRV8825, too little voltage or no capacitor.
 - **28BYJ-48** comes with its ULN2003 driver on IN1 to IN4. A turn of its shaft is 2048 full steps. The Stepper and AccelStepper libraries want its pins in the order IN1, IN3, IN2, IN4.
 
-The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too. Wire STEP, DIR and IN1 to IN4 straight to pins of the ESP32: the simulator does not follow them through other parts.
+The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too. STEP, DIR and IN1 to IN4 may also come through a resistor or the level shifter 74AHCT125, but not through other chips.
 
 ### LED strips
 
@@ -232,14 +232,30 @@ Shift registers follow every edge of the sketch. Everything else follows in step
 
 ### Laser distance sensors
 
-The VL53L0X measures how far away something is, in millimetres. "Distance" and "Reflection" are what stands in front of it, and you change both while the sketch runs: 88 % is white paper, 17 % a dark grey.
+The VL53L0X measures how far away something is, in millimetres. "Distance" and "Reflection" are what stands in front of it, and you change both while the sketch runs: 88 % is white paper, 17 % a dark grey. "Noise" is how much the readings scatter, 0 % being exact.
 
 - **Wiring:** VIN to 3V3, GND to GND, and SDA and SCL as for any I2C part. The board pulls both lines up to VIN, so do not power it from 5 V.
 - **Reach:** about 1.2 m, or 0.8 m for the dark grey. The long range settings of the libraries reach 2.2 m. Beyond that the sensor says 8190.
 - **Time:** a measurement takes as long as the timing budget that the sketch sets, 33 ms at first. Single, continuous and timed measurements work.
 - **Several sensors on one bus:** all start at address 0x29. Wire XSHUT of each to its own GPIO. Hold them off with LOW, then let one after the other go on and give it its address with `setAddress`. A sensor that goes off forgets its address. Solder tells you when two answer at once.
+- **Interrupt pin:** GPIO1 goes low when a measurement is ready, up to 20 ms late, and stays low until the sketch takes the result. Use it with `attachInterrupt` and `FALLING`.
+- **Libraries:** Pololu's VL53L0X and Adafruit_VL53L0X. Without them in the project, and in the demo on the web page, Solder uses its own short versions, which have the usual functions.
 
-Readings are exact: the simulated sensor has no noise, does not see sunlight or a window in front of it, and measures well below 3 cm where a real one does not. The strength of the signal is only a rough guide. Its interrupt pin, GPIO1, is not simulated. Adafruit's `readRange` and `rangingTest` only look 200 times for a result, so with a long timing budget, as in the library's high accuracy setting, they give up with an error. In the simulator that is after about 130 ms, or 35 ms with the bus at 400 kHz. `startRange` and `isRangeComplete` wait as long as it takes.
+Readings scatter by about half of what the data sheet allows, which counts the differences between sensors too: some 2 % at 1.2 m on white, more on dark targets and less with a longer timing budget. The simulated sensor does not see sunlight or a window in front of it, and measures well below 3 cm where a real one does not. The strength of the signal is only a rough guide. In Adafruit's real library, `readRange` and `rangingTest` only look 200 times for a result, so with a long timing budget, as in the library's high accuracy setting, they give up with an error. In the simulator that is after about 130 ms, or 35 ms with the bus at 400 kHz. `startRange` and `isRangeComplete` wait as long as it takes.
+
+### Text displays
+
+LCDs with the HD44780 controller, with 16x2 or 20x4 characters. Solder has them with an I2C board on the back, which needs two pins of the ESP32, and without one, which needs six.
+
+- **With I2C:** SDA and SCL as for any I2C part, and `LiquidCrystal_I2C lcd(0x27, 16, 2);`. The address is 0x27 or 0x3F, which you choose as the model. Solder tells you when the sketch writes to the wrong one. "Contrast" is the screw on the back.
+- **Without:** VDD to 5V, VSS and RW to GND, and RS, E and D4 to D7 to six pins, in that order in `LiquidCrystal lcd(rs, e, d4, d5, d6, d7);`. V0 sets the contrast: wire it to GND, or to the middle leg of a potentiometer between 5V and GND. A and K are the light.
+- **3.3 V or 5 V:** most of these displays are made for 5 V, and at 3.3 V their text is pale. But the I2C board pulls SDA and SCL up to its supply, which is too much for the ESP32 at 5 V. Put a level shifter for I2C in between, or use 3V3 if you can read yours with that. Solder has no such level shifter as a part, so its warning stays in the simulation.
+- **What you see:** the text with its cursor and your own characters, dot by dot. A display that has power but was never set up shows a row of blocks, as a real one does.
+- **In the terminal:** Alt+D shows the display, and `solder-cli simulate --seconds 5` prints its text at the end. Your own characters are ⓪ to ⑦ there, with their dots below.
+
+The libraries LiquidCrystal and LiquidCrystal_I2C work, and Solder has its own version of both for when they are not installed. The display knows no UTF-8: write the degree sign as `lcd.print((char)223)`.
+
+Not simulated: the time that the display needs for each order. A sketch that does not wait long enough works here and may fail on a real one. Wire RS, E and the data lines straight to pins of the ESP32 or through a 74AHCT125: the simulator does not follow them through a shift register.
 
 ### Displays and motion sensors
 
@@ -528,7 +544,7 @@ The [demo](https://vanedaltro.github.io/robo-editor/demo/) is the desktop app co
 
 A web page has no C++ compiler, so there a small interpreter in `crates/core/src/sketch.rs` runs the sketch. The desktop app does not use it.
 
-- **It knows** classes, structs, pointers, lambdas without captures and several source files; `String`, `Serial`, pins, PWM, interrupts, `pulseIn`, servos and I2C; the Adafruit libraries for the SSD1306 display and the MPU6050 motion sensor; and FreeRTOS tasks and queues.
+- **It knows** classes, structs, pointers, lambdas without captures and several source files; `String`, `Serial`, pins, PWM, interrupts, `pulseIn`, servos and I2C; the Adafruit libraries for the SSD1306 display and the MPU6050 motion sensor; LiquidCrystal and LiquidCrystal_I2C; and FreeRTOS tasks and queues.
 - **It does not know** templates, `std::` containers, exceptions, WiFi, hardware timers, sleep and other libraries. It names the line that uses one, before the sketch starts. The demo therefore leaves out the "WiFi switch" project.
 - **Left out:** building, uploading, serial ports, debugging, clangd, assistants, the second ESP32 and Rust projects.
 - **Nothing is kept.** Reloading the page starts again.

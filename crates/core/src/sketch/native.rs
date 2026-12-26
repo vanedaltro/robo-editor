@@ -2,7 +2,7 @@
 //! are in `lib`, each with its name here in brackets.
 
 use super::code::FUNCTIONS;
-use super::font::FONT;
+use crate::font::FONT;
 use super::hw::valid;
 use super::memory::{Crash, Memory};
 use super::text;

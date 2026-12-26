@@ -25,6 +25,11 @@ impl Buses {
         self.spi.restart();
     }
 
+    /// See [`crate::engine::Engine::hold_low`].
+    pub fn low(&self) -> Vec<u32> {
+        self.i2c.low()
+    }
+
     /// Follows the engine by one step, through the voltages in its frame.
     pub fn follow(&mut self, frame: &mut Frame, dt: f64) {
         self.i2c.follow(frame, dt);

@@ -49,6 +49,8 @@ pub enum Kind {
     Gates,
     ShiftRegister,
     LaserSensor,
+    LcdI2c,
+    Lcd,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -73,6 +75,8 @@ pub enum Device {
     /// Volts out, how much more it needs at its input, the most it takes there, and its most amps.
     Regulator { volts: f64, drop: f64, most: f64, amps: f64 },
     Logic(Chip),
+    /// A text display, with its address if it has an I2C board on its back.
+    Text { columns: u8, rows: u8, address: Option<u8> },
 }
 
 #[derive(Debug)]
@@ -123,10 +127,16 @@ const MOVES: &[Value] = &[
 const THRESHOLD: &[Value] = &[Value { label: "Threshold", unit: "%", min: 5., max: 95., default: 50., live: true }];
 /// No width means no line, and a wide one is a crossing.
 const LINE_WIDTH: &[Value] = &[Value { label: "Line width", unit: "mm", min: 0., max: 90., default: 19., live: true }];
-/// White paper, unless it is changed.
-const REFLECTION: &[Value] = &[Value { label: "Reflection", unit: "%", min: 3., max: 100., default: 88., live: true }];
+/// White paper, unless it is changed, and how much of the usual noise a laser sensor has.
+const TARGET: &[Value] = &[
+    Value { label: "Reflection", unit: "%", min: 3., max: 100., default: 88., live: true },
+    Value { label: "Noise", unit: "%", min: 0., max: 300., default: 100., live: true },
+];
 const TWO: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 4, 0)];
 const THREE: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 1, 0), ("3", 2, 0)];
+/// Boards of text displays with two rows, and with four.
+const LCD: (f32, f32, f32, f32) = (-3., -14.7, 28.5, -0.5);
+const LARGE_LCD: (f32, f32, f32, f32) = (-3., -24.1, 35.6, -0.5);
 const LEGGED: (f32, f32, f32, f32) = (-0.6, -2.6, 2.6, -0.5);
 
 macro_rules! spec {
@@ -162,6 +172,19 @@ pub static SPECS: &[Spec] = &[
         (-3.9, -9.4, 6.9, -0.5), &[
         m("Address 0x3C", &[], Device::I2c { address: 0x3c }),
         m("Address 0x3D", &[], Device::I2c { address: 0x3d }),
+    ], None),
+    spec!(LcdI2c, "LCD text display with I2C", "Lights and sound", &[("GND", 0, 0), ("VCC", 1, 0), ("SDA", 2, 0), ("SCL", 3, 0)], LCD, &[
+        m("16x2, address 0x27", &[], Device::Text { columns: 16, rows: 2, address: Some(0x27) }),
+        m("16x2, address 0x3F", &[], Device::Text { columns: 16, rows: 2, address: Some(0x3f) }),
+        m("20x4, address 0x27", &[], Device::Text { columns: 20, rows: 4, address: Some(0x27) }),
+        m("20x4, address 0x3F", &[], Device::Text { columns: 20, rows: 4, address: Some(0x3f) }),
+    ], v("Contrast", "%", 0., 100., 90., true)),
+    spec!(Lcd, "LCD text display", "Lights and sound", &[
+        ("VSS", 0, 0), ("VDD", 1, 0), ("V0", 2, 0), ("RS", 3, 0), ("RW", 4, 0), ("E", 5, 0), ("D0", 6, 0), ("D1", 7, 0),
+        ("D2", 8, 0), ("D3", 9, 0), ("D4", 10, 0), ("D5", 11, 0), ("D6", 12, 0), ("D7", 13, 0), ("A", 14, 0), ("K", 15, 0),
+    ], LCD, &[
+        m("16x2", &[], Device::Text { columns: 16, rows: 2, address: None }),
+        m("20x4", &[], Device::Text { columns: 20, rows: 4, address: None }),
     ], None),
     spec!(Tft, "Colour display ST7735", "Lights and sound",
         &[("GND", 0, 0), ("VCC", 1, 0), ("SCK", 2, 0), ("MOSI", 3, 0), ("RES", 4, 0), ("DC", 5, 0), ("CS", 6, 0), ("BLK", 7, 0)],
@@ -289,7 +312,7 @@ impl Kind {
             Kind::MotionSensor => MOVES,
             Kind::LineSensor => THRESHOLD,
             Kind::LineArray => LINE_WIDTH,
-            Kind::LaserSensor => REFLECTION,
+            Kind::LaserSensor => TARGET,
             _ => &[],
         }
     }
@@ -371,6 +394,11 @@ impl Part {
 
     pub fn device(&self) -> Device {
         self.model().map_or(Device::None, |m| m.device)
+    }
+
+    /// Outline before rotation. Text displays come in two sizes.
+    pub fn body(&self) -> (f32, f32, f32, f32) {
+        if matches!(self.device(), Device::Text { rows: 4, .. }) { LARGE_LCD } else { self.kind.spec().body }
     }
 
     /// Everything that can be changed while the circuit runs, with its setting.
@@ -463,7 +491,7 @@ impl Part {
     pub fn bounds(&self, board: &Board) -> (f32, f32, f32, f32) {
         let (l, t, r, b) = match self.kind {
             Kind::Board => (-1.2, -0.7, board.left.len() as f32 + 0.2, board_width(board) as f32 + 0.7),
-            _ => self.kind.spec().body,
+            _ => self.body(),
         };
         let turn = |x: f32, y: f32| match self.turns % 4 {
             0 => (x, y),

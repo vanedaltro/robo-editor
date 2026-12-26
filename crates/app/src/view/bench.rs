@@ -15,6 +15,7 @@ use solder_core::board::{Board, Led as BoardLed, Pad};
 use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, SPECS, WIRE_COLORS, board_pad, board_width};
 use solder_core::engine::PartState;
 use solder_core::i2c::Screen;
+use solder_core::lcd::Text;
 use solder_core::scope::Point as Probe;
 use solder_core::spi::Picture;
 use std::f32::consts::{PI, TAU};
@@ -146,6 +147,8 @@ struct Live {
     picture: Option<Arc<Picture>>,
     /// The colours of an LED strip.
     strip: Option<Arc<Vec<u32>>>,
+    /// What a text display shows.
+    text: Option<Arc<Text>>,
 }
 
 const LEAD: u32 = 0xaab2b5;
@@ -162,7 +165,7 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
     match part.kind {
         Kind::Led | Kind::Capacitor | Kind::Button | Kind::Potentiometer | Kind::LightSensor | Kind::Buzzer
         | Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Ultrasonic
-        | Kind::Oled | Kind::MotionSensor | Kind::LaserSensor | Kind::Tft | Kind::Regulator | Kind::LineSensor | Kind::LineArray | Kind::LedStrip => {
+        | Kind::Oled | Kind::MotionSensor | Kind::LaserSensor | Kind::Tft | Kind::Regulator | Kind::LineSensor | Kind::LineArray | Kind::LedStrip | Kind::LcdI2c | Kind::Lcd => {
             for (_, x, y) in part.kind.spec().terminals {
                 pen.line(&[(*x as f32, *y as f32), (*x as f32, *y as f32 - 0.9)], 0.16, lead);
             }
@@ -390,6 +393,22 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 }
             }
         }
+        Kind::LcdI2c | Kind::Lcd => {
+            let (l, t, r, b) = part.body();
+            pen.rect(l, t, r, b, 0.3, hex(0x2f7a45));
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), *name);
+            }
+            // The metal frame around the glass.
+            pen.rect(l + 0.8, t + 1.4, r - 0.8, b - 1.9, 0.15, hex(INK));
+            let Device::Text { columns, rows, .. } = part.device() else { return };
+            let (l, t, r, b) = (l + 2., t + 2.5, r - 2., b - 3.);
+            let glass = |text: &Text| hex(text.colours()[0]);
+            pen.rect(l, t, r, b, 0.1, live.text.as_deref().map_or(hex(0x5d6a45), glass));
+            if let Some(text) = &live.text {
+                draw_text(pen, text, (l + 0.5, t + 0.4, r - 0.5, b - 0.4), (columns as f32, rows as f32));
+            }
+        }
         Kind::LedStrip => {
             let (l, t, r, b) = part.kind.spec().body;
             let leds = part.value.round().max(1.) as usize;
@@ -608,9 +627,41 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
         }
     }
     if s.burnt {
-        let (l, t, r, b) = part.kind.spec().body;
+        let (l, t, r, b) = part.body();
         pen.line(&[(l, t), (r, b)], 0.25, hex(0xe5534b));
         pen.line(&[(l, b), (r, t)], 0.25, hex(0xe5534b));
+    }
+}
+
+/// The characters of a text display, dot by dot. Between two characters is the room of one dot.
+fn draw_text(pen: &mut Pen, text: &Text, (l, t, r, b): (f32, f32, f32, f32), (columns, rows): (f32, f32)) {
+    let (wide, high) = ((r - l) / (columns * 6. - 1.), (b - t) / (rows * 9. - 1.));
+    let ink = hex(text.colours()[1]);
+    for cell in 0..text.cells.len() {
+        let (x, y) = (l + (cell % text.columns) as f32 * 6. * wide, t + (cell / text.columns) as f32 * 9. * high);
+        if text.haze > 0. {
+            pen.rect(x, y, x + 5. * wide, y + 8. * high, 0., ink.opacity(text.haze));
+        }
+        let dots = match text.dots(cell) {
+            Ok(dots) if text.ink > 0. => dots,
+            Err(letter) if text.ink > 0. => {
+                pen.text((x + 2.5 * wide, y + 4. * high), 7. * high, ink, letter.to_string());
+                continue;
+            }
+            _ => continue,
+        };
+        for (i, row) in dots.iter().enumerate().filter(|d| *d.1 != 0) {
+            let y = y + i as f32 * high;
+            // Neighbouring dots as one, which draws faster.
+            let mut x0 = 0;
+            while x0 < 5 {
+                let n = (x0..5).take_while(|x| row >> (4 - x) & 1 == 1).count();
+                if n > 0 {
+                    pen.rect(x + x0 as f32 * wide, y, x + (x0 + n) as f32 * wide, y + high * 0.94, 0., ink);
+                }
+                x0 += n + 1;
+            }
+        }
     }
 }
 
@@ -682,6 +733,7 @@ fn live_of(b: &Bench, p: &Part) -> Live {
         screen: b.frame.as_ref().and_then(|f| f.screens.get(&p.id)).cloned(),
         picture: b.frame.as_ref().and_then(|f| f.pictures.get(&p.id)).cloned(),
         strip: b.frame.as_ref().and_then(|f| f.strips.get(&p.id)).cloned(),
+        text: b.frame.as_ref().and_then(|f| f.texts.get(&p.id)).cloned(),
     }
 }
 

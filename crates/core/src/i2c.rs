@@ -14,9 +14,11 @@ use crate::check::{Pads, pads};
 use crate::clock::Instant;
 use crate::circuit::{Circuit, Device, Kind, Nets, Part};
 use crate::engine::{Frame, Pin};
+use crate::lcd::Backpack;
 use mpu6050::Mpu6050;
 use ssd1306::Ssd1306;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use vl53l0x::Vl53l0x;
 
 /// `Wire.endTransmission` results.
@@ -35,6 +37,7 @@ enum Chip {
     Oled(Ssd1306),
     Motion(Mpu6050),
     Laser(Vl53l0x),
+    Text(Backpack),
 }
 
 struct Module {
@@ -51,6 +54,8 @@ struct Module {
     powered: bool,
     /// It has a supply, whether it is switched off or not.
     fed: bool,
+    /// Columns and rows of a text display.
+    size: (u8, u8),
     chip: Chip,
 }
 
@@ -77,6 +82,7 @@ fn net(p: &Part, name: &str, nets: &Nets, board: &Board) -> usize {
 pub fn address(p: &Part, nets: &Nets, pads: &Pads, board: &Board) -> Option<u8> {
     match (p.kind, p.device()) {
         (_, Device::I2c { address }) => Some(address),
+        (_, Device::Text { address, .. }) => address,
         (Kind::MotionSensor, _) => {
             let select = net(p, "AD0", nets, board);
             let high = select == net(p, "VCC", nets, board) || [pads.v3, pads.v5].contains(&Some(select));
@@ -107,14 +113,16 @@ impl Bus {
             let (powered, fed, mut chip) = match kept {
                 Some(m) => (m.powered, m.fed, m.chip),
                 None if p.kind == Kind::Oled => (false, false, Chip::Oled(Ssd1306::new())),
-                None if p.kind == Kind::LaserSensor => (false, false, Chip::Laser(Vl53l0x::new())),
+                None if p.kind == Kind::LaserSensor => (false, false, Chip::Laser(Vl53l0x::new(p.id))),
+                None if p.kind == Kind::LcdI2c => (false, false, Chip::Text(Backpack::new())),
                 None => (false, false, Chip::Motion(Mpu6050::new())),
             };
             let dial = |i: usize| p.dials().get(i).map_or(0., |d| d.1);
             match &mut chip {
                 Chip::Oled(_) => {}
                 Chip::Motion(m) => m.motion.aim(dial(0), dial(1), dial(2), dial(3) / 100.),
-                Chip::Laser(m) => m.aim(dial(0), dial(1) / 100.),
+                Chip::Laser(m) => m.aim(dial(0), dial(1) / 100., dial(2) / 100.),
+                Chip::Text(m) => m.contrast = dial(0) / 100.,
             }
             let at = |name| net(p, name, &nets, self.board);
             let gpio = |leg: usize| self.pads.gpio.iter().find(|(_, n)| **n == leg).map(|(g, _)| *g);
@@ -128,6 +136,7 @@ impl Bus {
                 shut: gpio(at("XSHUT")),
                 powered,
                 fed,
+                size: if let Device::Text { columns, rows, .. } = p.device() { (columns, rows) } else { (0, 0) },
                 chip,
             });
         }
@@ -136,6 +145,11 @@ impl Bus {
     /// The board restarts and lets go of its pins. The parts keep their power, and their registers.
     pub fn restart(&mut self) {
         self.driven.clear();
+        for m in &mut self.modules {
+            if let Chip::Text(c) = &mut m.chip {
+                (c.missed, c.heard) = (None, false);
+            }
+        }
     }
 
     /// Takes what the sketch does with a pin at once. It may switch a part off and talk to
@@ -184,6 +198,7 @@ impl Bus {
                     Chip::Oled(c) => *c = Ssd1306::new(),
                     Chip::Motion(c) => c.reset(),
                     Chip::Laser(c) => c.reset(),
+                    Chip::Text(c) => c.reset(),
                 }
             }
             m.powered = powered;
@@ -202,12 +217,23 @@ impl Bus {
                     c.advance(now);
                     state.level = if !powered { 0. } else if c.measuring() { 1. } else { 0.5 };
                 }
+                Chip::Text(c) if powered => {
+                    c.pass(dt);
+                    let text = c.text(m.size, state.volts as f64);
+                    (state.level, state.angle) = (text.light, if c.ready() { text.ink } else { -1. });
+                    frame.texts.insert(m.part, Arc::new(text));
+                }
+                Chip::Text(_) => {}
+            }
+            if let (Chip::Text(Backpack { heard: false, missed: Some(at), .. }), true) = (&m.chip, powered) {
+                frame.alerts.push((m.part, format!("The sketch writes to address 0x{at:02X}, and this display has 0x{:02X}, so it shows nothing. Change the address in the sketch.", m.address)));
             }
             let trouble = match &m.chip {
                 Chip::Oled(c) => c.trouble(),
                 Chip::Motion(c) => c.trouble(),
                 Chip::Laser(c) => c.doubled.then_some(
                     "Two laser sensors answered at the same address. Hold all but one off with XSHUT low, and give each its own address before the next one goes on."),
+                Chip::Text(_) => None,
             };
             frame.alerts.extend(trouble.filter(|_| powered).map(|t| (m.part, t.to_string())));
         }
@@ -215,6 +241,11 @@ impl Bus {
             *steps -= (*steps < u32::MAX) as u32;
             *steps > 0
         });
+    }
+
+    /// The parts whose interrupt output is on, for [`crate::engine::Engine::hold_low`].
+    pub fn low(&self) -> Vec<u32> {
+        self.modules.iter().filter(|m| m.powered && matches!(&m.chip, Chip::Laser(c) if c.holds_low())).map(|m| m.part).collect()
     }
 
     /// One transaction: writes, then reads after a repeated start.
@@ -252,12 +283,24 @@ impl Bus {
                     c.write(data, now);
                     if want > 0 { c.read(want, now) } else { Vec::new() }
                 }
+                Chip::Text(c) => {
+                    c.write(data);
+                    vec![c.read(); want]
+                }
             };
             // Chips sharing an address all pull the line down for their zeros.
             answer = Some(match answer {
                 Some(old) => old.iter().zip(&bytes).map(|(a, b)| a & b).collect(),
                 None => bytes,
             });
+        }
+        // Other addresses of such boards, but not those of small graphic displays.
+        if answer.is_none() && !data.is_empty() && matches!(address, 0x20..=0x27 | 0x38..=0x3b | 0x3e | 0x3f) {
+            for m in self.modules.iter_mut().filter(|m| (m.sda, m.scl) == (d, c)) {
+                if let Chip::Text(c) = &mut m.chip {
+                    c.missed = Some(address);
+                }
+            }
         }
         answer.map_or((NO_ANSWER, Vec::new()), |a| (OK, a))
     }
@@ -439,12 +482,42 @@ mod tests {
         for mm in [456u16, 789] {
             let mut c = r.c.clone();
             c.part_mut(ids[0]).unwrap().value = mm as f64;
+            c.part_mut(ids[0]).unwrap().set_dial(2, 0.);
             r.bus.set_circuit(&c);
             (0..12).for_each(|_| drop(r.settle()));
             assert_eq!((get(&mut r, 0x13, 1), get(&mut r, 0x1e, 2)), (vec![4], mm.to_be_bytes().to_vec()));
             r.bus.transfer(21, 22, 0x29, &[0x0b, 1], 0);
         }
         assert_eq!(r.settle().parts[&ids[0]].level, 1.);
+    }
+
+    #[test]
+    fn text_displays_answer_and_a_wrong_address_is_explained() {
+        let mut lcd = 0;
+        let mut r = Rig::new(|c, b| {
+            let esp = c.board_part().unwrap().id;
+            lcd = c.add(Kind::LcdI2c, 60, 0);
+            for (leg, pad) in [("VCC", "3V3"), ("GND", "GND"), ("SDA", "GPIO21"), ("SCL", "GPIO22")] {
+                let (x, y) = (end(c, b, lcd, leg), end(c, b, esp, pad));
+                assert!(c.connect(x, y, 0));
+            }
+        });
+        assert_eq!(r.found(), [0x27, 0x3c, 0x68]);
+        assert_eq!(r.settle().parts[&lcd].reading(Kind::LcdI2c).unwrap(), "not set up yet, light on");
+        r.bus.transfer(21, 22, 0x3f, &[0], 0);
+        let alerts = r.settle().alerts;
+        assert!(alerts.len() == 1 && alerts[0].0 == lcd && alerts[0].1.contains("writes to address 0x3F, and this display has 0x27"), "{alerts:?}");
+        // The light goes off, and the outputs can be read.
+        assert_eq!(r.bus.transfer(21, 22, 0x27, &[0x52], 1), (OK, vec![0x52]));
+        let f = r.settle();
+        assert!(f.alerts.is_empty() && f.texts[&lcd].light == 0., "{:?}", f.alerts);
+        r.c.part_mut(lcd).unwrap().model = 3;
+        r.bus.set_circuit(&r.c.clone());
+        assert_eq!(r.found(), [0x3c, 0x3f, 0x68]);
+        assert_eq!((r.settle().texts[&lcd].columns, r.settle().texts[&lcd].rows), (20, 4));
+        let (c, b) = (&mut r.c.clone(), r.b);
+        unplug(c, b, Kind::LcdI2c, "GND");
+        assert_eq!(Rig::new(|x, _| *x = c.clone()).found(), [0x3c, 0x68]);
     }
 
     #[test]
