@@ -86,6 +86,9 @@ pub struct Report {
     pub wireless: bool,
     /// The (SDA, SCL) pins of each I2C bus the code starts.
     pub i2c: Vec<(u8, u8)>,
+    /// Numbers kept in arrays, such as `const int MOTOR[] = {16, 17};`. They may be pins,
+    /// which the scanner cannot tell.
+    pub listed: Vec<u8>,
 }
 
 impl Report {
@@ -117,6 +120,10 @@ re!(I2C_DEFAULT, r"\bWire\s*\.\s*begin\s*\(\s*\)");
 re!(SENSOR_LIBRARY, r"<Adafruit_MPU6050\.h>");
 re!(DISPLAY_LIBRARY, r"<Adafruit_SSD1306\.h>");
 re!(DISPLAY, r"\bAdafruit_SSD1306\s*(?:\w+\s*)?\(");
+re!(ARRAY, r"\b(?:int|u?int8_t|byte|gpio_num_t)\s+\w+\s*\[\w*\]\s*=\s*\{([^{}]*)\}");
+// Stepper libraries take their pins when they are made: the first number is the kind of
+// connection, or the steps of a turn.
+re!(STEPPER, r"\b(?:AccelStepper|Stepper)\s+\w+\s*[({]");
 // A bus under a name of its own.
 re!(BUS, r"\bTwoWire\s+(\w+)");
 re!(WIRELESS, r"\b(?:WiFi|esp_now_\w+|esp_wifi_\w+|esp_radio|esp_wifi)\b|<(?:WiFi|esp_now|esp_wifi)\w*\.h>");
@@ -217,6 +224,19 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             }
         }
     }
+    for ((path, src, m), names) in masked.iter().zip(&local) {
+        let index = LineIndex::new(src);
+        for c in STEPPER.find_iter(m) {
+            for range in arguments(m, c.end()).into_iter().skip(1).take(4) {
+                let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
+                let named = names.get(text).or_else(|| global.get(text)).copied();
+                let Some(gpio) = text.parse().ok().or(named) else { continue };
+                let ((line, start), (_, end)) = (index.position(range.start), index.position(range.end));
+                let name = named.map(|_| text.to_string());
+                report.uses.push(PinUse { gpio, name, role: Role::Output, span: Span { path: path.to_path_buf(), line, start, end } });
+            }
+        }
+    }
     // Without pins of its own, `Wire` gets the board's usual ones.
     let find = |re: &Regex| masked.iter().find_map(|(p, s, m)| re.find(m).map(|f| (p.to_path_buf(), LineIndex::new(s), f.range())));
     let started = find(&I2C_DEFAULT).filter(|_| !given.contains("Wire"));
@@ -237,6 +257,8 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             report.uses.push(PinUse { gpio, name: Some(name.into()), role: Role::I2c, span });
         }
     }
+    let numbers = |list: &str| list.split(',').filter_map(|n| n.trim().trim_start_matches("GPIO_NUM_").parse().ok()).collect::<Vec<u8>>();
+    report.listed = masked.iter().flat_map(|(_, _, m)| ARRAY.captures_iter(m).flat_map(|c| numbers(&c[1])).collect::<Vec<_>>()).collect();
     report.i2c = i2c;
     report.issues = lint(&report.uses, report.wireless, board);
     report
@@ -443,6 +465,14 @@ mod tests {
     }
     fn messages(r: &Report) -> Vec<&str> {
         r.issues.iter().map(|i| i.message.as_str()).collect()
+    }
+
+    #[test]
+    fn stepper_libraries_name_their_pins() {
+        let r = run("esp32-devkit-v1", "const int STEP = 26, DIR = 27; AccelStepper a(AccelStepper::DRIVER, STEP, DIR); Stepper b(2048, 16, 17, 5, 18);");
+        let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
+        assert_eq!(found, [26, 27, 16, 17, 5, 18].map(|g| (g, Role::Output)));
+        assert_eq!(run("esp32-devkit-v1", "const int P[] = {16, 17 , GPIO_NUM_18}; float k[2] = {1, 2};").listed, [16, 17, 18]);
     }
 
     #[test]

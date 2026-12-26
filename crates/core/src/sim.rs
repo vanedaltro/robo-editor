@@ -823,6 +823,85 @@ pub(crate) mod tests {
     }
 
     /// The promise ROADMAP.md relies on: physics can be replaced from outside.
+    /// A sketch with these parts on the board. Wires are (part, leg, part, leg), part 0 being the board.
+    fn wired(source: &str, parts: &[(crate::circuit::Kind, f64)], wires: &[(usize, &str, usize, &str)]) -> (Rig, Vec<u32>) {
+        let mut r = launch(Template::Blink, "esp32-devkit-v1", Some(source));
+        let b = by_id("esp32-devkit-v1").unwrap();
+        let mut ids = vec![r.circuit.board_part().unwrap().id];
+        for (kind, value) in parts {
+            let id = r.circuit.add(*kind, 40, 20 * ids.len() as i32);
+            r.circuit.part_mut(id).unwrap().value = *value;
+            ids.push(id);
+        }
+        for (p, x, q, y) in wires {
+            let end = |part, name| crate::circuit::End { part, terminal: r.circuit.part(part).unwrap().terminal(name, b).unwrap() };
+            let (x, y) = (end(ids[*p], x), end(ids[*q], y));
+            assert!(r.circuit.connect(x, y, 0));
+        }
+        r.sim.set_circuit(r.circuit.clone());
+        (r, ids)
+    }
+
+    /// Waits for a line of the sketch, then for the motor to rest, and returns its angle.
+    fn rest(r: &Rig, motor: u32, line: &str) -> f32 {
+        let (mut said, mut frames, mut angle) = (false, 0, f32::NAN);
+        while let Ok(e) = r.rx.recv_timeout(Duration::from_secs(30)) {
+            match e {
+                Event::Line(l) if l == line => said = true,
+                Event::Frame(f) if said => {
+                    frames += 1;
+                    angle = f.parts[&motor].angle;
+                    if frames > 10 {
+                        return angle;
+                    }
+                }
+                Event::Ended(why) => panic!("{why}"),
+                _ => {}
+            }
+        }
+        panic!("no {line}, {angle}");
+    }
+
+    #[test]
+    fn a_geared_stepper_goes_there_and_back() {
+        undisturbed(|| {
+            let (r, ids) = wired("#include <Arduino.h>\nconst int P[] = {16, 17, 18, 19};\n\
+                void to(int i) { for (int k = 0; k < 4; k++) digitalWrite(P[k], k == i % 4); delay(6); }\n\
+                void setup() { Serial.begin(115200); for (int p : P) pinMode(p, OUTPUT); delay(500);\n\
+                  for (int i = 0; i < 256; i++) to(i);\n\
+                  Serial.println(\"there\"); delay(1000);\n\
+                  for (int i = 255; i >= 128; i--) to(i);\n\
+                  Serial.println(\"back\"); }\nvoid loop() { delay(10); }\n",
+                &[(crate::circuit::Kind::GearedStepper, 0.)],
+                &[(1, "IN1", 0, "GPIO16"), (1, "IN2", 0, "GPIO17"), (1, "IN3", 0, "GPIO18"), (1, "IN4", 0, "GPIO19"), (1, "VCC", 0, "5V"), (1, "GND", 0, "GND")]);
+            let there = rest(&r, ids[1], "there");
+            let back = rest(&r, ids[1], "back");
+            assert!((there - 255. / 2048. * 360.).abs() < 0.1, "{there}");
+            assert!((there - back - 127. / 2048. * 360.).abs() < 0.1, "{there} {back}");
+        });
+    }
+
+    /// Every pulse counts, also while the user looks at one pin after the other with the scope.
+    #[test]
+    fn a_stepper_makes_every_step_of_a_sketch() {
+        undisturbed(|| {
+            use crate::circuit::Kind::{Battery, Stepper, StepperDriver};
+            let (r, ids) = wired("#include <Arduino.h>\n\
+                void setup() { Serial.begin(115200); pinMode(26, OUTPUT); pinMode(27, OUTPUT); digitalWrite(27, HIGH); delay(500);\n\
+                  for (int i = 0; i < 700; i++) { digitalWrite(26, HIGH); delayMicroseconds(1500); digitalWrite(26, LOW); delayMicroseconds(1500); }\n\
+                  Serial.println(\"there\"); }\nvoid loop() { delay(10); }\n",
+                &[(StepperDriver, 0.), (Stepper, 0.), (Battery, 12.)],
+                &[(1, "STEP", 0, "GPIO26"), (1, "DIR", 0, "GPIO27"), (1, "RST", 0, "3V3"), (1, "SLP", 0, "3V3"), (1, "VDD", 0, "3V3"), (1, "GND", 0, "GND"),
+                    (1, "VMOT", 3, "+"), (3, "-", 0, "GND"), (1, "1A", 2, "A+"), (1, "1B", 2, "A-"), (1, "2A", 2, "B+"), (1, "2B", 2, "B-")]);
+            for i in 0..200 {
+                r.sim.set_probes(vec![Point::Level(if i % 2 == 0 { 4 } else { 5 })]);
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            let there = rest(&r, ids[2], "there");
+            assert!((there - 700. * 1.8).abs() < 0.2, "{} steps", there / 1.8);
+        });
+    }
+
     #[test]
     fn a_line_without_an_end_is_passed_on_in_pieces() {
         let said = Mutex::new(Vec::new());

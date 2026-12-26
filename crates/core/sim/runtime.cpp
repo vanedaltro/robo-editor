@@ -439,10 +439,14 @@ static inline void note(int pin, int64_t at) {
   if (watched >> pin & 1) noteWatched(pin, at);
 }
 
+static void reportChanges(int64_t now);
 static void watch(const char *order) {
   unsigned long long mask = 0;
-  if (sscanf(order, "%u %llx", &watchNumber, &mask) != 2) return;
-  watched = mask, fresh = true;
+  unsigned number = 0;
+  if (sscanf(order, "%u %llx", &number, &mask) != 2) return;
+  // Motors count on the edges until now.
+  reportChanges(rough());
+  watchNumber = number, watched = mask, fresh = true;
   changes.clear();
   changesFrom = noted = std::max(noted, rough());
   for (int i = 0; i < 64; i++) before[i] = latest[i] = signal(pins[i]);

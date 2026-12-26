@@ -45,6 +45,7 @@ pub mod solve;
 pub mod source;
 pub mod spi;
 pub mod spice;
+mod stepper;
 pub mod syntax;
 pub mod telemetry;
 pub mod toolchain;

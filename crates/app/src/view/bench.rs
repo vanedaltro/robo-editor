@@ -407,6 +407,51 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 }
             }
         }
+        Kind::Stepper | Kind::GearedStepper => {
+            let geared = part.kind == Kind::GearedStepper;
+            let (cx, cy, r) = if geared { (2.5, -8., 2.7) } else { (1.5, -5., 3.9) };
+            for (i, (name, x, _)) in part.kind.spec().terminals.iter().enumerate() {
+                let c = if geared { [0x4aa8ff, 0xb98cf0, 0xe8b93c, 0xe88a3c, 0x15181a, 0xe5534b][i] } else { [0x15181a, 0x58c27d, 0xe5534b, 0x4aa8ff][i] };
+                pen.line(&[(*x as f32, 0.), (*x as f32, -1.2)], 0.28, hex(c));
+                if !geared {
+                    pen.text((*x as f32 + 0.05, -0.85), 0.42, white(), *name);
+                }
+            }
+            if geared {
+                pen.rect(-1., -5.2, 6., -0.6, 0.2, hex(0x1f6b45));
+                pen.rect(0.4, -3.6, 4.6, -2.2, 0.1, hex(INK));
+                pen.text((2.5, -2.9), 0.5, hex(0xc7d3d9), "ULN2003");
+                for (name, x, _) in part.kind.spec().terminals {
+                    pen.text((*x as f32, -1.05), 0.42, white(), *name);
+                }
+                pen.rect(1.3, -5.4, 3.7, -4.2, 0.1, white());
+                pen.rect(-1., -8.7, 6., -7.3, 0.6, hex(0x9aa4a9));
+            } else {
+                pen.rect(cx - 4.1, cy - 4., cx + 4.1, cy + 3.9, 0.7, hex(INK));
+                for (x, y) in [(-3.2, -3.1), (3.2, -3.1), (-3.2, 3.), (3.2, 3.)] {
+                    pen.dot((cx + x, cy + y), 0.35, hex(0x8d979c));
+                }
+            }
+            pen.dot((cx, cy), if geared { r } else { 2.7 }, hex(0x9aa4a9));
+            pen.dot((cx, cy), if geared { r - 0.3 } else { 2.4 }, hex(0xc3cbcf));
+            // A pointer on the shaft, since single steps matter.
+            let a = (s.angle % 360. - 90.).to_radians();
+            pen.line(&[(cx, cy), (cx + a.cos() * 2.1, cy + a.sin() * 2.1)], 0.45, hex(0xe88a3c));
+            pen.dot((cx, cy), 0.6, hex(0x59636a));
+        }
+        Kind::StepperDriver => {
+            pen.rect(-0.6, -0.6, 7.6, 5.6, 0.25, hex(if part.model == 0 { 0xa8322d } else { 0x5b3a91 }));
+            pen.rect(2.2, 1.5, 4.8, 3.5, 0.1, hex(INK));
+            pen.text((3.5, 2.5), 0.5, white(), model.to_string());
+            pen.dot((6.2, 2.5), 0.55, hex(0xc3cbcf));
+            pen.dot((1., 2.5), 0.25, hex(0x4dff6a).opacity(if level > 0. { 1. } else { 0.25 }));
+            for (t, (_, x, y)) in part.kind.spec().terminals.iter().enumerate() {
+                let (x, y) = (*x as f32, *y as f32);
+                pen.dot((x, y), 0.28, pcb::gold());
+                pen.dot((x, y), 0.14, hex(INK));
+                pen.text((x, if y < 3. { 0.7 } else { 4.3 }), 0.36, white(), part.terminal_name(t, board));
+            }
+        }
         Kind::Relay => {
             let on = level > 0.;
             for (i, x) in [-1., 1., 3.].into_iter().enumerate() {

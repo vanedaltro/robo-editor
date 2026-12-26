@@ -82,6 +82,8 @@ struct Watch {
     from: i64,
     noted: i64,
     fresh: bool,
+    /// Reports to earlier orders that are still to be sent.
+    told: String,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -169,6 +171,7 @@ static CHIP: LazyLock<Mutex<Chip>> = LazyLock::new(|| {
             from: 0,
             noted: 0,
             fresh: false,
+            told: String::new(),
         },
         said: HashSet::new(),
     })
@@ -318,6 +321,7 @@ impl Watch {
     fn report(&mut self, now: i64, out: &mut String) {
         use std::fmt::Write as _;
         self.noted = self.noted.max(now);
+        out.push_str(&std::mem::take(&mut self.told));
         let _ = write!(out, "\x01G {} {} {}", self.number, self.noted, u8::from(self.fresh));
         let all = (0..64u8).filter(|i| self.fresh && self.pins >> i & 1 == 1).map(|i| (self.from, i, self.before[i as usize]));
         let mut last = 0;
@@ -374,7 +378,12 @@ impl Chip {
             (words.next().map(str::parse), words.next().map(|w| u64::from_str_radix(w, 16))) else { return };
         let t = nanos().max(self.watch.noted);
         let states = std::array::from_fn(|i| self.signal(i as u8, t / 1000));
-        self.watch = Watch { pins, number, before: states, latest: states, changes: VecDeque::new(), from: t, noted: t, fresh: true };
+        // Motors count on the edges until now.
+        let mut told = std::mem::take(&mut self.watch.told);
+        if self.watch.pins != 0 {
+            self.watch.report(t, &mut told);
+        }
+        self.watch = Watch { told, pins, number, before: states, latest: states, changes: VecDeque::new(), from: t, noted: t, fresh: true };
     }
 
     fn level(&self, pin: u8, now: i64) -> bool {
@@ -566,7 +575,9 @@ impl Chip {
             (p.high, p.toggles, p.reported) = (0, 0, now);
         }
         self.modes = modes;
-        if self.watch.pins != 0 {
+        if self.watch.pins == 0 {
+            out.push_str(&std::mem::take(&mut self.watch.told));
+        } else {
             for pin in 0..64 {
                 // The duty of a fade changes by itself.
                 if self.pins[pin as usize].pwm.is_some() {

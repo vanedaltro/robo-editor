@@ -286,6 +286,69 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     say(p.id, Warning, format!("On some of these boards, the 3.3 V of GPIO{pin} is too little to switch the relay off, since they compare it with their 5 V. If yours stays on, use one that is on when IN is high."));
                 }
             }
+            Kind::StepperDriver => {
+                let Device::Steps { least, most } = p.device() else { continue };
+                // By their place, since the two boards name them differently.
+                let leg = |i: usize| nets.of(p.id, i);
+                let (rst, slp, vmot, vdd) = (leg(4), leg(5), leg(8), leg(14));
+                if !(0..16).any(|i| wired(leg(i))) {
+                    continue;
+                }
+                let model = p.model().map_or(name, |m| m.name);
+                let volts = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == vmot).map(|q| q.value)
+                    .or((Some(vmot) == pads.v5).then_some(5.)).or((Some(vmot) == pads.v3).then_some(3.3)).or(regulated(vmot));
+                match volts {
+                    _ if !wired(vmot) => say(p.id, Error, format!("VMOT has no supply. The {model} needs {least} to {most} V there for the motor.")),
+                    Some(v) if v < least => say(p.id, Error, format!("{v} V at VMOT is too little. The {model} needs at least {least} V.")),
+                    Some(v) if v > most => say(p.id, Error, format!("{v} V at VMOT destroys the {model}. It takes {most} V at most.")),
+                    _ => {}
+                }
+                if pads.gnd != Some(leg(9)) && pads.gnd != Some(leg(15)) {
+                    say(p.id, Error, "This driver's GND is not joined to the board's GND, so its signals have no reference.".into());
+                }
+                if p.model == 0 && !wired(vdd) {
+                    say(p.id, Error, "VDD has no supply. Wire it to 3V3.".into());
+                }
+                if !wired(rst) || p.model > 0 && !wired(slp) {
+                    say(p.id, Error, if p.model == 0 { "RST is not connected, so the driver may never start. Join it to SLP beside it." }
+                        else { "The DRV8825 sleeps until RST and SLP are high. Wire both to 3V3." }.into());
+                }
+                if wired(vmot) && !(has(vmot, Kind::Capacitor)) {
+                    say(p.id, Warning, "Put a capacitor of 100 µF across VMOT and GND, close to the driver. Without it, plugging in the supply can destroy the driver.".into());
+                }
+            }
+            Kind::Stepper => {
+                let ends = ["A+", "A-", "B+", "B-"].map(|n| net(p, n));
+                if let Some(g) = ends.iter().find_map(|n| gpio_on(*n)) {
+                    say(p.id, Error, format!("GPIO{g} is wired to this motor and will be destroyed. Use a stepper driver."));
+                } else if ends.iter().any(|n| wired(*n)) {
+                    let fits = c.parts.iter().filter(|q| q.kind == Kind::StepperDriver)
+                        .any(|q| crate::solve::coil_order([12, 13, 11, 10].map(|i| nets.of(q.id, i)), ends).is_some());
+                    if !fits {
+                        say(p.id, Error, "This motor cannot turn like this. Wire one coil (A+ and A-) to outputs 1A and 1B of a stepper driver, and the other (B+ and B-) to 2A and 2B. On the DRV8825 they are A1, A2, B1 and B2.".into());
+                    }
+                }
+            }
+            Kind::GearedStepper => {
+                let (v, g) = (net(p, "VCC"), net(p, "GND"));
+                let inputs = ["IN1", "IN2", "IN3", "IN4"].map(|n| net(p, n));
+                if let Some(pin) = gpio_on(v) {
+                    say(p.id, Error, format!("GPIO{pin} powers this motor. A pin gives 40 mA at most and the motor takes up to 200 mA. Use 5V."));
+                } else if Some(v) == pads.v3 {
+                    say(p.id, Warning, "3V3 is too weak for this motor. Use 5V or a separate 5 V supply.".into());
+                }
+                if inputs.iter().any(|n| wired(*n)) || wired(v) {
+                    if !wired(v) || !wired(g) {
+                        say(p.id, Error, "This motor has no power. Wire VCC to 5V and GND to GND.".into());
+                    } else if pads.gnd != Some(g) {
+                        say(p.id, Error, "This part's GND is not joined to the board's GND, so its signals have no reference.".into());
+                    }
+                    let loose: Vec<&str> = ["IN1", "IN2", "IN3", "IN4"].into_iter().zip(inputs).filter(|i| !wired(i.1)).map(|i| i.0).collect();
+                    if !loose.is_empty() {
+                        say(p.id, Error, format!("Not connected: {}. This motor needs all four to turn.", loose.join(", ")));
+                    }
+                }
+            }
             Kind::LineSensor | Kind::LineArray => {
                 let (v, g) = (net(p, "VCC"), net(p, "GND"));
                 let outputs: &[&str] = if p.kind == Kind::LineSensor { &["DO", "AO"] } else { &["1", "2", "3", "4", "5", "6", "7", "8"] };
@@ -360,7 +423,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
             }
         }
         for (g, n) in &pads.gpio {
-            if !used.is_empty() && wired(*n) && !used.contains(g) {
+            if !used.is_empty() && wired(*n) && !used.contains(g) && !code.listed.contains(g) {
                 say(board_id, Warning, format!("GPIO{g} is wired, but your code never uses it."));
             }
         }
@@ -437,6 +500,53 @@ mod tests {
         ] {
             let got = with(kind, model, wires);
             assert!(got.contains(want), "{kind:?} {wires:?}: {got}");
+        }
+    }
+
+    /// A NEMA 17 on a driver, wired as it should be.
+    fn stepper(model: usize) -> (Circuit, &'static Board, u32, u32, u32) {
+        let (mut c, b, id) = setup();
+        let (d, m) = (c.add(Kind::StepperDriver, 40, 40), c.add(Kind::Stepper, 40, 60));
+        let (bat, cap) = (c.add(Kind::Battery, 60, 40), c.add(Kind::Capacitor, 60, 60));
+        c.part_mut(d).unwrap().model = model;
+        c.part_mut(bat).unwrap().value = 12.;
+        for (x, y) in [((bat, "+"), (d, "VMOT")), ((bat, "-"), (d, "GND")), ((cap, "+"), (d, "VMOT")), ((cap, "-"), (d, "GND")),
+            ((d, "GND"), (id, "GND")), ((d, "RST"), (d, "SLP")), ((d, "SLP"), (id, "3V3")), ((d, "STEP"), (id, "GPIO26")), ((d, "DIR"), (id, "GPIO27"))] {
+            wire(&mut c, b, x, y);
+        }
+        let outputs = if model == 0 { wire(&mut c, b, (d, "VDD"), (id, "3V3")); ["1A", "1B", "2A", "2B"] } else { ["A1", "A2", "B1", "B2"] };
+        for (o, e) in outputs.into_iter().zip(["A+", "A-", "B+", "B-"]) {
+            wire(&mut c, b, (d, o), (m, e));
+        }
+        (c, b, id, d, m)
+    }
+
+    #[test]
+    fn stepper_drivers() {
+        for model in [0, 1] {
+            let (c, b, id, d, m) = stepper(model);
+            assert_eq!(text(&c, b), "", "model {model}");
+            let without = |leg: &str| {
+                let mut c = c.clone();
+                let end = End { part: d, terminal: c.part(d).unwrap().terminal(leg, b).unwrap() };
+                c.wires.retain(|w| w.a != end && w.b != end);
+                text(&c, b)
+            };
+            assert!(without("RST").contains(if model == 0 { "Join it to SLP" } else { "sleeps until" }), "{}", without("RST"));
+            assert!(without("VMOT").contains("VMOT has no supply"));
+            // A coil split between the two outputs.
+            let mut c = c.clone();
+            let end = |c: &Circuit, n| End { part: m, terminal: c.part(m).unwrap().terminal(n, b).unwrap() };
+            let (x, y) = (end(&c, "A-"), end(&c, "B+"));
+            for w in &mut c.wires {
+                if w.b == x { w.b = y } else if w.b == y { w.b = x }
+            }
+            assert!(text(&c, b).contains("cannot turn like this"));
+            let bat = c.parts.iter().find(|p| p.kind == Kind::Battery).unwrap().id;
+            c.part_mut(bat).unwrap().value = 5.;
+            assert!(text(&c, b).contains("too little"));
+            wire(&mut c, b, (m, "A+"), (id, "GPIO4"));
+            assert!(text(&c, b).contains("GPIO4 is wired to this motor"));
         }
     }
 

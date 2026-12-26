@@ -19,6 +19,14 @@ pub trait Engine: Send {
     fn set_pressed(&mut self, buttons: HashSet<u32>);
     /// Advances by `dt` seconds with the sketch's pins held as given.
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed);
+    /// The pins, as bits, of which this engine needs every edge, as stepper motors do.
+    fn listens(&self) -> u64 {
+        0
+    }
+    /// What those pins did over the last `dt` seconds of the sketch: the seconds, the pin and
+    /// what it became, in order. `Drive` is always fully on or off. It may come later than the
+    /// `step` of the same time.
+    fn follow(&mut self, _changes: &[(f64, u8, Pin)], _dt: f64) {}
     /// Chooses the terminals that `trace` measures. They stay through `set_circuit`.
     fn set_probes(&mut self, _ends: &[End]) {}
     /// The voltages at the probes over `dt` seconds, for the oscilloscope. Unlike
@@ -61,7 +69,7 @@ pub enum Pin {
 pub struct PartState {
     /// Brightness, loudness or throttle, 0 to 1. For a regulator its heat, 1 being all it can bear. The I2C bus sets it for its own parts.
     pub level: f32,
-    /// Shaft position in degrees.
+    /// Shaft position in degrees. For a stepper motor, counted on through all turns.
     pub angle: f32,
     pub rpm: f32,
     /// Amps through the part, averaged over the PWM period.
@@ -81,6 +89,12 @@ impl PartState {
             Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Battery => current(self.amps),
             Kind::DcMotor | Kind::EncoderMotor => format!("{:.0} rpm, {}", self.rpm, current(self.amps)),
             Kind::Brushless => format!("{:.0} rpm", self.rpm),
+            Kind::Stepper | Kind::GearedStepper => {
+                // Without a minus before zero.
+                let round = |x: f32, by: f32| (x * by).round() / by + 0.;
+                format!("{:.2} turns, {:.0} rpm", round(self.angle / 360., 100.), round(self.rpm, 1.))
+            },
+            Kind::StepperDriver => if self.level > 0. { "awake" } else if self.volts < 1. { "no power" } else { "asleep" }.into(),
             Kind::Servo => format!("{:.0}°", self.angle),
             Kind::Relay if self.volts < 1. => "no power".into(),
             Kind::Relay => if self.level > 0. { "on" } else { "off" }.into(),

@@ -202,6 +202,13 @@ These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, M
 
 Power line sensors from 3V3, since their outputs reach as high as their supply.
 
+### Stepper motors
+
+- **NEMA 17** needs a stepper driver, an A4988 or DRV8825, with its own supply at VMOT. One coil goes to 1A and 1B, the other to 2A and 2B. MS1 to MS3 choose smaller steps, as on the real boards. Solder tells you what a driver is missing: RST left open, a sleeping DRV8825, too little voltage or no capacitor.
+- **28BYJ-48** comes with its ULN2003 driver on IN1 to IN4. A turn of its shaft is 2048 full steps. The Stepper and AccelStepper libraries want its pins in the order IN1, IN3, IN2, IN4.
+
+The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too.
+
 ### Displays and motion sensors
 
 The circuit can hold an SSD1306 OLED display (128x64), an ST7735 colour display (128x160) and an MPU-6050 motion sensor. Create a "Tilt level" project to see the first and the last.

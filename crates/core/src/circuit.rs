@@ -41,6 +41,9 @@ pub enum Kind {
     Regulator,
     LineSensor,
     LineArray,
+    Stepper,
+    StepperDriver,
+    GearedStepper,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -60,6 +63,8 @@ pub enum Device {
     Panel { margin: (u8, u8), bgr: bool },
     /// A relay board that switches on with a low or a high signal.
     Relay { low: bool },
+    /// A driver for steppers: the least and the most volts of its motor supply.
+    Steps { least: f64, most: f64 },
     /// Volts out, how much more it needs at its input, the most it takes there, and its most amps.
     Regulator { volts: f64, drop: f64, most: f64, amps: f64 },
 }
@@ -214,6 +219,18 @@ pub static SPECS: &[Spec] = &[
         ("PWMA", 0, 0), ("AIN2", 1, 0), ("AIN1", 2, 0), ("STBY", 3, 0), ("BIN1", 4, 0), ("BIN2", 5, 0), ("PWMB", 6, 0), ("GND", 7, 0),
         ("VM", 0, 6), ("VCC", 1, 6), ("GND", 2, 6), ("AO1", 3, 6), ("AO2", 4, 6), ("BO2", 5, 6), ("BO1", 6, 6), ("GND", 7, 6),
     ], (-0.6, -0.6, 7.6, 6.6), &[], None),
+    spec!(Stepper, "Stepper motor NEMA 17", "Motors", &[("A+", 0, 0), ("A-", 1, 0), ("B+", 2, 0), ("B-", 3, 0)],
+        (-2.6, -9., 5.6, -0.6), &[], None),
+    spec!(StepperDriver, "Stepper driver", "Motors", &[
+        ("EN", 0, 0), ("MS1", 1, 0), ("MS2", 2, 0), ("MS3", 3, 0), ("RST", 4, 0), ("SLP", 5, 0), ("STEP", 6, 0), ("DIR", 7, 0),
+        ("VMOT", 0, 5), ("GND", 1, 5), ("2B", 2, 5), ("2A", 3, 5), ("1A", 4, 5), ("1B", 5, 5), ("VDD", 6, 5), ("GND", 7, 5),
+    ], (-0.6, -0.6, 7.6, 5.6), &[
+        m("A4988", &[], Device::Steps { least: 8., most: 35. }),
+        m("DRV8825", &["EN", "M0", "M1", "M2", "RST", "SLP", "STEP", "DIR", "VMOT", "GND", "B2", "B1", "A1", "A2", "FLT", "GND"],
+            Device::Steps { least: 8.2, most: 45. }),
+    ], None),
+    spec!(GearedStepper, "Stepper 28BYJ-48 with driver", "Motors",
+        &[("IN1", 0, 0), ("IN2", 1, 0), ("IN3", 2, 0), ("IN4", 3, 0), ("GND", 4, 0), ("VCC", 5, 0)], (-1., -11., 6., -0.6), &[], None),
     spec!(Servo, "Servo", "Motors", &[("GND", 0, 0), ("V+", 1, 0), ("SIG", 2, 0)], (-2., -7., 4., -0.8), &[], None),
     spec!(Esc, "ESC for brushless motor", "Motors",
         &[("BAT+", 0, 0), ("BAT-", 0, 2), ("U", 8, 0), ("V", 8, 1), ("W", 8, 2), ("SIG", 3, 5), ("GND", 4, 5)],

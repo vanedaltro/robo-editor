@@ -375,6 +375,7 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
         let Some(text) = now.reading(p.kind) else { continue };
         let moved = match p.kind {
             Kind::DcMotor | Kind::EncoderMotor | Kind::Brushless if hi.rpm - lo.rpm > 1. => format!(" (during the run {:.0} to {:.0} rpm)", lo.rpm, hi.rpm),
+            Kind::Stepper | Kind::GearedStepper if hi.angle - lo.angle > 1. => format!(" (during the run {:.2} to {:.2} turns)", lo.angle / 360., hi.angle / 360.),
             Kind::Servo if hi.angle - lo.angle > 1. => format!(" (during the run {:.0} to {:.0}°)", lo.angle, hi.angle),
             Kind::Led if hi.amps - lo.amps > 1e-4 => format!(" (during the run {:.1} to {:.1} mA)", lo.amps * 1e3, hi.amps * 1e3),
             _ => String::new(),
