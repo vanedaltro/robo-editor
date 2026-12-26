@@ -122,7 +122,25 @@ struct Encoder {
     next: i64,
 }
 
+/// A shift register with inputs. See `Shifter` in `runtime.cpp`.
+struct Shifter {
+    data: u8,
+    clock: i64,
+    load: i64,
+    inhibit: i64,
+    inputs: String,
+    taken: String,
+    out: usize,
+}
+
+impl Shifter {
+    fn level(&self) -> bool {
+        self.taken.as_bytes().get(self.out.min(self.taken.len().saturating_sub(1))) == Some(&b'1')
+    }
+}
+
 struct Chip {
+    shifters: Vec<Shifter>,
     pins: [Pin; 64],
     channels: [Channel; 16],
     /// Frequency and bits of resolution.
@@ -148,6 +166,7 @@ struct Chip {
 
 static CHIP: LazyLock<Mutex<Chip>> = LazyLock::new(|| {
     Mutex::new(Chip {
+        shifters: Vec::new(),
         pins: [Pin::default(); 64],
         channels: [Channel::default(); 16],
         timers: [(1000., 8); 8],
@@ -408,6 +427,9 @@ impl Chip {
         if let Some(order) = control.strip_prefix("S ") {
             return self.watch(order);
         }
+        if let Some(answer) = control.strip_prefix("Q ") {
+            return self.set_shifter(answer);
+        }
         let mut words = control.split(' ');
         let kind = words.next().unwrap_or("");
         let n: Vec<i64> = words.filter_map(|w| w.parse().ok()).collect();
@@ -449,8 +471,62 @@ impl Chip {
         }
     }
 
+    fn high(&self, pin: i64) -> bool {
+        // Also for an output whose input is off.
+        usize::try_from(pin).ok().and_then(|p| self.pins.get(p)).is_some_and(|p| if p.output { p.latch } else { p.level })
+    }
+
+    /// Takes `pin clock load inhibit bits`.
+    fn set_shifter(&mut self, text: &str) {
+        let words: Vec<&str> = text.split(' ').collect();
+        let [data, clock, load, inhibit, bits] = words[..] else { return };
+        let number = |w: &str| w.parse::<i64>().unwrap_or(-1);
+        let Ok(data @ 0..64) = data.parse::<u8>() else { return };
+        let old = self.shifters.iter().position(|s| s.data == data).map(|i| self.shifters.remove(i));
+        if bits == "-" {
+            return;
+        }
+        let (taken, out) = old.map_or((bits.to_string(), 0), |s| (s.taken, s.out));
+        let mut s = Shifter { data, clock: number(clock), load: number(load), inhibit: number(inhibit), inputs: bits.into(), taken, out };
+        if !self.high(s.load) {
+            (s.taken, s.out) = (s.inputs.clone(), 0);
+        }
+        self.shifters.push(s);
+        self.show_shifters();
+    }
+
+    /// The program moves a pin.
+    fn move_shifters(&mut self, pin: u8, rose: bool) {
+        let mut all = std::mem::take(&mut self.shifters);
+        let pin = i64::from(pin);
+        for s in &mut all {
+            if pin == s.load && !rose {
+                (s.taken, s.out) = (s.inputs.clone(), 0);
+            } else if rose && (pin == s.clock || pin == s.inhibit) && self.high(s.load)
+                && !self.high(if pin == s.clock { s.inhibit } else { s.clock })
+            {
+                s.out += 1;
+            }
+        }
+        self.shifters = all;
+        self.show_shifters();
+    }
+
+    fn show_shifters(&mut self) {
+        let levels: Vec<(u8, bool)> = self.shifters.iter().map(|s| (s.data, s.level())).collect();
+        for (pin, level) in levels {
+            if self.pins[pin as usize].level != level {
+                // The program may read it right now, and a handler runs soon after.
+                self.edge(pin, level, nanos());
+            }
+        }
+    }
+
     /// Schmitt trigger: between the thresholds the old level stands.
     fn sense(&mut self, pin: u8, now: i64) {
+        if self.shifters.iter().any(|s| s.data == pin) {
+            return;
+        }
         let p = &self.pins[pin as usize];
         let level = if p.mv > 2000 { true } else if p.mv < 1000 { false } else { p.level };
         if level != p.level {
@@ -833,6 +909,9 @@ pub fn set_latch(gpio: u8, high: bool) {
         for p in c.pins.iter_mut().filter(|p| p.echo > 0 && !p.output && p.trigger == gpio.into() && p.echo_at == 0) {
             p.echo_at = t + 400;
         }
+    }
+    if !c.shifters.is_empty() && c.pins[gpio as usize].output {
+        c.move_shifters(gpio, high);
     }
 }
 

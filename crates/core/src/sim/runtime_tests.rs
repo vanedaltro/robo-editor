@@ -255,6 +255,47 @@ fn main() -> ! {
 }
 
 #[test]
+fn a_rust_program_reads_a_shift_register() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = create(dir.path(), "robot", Template::RustBlink, by_id("esp32-c3-supermini").unwrap()).unwrap();
+    std::fs::write(p.root.join("src/main.rs"), r#"
+#![no_std]
+#![no_main]
+use esp_backtrace as _;
+use esp_hal::{delay::Delay, gpio::{Input, InputConfig, Level, Output, OutputConfig}, main};
+use esp_println::println;
+esp_bootloader_esp_idf::esp_app_desc!();
+#[main]
+fn main() -> ! {
+    let p = esp_hal::init(esp_hal::Config::default());
+    let data = Input::new(p.GPIO3, InputConfig::default());
+    let mut load = Output::new(p.GPIO4, Level::High, OutputConfig::default());
+    let mut clock = Output::new(p.GPIO10, Level::Low, OutputConfig::default());
+    loop {
+        Delay::new().delay_millis(50);
+        load.set_low();
+        load.set_high();
+        let mut v = 0;
+        for _ in 0..10 {
+            v = v << 1 | data.is_high() as u32;
+            clock.set_high();
+            clock.set_low();
+        }
+        println!("{v:03x}");
+    }
+}
+"#).unwrap();
+    let r = start(TURN.lock().unwrap_or_else(|e| e.into_inner()), dir, &p, |_, _| {
+        Box::new(Bench(|_: &Held, n| {
+            let bits = if n < 100 { "110100101" } else { "001011000" };
+            Sensed { answers: vec![crate::logic::Answer { data: 3, clock: Some(10), load: 4, inhibit: None, bits: bits.into() }], ..volts(&[(3, 1.5)]) }
+        }, 0))
+    });
+    r.line("the first inputs", |l| l == "34b");
+    r.line("the next ones", |l| l == "0b0");
+}
+
+#[test]
 fn differences_of_micros_stay_right_after_seventy_minutes() {
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();

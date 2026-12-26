@@ -1,6 +1,7 @@
 //! Breadboard circuits: parts on a 0.1 inch grid, joined by wires and breadboard strips.
 
 use crate::board::{Board, Led, Pad};
+use crate::logic::{Chip, Function};
 use crate::project::Template;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -44,6 +45,8 @@ pub enum Kind {
     Stepper,
     StepperDriver,
     GearedStepper,
+    Gates,
+    ShiftRegister,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -67,6 +70,7 @@ pub enum Device {
     Steps { least: f64, most: f64 },
     /// Volts out, how much more it needs at its input, the most it takes there, and its most amps.
     Regulator { volts: f64, drop: f64, most: f64, amps: f64 },
+    Logic(Chip),
 }
 
 #[derive(Debug)]
@@ -237,7 +241,33 @@ pub static SPECS: &[Spec] = &[
         (0.8, -1., 7.2, 3.6), &[], None),
     spec!(Brushless, "Brushless motor", "Motors", &[("U", 0, 0), ("V", 0, 1), ("W", 0, 2)], (1.2, -2.5, 8.2, 4.5), &[],
         v("Speed constant", "KV", 100., 3000., 1000., false)),
+    // Leg 1 is at the lower left, and they are numbered against the clock.
+    spec!(Gates, "Logic gates", "Logic", &[
+        ("1A", 0, 0), ("1B", 1, 0), ("1Y", 2, 0), ("2A", 3, 0), ("2B", 4, 0), ("2Y", 5, 0), ("GND", 6, 0),
+        ("3Y", 6, -3), ("3A", 5, -3), ("3B", 4, -3), ("4Y", 3, -3), ("4A", 2, -3), ("4B", 1, -3), ("VCC", 0, -3),
+    ], (-0.6, -3.3, 6.6, 0.3), &[
+        m("74HC00 NAND", &[], Device::Logic(Chip::hc(Function::Nand))),
+        m("74HC02 NOR", &["1Y", "1A", "1B", "2Y", "2A", "2B", "GND", "3A", "3B", "3Y", "4A", "4B", "4Y", "VCC"], Device::Logic(Chip::hc(Function::Nor))),
+        m("74HC04 NOT", INVERTER, Device::Logic(Chip::hc(Function::Not))),
+        m("74HC08 AND", &[], Device::Logic(Chip::hc(Function::And))),
+        m("74HC14 NOT, Schmitt trigger", INVERTER, Device::Logic(Chip { function: Function::Not, ttl: false, schmitt: true })),
+        m("74HC32 OR", &[], Device::Logic(Chip::hc(Function::Or))),
+        m("74HC86 XOR", &[], Device::Logic(Chip::hc(Function::Xor))),
+        m("74AHCT125 level shifter", &["1OE", "1A", "1Y", "2OE", "2A", "2Y", "GND", "3Y", "3A", "3OE", "4Y", "4A", "4OE", "VCC"],
+            Device::Logic(Chip { function: Function::Buffer, ttl: true, schmitt: false })),
+    ], None),
+    spec!(ShiftRegister, "Shift register", "Logic", &[
+        ("QB", 0, 0), ("QC", 1, 0), ("QD", 2, 0), ("QE", 3, 0), ("QF", 4, 0), ("QG", 5, 0), ("QH", 6, 0), ("GND", 7, 0),
+        ("QH'", 7, -3), ("SRCLR", 6, -3), ("SRCLK", 5, -3), ("RCLK", 4, -3), ("OE", 3, -3), ("SER", 2, -3), ("QA", 1, -3), ("VCC", 0, -3),
+    ], (-0.6, -3.3, 7.6, 0.3), &[
+        m("74HC595 with 8 outputs", &[], Device::Logic(Chip::hc(Function::ShiftOut))),
+        m("74HCT595 with 8 outputs, 5 V", &[], Device::Logic(Chip { function: Function::ShiftOut, ttl: true, schmitt: false })),
+        m("74HC165 with 8 inputs", &["SH/LD", "CLK", "E", "F", "G", "H", "QH'", "GND", "QH", "SER", "A", "B", "C", "D", "INH", "VCC"],
+            Device::Logic(Chip::hc(Function::ShiftIn))),
+    ], None),
 ];
+
+const INVERTER: &[&str] = &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A", "5Y", "5A", "6Y", "6A", "VCC"];
 
 impl Kind {
     pub fn spec(self) -> &'static Spec {
@@ -775,6 +805,25 @@ mod tests {
                 let old = seen.entry(n.of(p.id, t)).or_insert(name.clone());
                 assert_eq!(*old, name, "{} shorts pads", b.id);
             }
+        }
+    }
+
+    #[test]
+    fn chips_sit_across_the_gap_of_a_breadboard() {
+        let b = &BOARDS[0];
+        for (kind, legs) in [(Kind::Gates, 14), (Kind::ShiftRegister, 16)] {
+            let mut c = Circuit::new(b);
+            c.parts.retain(|p| p.kind == Kind::Board);
+            let board = c.add(Kind::Breadboard, 0, 0);
+            let p = c.add(kind, 5, 10);
+            assert_eq!(c.part(p).unwrap().terminal_count(b), legs);
+            let n = c.nets(b);
+            let mut nets: Vec<usize> = (0..legs).map(|t| n.of(p, t)).collect();
+            let rows = |t: usize| (0..c.part(board).unwrap().terminal_count(b)).filter(|h| n.of(board, *h) == n.of(p, t)).count();
+            assert!((0..legs).all(|t| rows(t) == 5), "{kind:?}: a leg is in no hole");
+            nets.sort();
+            nets.dedup();
+            assert_eq!(nets.len(), legs, "{kind:?}: legs are joined");
         }
     }
 

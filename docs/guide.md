@@ -209,6 +209,19 @@ Power line sensors from 3V3, since their outputs reach as high as their supply.
 
 The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too.
 
+### Logic chips
+
+Chips in DIP cases sit across the middle gap of the breadboard. Leg 1 is at the lower left, next to the notch, and the legs have the names of the datasheet.
+
+- **Shift register 74HC595** gives eight outputs for three pins. Wire SER, SRCLK and RCLK to your sketch, OE to GND and SRCLR to VCC. `shiftOut` works, and so does the SPI hardware. For more outputs, wire QH' to SER of the next one and join their clocks. PWM on OE dims all outputs.
+- **Shift register 74HC165** reads eight inputs with three pins: QH, CLK and SH/LD. Take SH/LD low and high again, then read. INH belongs on GND. For more inputs, wire QH of one to SER of the next. H comes out first, and it is there before the first clock. `shiftIn` makes a clock first and reads then, so it misses H, on a real board too: take CLK high before SH/LD goes high, or read the bits yourself.
+- **Logic gates:** 74HC00 (NAND), 02 (NOR), 08 (AND), 32 (OR), 86 (XOR), 04 and 14 (NOT). The 74HC14 has a Schmitt trigger, for slow signals such as that of a button with a capacitor.
+- **Level shifter 74AHCT125:** lifts four 3.3 V signals to 5 V. Each channel is on while its OE is low.
+
+Power HC chips from 3V3. At 5 V they want 3.5 V for a high level, which an ESP32 does not promise; use the 74HCT595 or 74AHCT125 there, and never let a 5 V output reach a pin of the ESP32. Solder warns about both, about inputs that nothing holds at a level, and about outputs that give too much current.
+
+Shift registers follow every edge of the sketch. Everything else follows in steps of a hundredth of a second, so you see no delay of a gate, and an RC oscillator only if it is slow. Gates that feed back into themselves without rest get a warning instead. A shift register hears a pin that is wired to it directly or through gates, not through a resistor. After power-on a real 74HC595 shows anything; here it starts with zeros.
+
 ### Displays and motion sensors
 
 The circuit can hold an SSD1306 OLED display (128x64), an ST7735 colour display (128x160) and an MPU-6050 motion sensor. Create a "Tilt level" project to see the first and the last.

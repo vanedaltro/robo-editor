@@ -5,6 +5,7 @@ use crate::board::{Board, Led};
 use crate::check::{Pads, pads};
 use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
 use crate::engine::{Engine, Frame, PartState, Pin, Reading, Sensed};
+use crate::logic::Logic;
 use crate::stepper::{Motor, Rotor, coils};
 use std::collections::{BTreeMap, HashMap};
 
@@ -175,6 +176,15 @@ fn shortfall(v: &[f64], [input, gnd, out]: [usize; 3], volts: f64, drop: f64) ->
     if starved < full { (starved, true) } else { (full, false) }
 }
 
+/// The level the sketch puts on a pin, if it drives it.
+fn level(pin: Pin) -> Option<bool> {
+    match pin {
+        Pin::Drive { duty, .. } => Some(duty >= 0.5),
+        Pin::Volts(v) => Some(v > 1.65),
+        Pin::Input | Pin::PullUp | Pin::PullDown => None,
+    }
+}
+
 /// Ohms behind a regulator's output.
 const REGULATOR_OHMS: f64 = 0.05;
 /// Of a relay's contacts.
@@ -329,14 +339,14 @@ impl Engine for World {
         World::step(self, pins, dt)
     }
     fn listens(&self) -> u64 {
-        self.steppers.iter().flat_map(|s| s.pins()).fold(0, |m, g| m | 1 << g)
+        self.steppers.iter().flat_map(|s| s.pins()).fold(self.logic.listens(), |m, g| m | 1 << g)
     }
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
         World::follow(self, changes, dt);
     }
     fn set_probes(&mut self, ends: &[End]) {
         self.probes = ends.to_vec();
-        self.fine = None;
+        (self.fine, self.traced) = (None, None);
     }
     fn trace(&mut self, pins: &BTreeMap<u8, Pin>, changes: &[(f64, u8, Pin)], dt: f64) -> Vec<Reading> {
         World::trace(self, pins, changes, dt)
@@ -415,6 +425,12 @@ pub struct World {
     /// Capacitor volts and winding amps as `trace` left them. It follows every
     /// edge, so between them its values swing around those of `step`.
     fine: Option<(HashMap<u32, f64>, HashMap<u32, f64>)>,
+    logic: Logic,
+    /// The chips before the last edges that they followed, and as `trace` left them.
+    earlier: Option<Logic>,
+    traced: Option<Logic>,
+    /// Seconds for which some gates have kept changing.
+    ringing: f64,
 }
 
 impl World {
@@ -438,6 +454,10 @@ impl World {
             pressed: Default::default(),
             probes: Vec::new(),
             fine: None,
+            logic: Logic::default(),
+            earlier: None,
+            traced: None,
+            ringing: 0.,
             circuit: Circuit::default(),
             board,
         };
@@ -468,6 +488,12 @@ impl World {
         self.resistors = of(Kind::Resistor).map(|p| (self.n(p, "1"), self.n(p, "2"))).collect();
         self.escs = of(Kind::Esc).map(|p| (p.id, [self.n(p, "U"), self.n(p, "V"), self.n(p, "W")])).collect();
         self.wire_steppers();
+        let chips = self.circuit.parts.iter().filter_map(|p| match p.device() {
+            Device::Logic(chip) => Some((p.id, chip, (0..p.terminal_count(self.board)).map(|t| self.node[self.nets.of(p.id, t)]).collect())),
+            _ => None,
+        }).collect();
+        self.logic.wire(chips, self.pads.gpio.iter().map(|(g, n)| (*g, self.node[*n])).collect(), self.nodes);
+        (self.earlier, self.traced) = (None, None);
     }
 
     fn wire_steppers(&mut self) {
@@ -499,6 +525,7 @@ impl World {
         // A program that was held for long has nothing to catch up with.
         let dt = dt.min(0.5);
         let mut now = 0.;
+        self.earlier = (!self.logic.is_empty() && !self.probes.is_empty()).then(|| self.logic.clone());
         for (at, gpio, pin) in changes.iter().map(|c| (c.0.min(dt), c.1, c.2)).chain([(dt, u8::MAX, Pin::Input)]) {
             for s in &mut self.steppers {
                 let volts = match &s.driven {
@@ -526,6 +553,11 @@ impl World {
             now = at.max(now);
             if gpio == u8::MAX {
                 break;
+            }
+            self.logic.hear(gpio, level(pin));
+            // Only the pins of steppers count from here on.
+            if !self.steppers.iter().any(|s| s.pins().any(|p| p == gpio)) {
+                continue;
             }
             let high = match pin {
                 Pin::Drive { duty, .. } => duty >= 0.5,
@@ -593,6 +625,7 @@ impl World {
                 els.push(El::Supply(rail(net), NONE, volts, 0.15));
             }
         }
+        els.extend(self.logic.resistors().into_iter().map(|(a, b, ohms)| El::Resistor(a, b, ohms)));
         for p in &self.circuit.parts {
             let n = |name: &str| self.n(p, name);
             let state = self.states.get(&p.id).copied().unwrap_or_default();
@@ -791,11 +824,29 @@ impl World {
         }
     }
 
+    /// Solves the circuit at this point of the PWM period. The outputs of logic chips stand still
+    /// while Newton's method runs, and it runs again when their inputs then say otherwise.
+    fn solve(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64, h: Option<f64>, phase: f64, guess: &[f64]) -> (Vec<El>, Solution) {
+        let (row, most) = self.logic.patience();
+        let (mut round, mut settled, mut guess) = (0, true, guess.to_vec());
+        loop {
+            let (mut els, nodes) = self.elements(dt, h);
+            self.drivers(&mut els, pins, phase);
+            let s = newton(&els, nodes, &guess);
+            settled &= s.settled;
+            let changed = if self.logic.is_empty() { None } else { self.logic.read(&s.v, round >= row) };
+            round += 1;
+            if changed.is_none() || round >= most {
+                self.logic.restless = changed;
+                return (els, Solution { settled, ..s });
+            }
+            guess = s.v;
+        }
+    }
+
     /// Solves the circuit after `dt` seconds, with windings stepped by `h`.
-    fn moment(&self, pins: &BTreeMap<u8, Pin>, dt: f64, h: f64, guess: &[f64]) -> Vec<f64> {
-        let (mut els, nodes) = self.elements(dt, Some(h));
-        self.drivers(&mut els, pins, 0.5);
-        newton(&els, nodes, guess).v
+    fn moment(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64, h: f64, guess: &[f64]) -> Vec<f64> {
+        self.solve(pins, dt, Some(h), 0.5, guess).1.v
     }
 
     /// Volts at each probe, given those at each node.
@@ -830,10 +881,18 @@ impl World {
             self.fine = None;
         }
 
+        // Shift registers begin as they were before these edges, and gates as they stood here last.
+        let mut chips = self.earlier.take().unwrap_or_else(|| self.logic.clone());
+        if let Some(last) = &self.traced {
+            chips.recall(&last.state());
+        }
+        let now = std::mem::replace(&mut self.logic, chips);
+
         let mut pins = pins.clone();
         let mut guess = self.guess.clone();
         // Few combinations of levels come back again and again.
-        let mut known: Vec<(BTreeMap<u8, Pin>, Vec<Option<f64>>)> = Vec::new();
+        type State = Vec<(crate::logic::Register, u32)>;
+        let mut known: Vec<(BTreeMap<u8, Pin>, State, Vec<Option<f64>>, State)> = Vec::new();
         // Within so short a time a coil's current does not change.
         let still = (dt / (edges + 1) as f64).min(5e-6);
         let (mut at, mut next) = (0., 0);
@@ -841,6 +900,7 @@ impl World {
             let first = next;
             while let Some((_, gpio, pin)) = changes.get(next).filter(|c| c.0 <= at || at >= dt) {
                 pins.insert(*gpio, *pin);
+                self.logic.hear(*gpio, level(*pin));
                 next += 1;
             }
             let end = changes.get(next).map_or(dt, |c| c.0.min(dt).max(at));
@@ -863,13 +923,15 @@ impl World {
                     h = (2. * h).min(most);
                 }
             } else if jump || last {
-                let ix = known.iter().position(|(p, _)| *p == pins).unwrap_or_else(|| {
+                let before = self.logic.state();
+                let ix = known.iter().position(|(p, s, ..)| *p == pins && *s == before).unwrap_or_else(|| {
                     guess = self.moment(&pins, 0., still, &guess);
                     known.truncate(63);
-                    known.push((pins.clone(), self.read(&guess)));
+                    known.push((pins.clone(), before, self.read(&guess), self.logic.state()));
                     known.len() - 1
                 });
-                let volts = known[ix].1.clone();
+                self.logic.recall(&known[ix].3);
+                let volts = known[ix].2.clone();
                 if jump {
                     out.push(Reading { at, jump, volts: volts.clone() });
                 }
@@ -882,6 +944,7 @@ impl World {
             }
             at = end;
         }
+        self.traced = Some(std::mem::replace(&mut self.logic, now));
         if let Some((c, w)) = &mut self.fine {
             std::mem::swap(&mut self.capacitors, c);
             std::mem::swap(&mut self.windings, w);
@@ -940,19 +1003,21 @@ impl World {
         let mut amps: HashMap<u32, f64> = HashMap::new();
         let mut pin_amps: BTreeMap<u8, f64> = BTreeMap::new();
         let mut rail_amps = 0.;
-        let mut settled = true;
+        let (mut settled, mut restless) = (true, None);
         // A tick spans many periods, so only the steady one matters. Repeating finds it.
         for _ in 0..if period.is_some() { 3 } else { 1 } {
             let first = self.windings.clone();
             (average, amps, pin_amps, rail_amps) = (Vec::new(), HashMap::new(), BTreeMap::new(), 0.);
+            self.logic.unload();
             for w in cuts.windows(2) {
                 let (span, middle) = (w[1] - w[0], (w[0] + w[1]) / 2.);
                 let h = period.map(|t| t * span);
-                let (mut els, nodes) = self.elements(dt, h);
-                average.resize(nodes, 0.);
-                self.drivers(&mut els, pins, middle);
-                let s = newton(&els, nodes, &self.guess);
+                let guess = std::mem::take(&mut self.guess);
+                let (els, s) = self.solve(pins, dt, h, middle, &guess);
+                average.resize(s.v.len(), 0.);
                 settled &= s.settled;
+                self.logic.weigh(&s.v, span);
+                restless = restless.or(self.logic.restless);
                 for (a, v) in average.iter_mut().zip(&s.v) {
                     *a += v * span;
                 }
@@ -1047,6 +1112,12 @@ impl World {
             frame.gpio.insert(*g, v);
         }
 
+        self.ringing = if restless.is_some() { self.ringing + dt } else { 0. };
+        if let Some(part) = restless.filter(|_| self.ringing > 0.3) {
+            frame.alerts.push((part, "The outputs of these gates come back to their own inputs so that they never rest. On a real board they change millions of times a second, or stay half way.".into()));
+        }
+        self.logic.rest(|g| matches!(pins.get(&g), Some(Pin::Drive { .. } | Pin::Volts(_))));
+
         let mut sensed = Sensed { gpio: frame.gpio.clone(), ..Default::default() };
         let parts = std::mem::take(&mut self.circuit.parts);
         for p in &parts {
@@ -1071,7 +1142,7 @@ impl World {
         s.amps = amps as f32;
         // The pulse length on a signal wire, as servos and ESCs read it.
         let pulse = |w: &Self| {
-            let g = w.gpio_at(w.n(p, "SIG"))?;
+            let g = w.driver_of(w.n(p, "SIG"))?;
             match pins.get(&g) {
                 Some(Pin::Drive { duty, hz }) if (30. ..=500.).contains(hz) => {
                     Some(duty / hz * 1e6).filter(|us| (400. ..=2600.).contains(us))
@@ -1275,6 +1346,25 @@ impl World {
                     s.level = if s.volts > 2.5 && across(self, "LEDON", "GND") > 1.5 { 1. } else { 0. };
                 }
             }
+            Kind::Gates | Kind::ShiftRegister => {
+                let Device::Logic(chip) = p.device() else { return };
+                let (ground, supply) = chip.supply();
+                let leg = |leg: usize| volt(v, self.node[self.nets.of(p.id, leg - 1)]);
+                s.volts = (leg(supply) - leg(ground)) as f32;
+                let ((all, one), (most, whole)) = (self.logic.load(p.id), chip.limits());
+                (s.amps, s.angle) = (all as f32, f32::from(self.logic.byte(p.id)));
+                if s.volts > 7. {
+                    frame.alerts.push((p.id, format!("{:.1} V destroys this chip. It takes {} V at most.", s.volts, chip.most())));
+                } else if s.volts < -0.5 {
+                    frame.alerts.push((p.id, "VCC is below GND, which destroys this chip. Its supply is reversed.".into()));
+                } else if one * 1000. > most {
+                    frame.alerts.push((p.id, format!("An output of this chip is overloaded at {:.0} mA. The limit is {most} mA.", one * 1000.)));
+                } else if all * 1000. > whole {
+                    frame.alerts.push((p.id, format!("The outputs of this chip give {:.0} mA together. It takes {whole} mA at most.", all * 1000.)));
+                }
+                let reads = |n: usize| self.gpio_at(n).or_else(|| self.through_resistor(n));
+                sensed.answers.extend(self.logic.answer(p.id, reads, |n| self.driver_of(n)));
+            }
             _ => {}
         }
         self.states.insert(p.id, s);
@@ -1288,6 +1378,11 @@ impl World {
         } else if s.rotor.lost > 0. {
             frame.alerts.push((motor, "This motor cannot keep up and loses steps, so it is not where your code thinks. Step slower, or speed up gradually, as the AccelStepper library does. A very busy computer can cause this in the simulation too.".into()));
         }
+    }
+
+    /// The GPIO whose level this node has, directly or through a level shifter.
+    fn driver_of(&self, node: usize) -> Option<u8> {
+        self.gpio_at(node).or_else(|| self.gpio_at(self.logic.before(node)?))
     }
 
     fn through_resistor(&self, node: usize) -> Option<u8> {
@@ -1375,6 +1470,226 @@ mod tests {
         assert!((0.0048..0.0065).contains(&full), "{full}");
         t.duty(4, 0.5);
         assert!((t.run(0.1).parts[&l].amps / full - 0.5).abs() < 0.01);
+    }
+
+    /// A logic chip with its supply from this pin of the board.
+    fn chip(t: &mut Bench, kind: Kind, model: usize, supply: &str) -> u32 {
+        let p = t.add(kind, model, 0.);
+        t.wire((p, "VCC"), (t.esp, supply));
+        t.wire((p, "GND"), (t.esp, "GND"));
+        p
+    }
+    const HIGH: Pin = Pin::Drive { duty: 1., hz: 1000. };
+    const LOW: Pin = Pin::Drive { duty: 0., hz: 1000. };
+
+    #[test]
+    fn gates_drive_leds_and_each_other() {
+        // An AND made of two NANDs, and a lamp at the end.
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Gates, 0, "3V3");
+        let (r, l) = (t.add(Kind::Resistor, 0, 220.), t.add(Kind::Led, 0, 0.));
+        for (a, z) in [((p, "1A"), (t.esp, "GPIO4")), ((p, "1B"), (t.esp, "GPIO5")), ((p, "1Y"), (p, "2A")), ((p, "1Y"), (p, "2B")),
+            ((p, "2Y"), (r, "1")), ((r, "2"), (l, "A")), ((l, "K"), (t.esp, "GND")), ((p, "1Y"), (t.esp, "GPIO16"))] {
+            t.wire(a, z);
+        }
+        for i in 0..4 {
+            t.pins.insert(4, if i & 1 == 1 { HIGH } else { LOW });
+            t.pins.insert(5, if i & 2 == 2 { HIGH } else { LOW });
+            // Both gates within one step.
+            let f = t.run(0.01);
+            assert_eq!(f.parts[&l].amps > 0.003, i == 3, "{i}");
+            assert_eq!(f.gpio[&16] < 0.1, i == 3, "{i}");
+        }
+        // PWM goes through them.
+        t.duty(4, 0.25);
+        let f = t.run(0.05);
+        assert!((f.gpio[&16] - 3.3 * 0.75).abs() < 0.05, "{}", f.gpio[&16]);
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+    }
+
+    #[test]
+    fn a_level_shifter_reaches_five_volts() {
+        let mut t = Bench::new();
+        let (p, s) = (chip(&mut t, Kind::Gates, 7, "5V"), t.add(Kind::Servo, 0, 0.));
+        for (a, z) in [((p, "1A"), (t.esp, "GPIO4")), ((p, "1OE"), (t.esp, "GND")), ((p, "1Y"), (s, "SIG")), ((s, "V+"), (t.esp, "5V")), ((s, "GND"), (t.esp, "GND"))] {
+            t.wire(a, z);
+        }
+        t.pins.insert(4, HIGH);
+        let mut w = World::new(t.c.clone(), t.b);
+        w.step(&t.pins, 0.01);
+        let y = w.n(w.circuit.part(p).unwrap(), "1Y");
+        assert!(w.guess[y] > 4.8, "{}", w.guess[y]);
+        // A servo behind it still knows its pulses.
+        t.pins.insert(4, Pin::Drive { duty: 1500. / 20000., hz: 50. });
+        assert!((t.run(1.).parts[&s].angle - 90.).abs() < 1.);
+    }
+
+    #[test]
+    fn a_latch_of_two_gates_remembers() {
+        // Two NORs. GPIO4 sets it and GPIO5 resets it.
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Gates, 1, "3V3");
+        for (a, z) in [((p, "1A"), (t.esp, "GPIO5")), ((p, "2A"), (t.esp, "GPIO4")), ((p, "1Y"), (p, "2B")), ((p, "2Y"), (p, "1B")), ((p, "1Y"), (t.esp, "GPIO16"))] {
+            t.wire(a, z);
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        for (set, reset, want) in [(true, false, Some(true)), (false, false, Some(true)), (false, true, Some(false)), (false, false, Some(false)),
+            (true, true, Some(false)), (false, false, None), (true, false, Some(true)), (false, false, Some(true))] {
+            let pins = [(4, if set { HIGH } else { LOW }), (5, if reset { HIGH } else { LOW })].into();
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                let (f, _) = w.step(&pins, 0.01);
+                assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+                seen.push(f.gpio[&16] > 2.);
+            }
+            // From the forbidden state it falls to one side and stays there.
+            assert!(seen.iter().all(|s| *s == want.unwrap_or(seen[0])), "{set} {reset}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_ring_of_gates_is_explained_and_does_not_hang() {
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Gates, 2, "3V3");
+        for (a, z) in [("1Y", "2A"), ("2Y", "3A"), ("3Y", "1A")] {
+            t.wire((p, a), (p, z));
+        }
+        let f = t.run(1.);
+        assert!(f.alerts.iter().any(|a| a.0 == p && a.1.contains("never rest")), "{:?}", f.alerts);
+        // An inverter that is joined to itself.
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Gates, 2, "3V3");
+        t.wire((p, "1A"), (p, "1Y"));
+        assert!(t.run(1.).alerts.iter().any(|a| a.0 == p));
+    }
+
+    #[test]
+    fn a_slow_oscillator_swings_between_the_thresholds() {
+        let mut t = Bench::new();
+        let (p, r, c) = (chip(&mut t, Kind::Gates, 4, "3V3"), t.add(Kind::Resistor, 0, 10_000.), t.add(Kind::Capacitor, 0, 100.));
+        for (a, z) in [((p, "1Y"), (r, "1")), ((r, "2"), (p, "1A")), ((c, "+"), (p, "1A")), ((c, "-"), (t.esp, "GND")), ((p, "1Y"), (t.esp, "GPIO16"))] {
+            t.wire(a, z);
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        let mut rises = Vec::new();
+        let mut last = true;
+        for i in 0..1000 {
+            let (f, _) = w.step(&t.pins, 0.01);
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            let high = f.gpio[&16] > 1.65;
+            if high && !last {
+                rises.push(i as f64 * 0.01);
+            }
+            last = high;
+        }
+        // RC is one second, and the thresholds are at 0.55 and 0.36 of the supply.
+        let want = (0.55f64 / 0.36).ln() + ((1. - 0.36) / (1. - 0.55f64)).ln();
+        let period = (rises.last().unwrap() - rises[0]) / (rises.len() - 1) as f64;
+        assert!((period - want).abs() < 0.03, "{period} instead of {want}");
+    }
+
+    /// The edges of `shiftOut` and a latch, from `start` seconds on.
+    fn shifted(bytes: &[u8], start: f64) -> Vec<(f64, u8, Pin)> {
+        let mut out = vec![(5, LOW)];
+        for bit in bytes.iter().flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 == 1)) {
+            out.extend([(23, if bit { HIGH } else { LOW }), (18, HIGH), (18, LOW)]);
+        }
+        out.push((5, HIGH));
+        out.into_iter().enumerate().map(|(i, (g, p))| (start + i as f64 * 1e-6, g, p)).collect()
+    }
+
+    fn register(model: usize, supply: &str) -> (Bench, u32) {
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::ShiftRegister, model, supply);
+        for (a, z) in [("SRCLR", supply), ("SER", "GPIO23"), ("SRCLK", "GPIO18"), ("RCLK", "GPIO5")] {
+            t.wire((p, a), (t.esp, z));
+        }
+        t.pins = [(23, LOW), (18, LOW), (5, HIGH)].into();
+        (t, p)
+    }
+
+    #[test]
+    fn two_shift_registers_light_sixteen_leds() {
+        let (mut t, first) = register(0, "3V3");
+        let second = chip(&mut t, Kind::ShiftRegister, 0, "3V3");
+        for (a, z) in [("SRCLR", "3V3"), ("SRCLK", "GPIO18"), ("RCLK", "GPIO5"), ("OE", "GPIO4")] {
+            t.wire((second, a), (t.esp, z));
+        }
+        t.wire((first, "OE"), (t.esp, "GND"));
+        t.wire((first, "QH'"), (second, "SER"));
+        let mut leds = Vec::new();
+        for p in [first, second] {
+            for q in ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"] {
+                let (r, l) = (t.add(Kind::Resistor, 0, 220.), t.add(Kind::Led, 0, 0.));
+                t.wire((p, q), (r, "1"));
+                t.wire((r, "2"), (l, "A"));
+                t.wire((l, "K"), (t.esp, "GND"));
+                leds.push(l);
+            }
+        }
+        t.duty(4, 0.25);
+        let mut w = World::new(t.c.clone(), t.b);
+        assert_eq!(w.listens(), 1 << 23 | 1 << 18 | 1 << 5 | 1 << 4);
+        w.step(&t.pins, 0.01);
+        w.follow(&shifted(&[0b1100_0101, 0b0011_0110], 0.), 0.01);
+        let f = w.step(&t.pins, 0.01).0;
+        let lit: String = leds.iter().map(|l| if f.parts[l].amps > 1e-3 { '1' } else { '0' }).collect();
+        // The first byte is in the second chip, and QA has the lowest bit.
+        assert_eq!(lit, "0110110010100011");
+        assert_eq!(f.parts[&first].reading(Kind::ShiftRegister).unwrap(), "A to H: 01101100");
+        // OE of the second one has PWM: high for a quarter of the time, so a quarter is missing.
+        let share = f.parts[&leds[8]].amps / f.parts[&leds[1]].amps;
+        assert!((share - 0.75).abs() < 0.03, "{share}");
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+        // Without the latch nothing changes.
+        let mut edges = shifted(&[0xff, 0xff], 0.);
+        edges.pop();
+        w.follow(&edges, 0.01);
+        assert_eq!(w.logic.byte(first), 0b0011_0110);
+    }
+
+    #[test]
+    fn an_output_without_a_resistor_is_overloaded() {
+        let (mut t, p) = register(1, "5V");
+        t.wire((p, "OE"), (t.esp, "GND"));
+        for q in ["QA", "QB"] {
+            let l = t.add(Kind::Led, 0, 0.);
+            t.wire((p, q), (l, "A"));
+            t.wire((l, "K"), (t.esp, "GND"));
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        w.step(&t.pins, 0.01);
+        w.follow(&shifted(&[1], 0.), 0.01);
+        let f = w.step(&t.pins, 0.01).0;
+        assert!(f.alerts.iter().any(|a| a.0 == p && a.1.contains("overloaded")), "{:?}", f.alerts);
+    }
+
+    /// The scope sees the outputs change at the edge that changes them, and follows a latch.
+    #[test]
+    fn the_scope_sees_every_output_of_a_register() {
+        let (mut t, p) = register(0, "3V3");
+        t.wire((p, "OE"), (t.esp, "GND"));
+        let mut w = World::new(t.c.clone(), t.b);
+        let q = End { part: p, terminal: t.c.part(p).unwrap().terminal("QA", t.b).unwrap() };
+        w.set_probes(&[q]);
+        w.step(&t.pins, 0.01);
+        let mut high = Vec::new();
+        for round in 0..3 {
+            let edges: Vec<_> = [shifted(&[1], 0.001), shifted(&[2], 0.004)].concat();
+            let start = t.pins.clone();
+            w.follow(&edges, 0.01);
+            for r in w.trace(&start, &edges, 0.01) {
+                let v = r.volts[0].unwrap();
+                if r.jump && high.last().map_or(v > 1.65, |h: &(f64, bool)| h.1 != (v > 1.65)) {
+                    high.push((round as f64 * 0.01 + r.at, v > 1.65));
+                }
+            }
+            w.step(&t.pins, 0.01);
+        }
+        // 26 edges after the beginning comes the latch.
+        let want: Vec<_> = (0..3).flat_map(|i| [(i as f64 * 0.01 + 0.001025, true), (i as f64 * 0.01 + 0.004025, false)]).collect();
+        assert_eq!(high.len(), 6, "{high:?}");
+        assert!(high.iter().zip(&want).all(|(a, b)| (a.0 - b.0).abs() < 1e-7 && a.1 == b.1), "{high:?}");
     }
 
     fn stepper(model: usize, more: &[(&str, &str)]) -> (Bench, u32, u32) {

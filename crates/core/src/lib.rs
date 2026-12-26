@@ -27,6 +27,7 @@ pub mod identify;
 pub mod index;
 pub(crate) mod libraries;
 pub mod live;
+pub mod logic;
 pub mod lsp;
 pub mod mcp;
 pub mod pins;

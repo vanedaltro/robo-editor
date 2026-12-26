@@ -149,7 +149,7 @@ impl Recorder {
             Point::Level(gpio) => 1u64.checked_shl(*gpio as u32).unwrap_or(0),
             Point::Volts(_) => u64::MAX,
         });
-        format!("{} {:x}", self.number, mask | self.listened)
+        format!("{} {:x} {:x}", self.number, mask | self.listened, self.listened)
     }
 
     /// The sketch starts over, and its clock with it.
