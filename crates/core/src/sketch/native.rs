@@ -490,12 +490,14 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
         Native::pin_mode => {
             if let Some(pin) = pin {
                 v.hw.mode(pin, a[1] as i32, now);
+                bus.pin(pin as u8, v.hw.pins[pin].show());
             }
             v.debt += 500;
         }
         Native::digital_write => {
             if let Some(pin) = pin {
                 v.hw.write(pin, a[1] as i32 != 0, now);
+                bus.pin(pin as u8, v.hw.pins[pin].show());
             }
             v.debt += 200;
         }

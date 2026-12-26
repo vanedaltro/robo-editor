@@ -44,6 +44,7 @@ pub enum Kind {
     Stepper,
     StepperDriver,
     GearedStepper,
+    LaserSensor,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -117,6 +118,8 @@ const MOVES: &[Value] = &[
 const THRESHOLD: &[Value] = &[Value { label: "Threshold", unit: "%", min: 5., max: 95., default: 50., live: true }];
 /// No width means no line, and a wide one is a crossing.
 const LINE_WIDTH: &[Value] = &[Value { label: "Line width", unit: "mm", min: 0., max: 90., default: 19., live: true }];
+/// White paper, unless it is changed.
+const REFLECTION: &[Value] = &[Value { label: "Reflection", unit: "%", min: 3., max: 100., default: 88., live: true }];
 const TWO: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 4, 0)];
 const THREE: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 1, 0), ("3", 2, 0)];
 const LEGGED: (f32, f32, f32, f32) = (-0.6, -2.6, 2.6, -0.5);
@@ -166,6 +169,9 @@ pub static SPECS: &[Spec] = &[
         v("Light", "%", 0., 100., 50., true)),
     spec!(Ultrasonic, "Ultrasonic HC-SR04", "Inputs", &[("VCC", 0, 0), ("TRIG", 1, 0), ("ECHO", 2, 0), ("GND", 3, 0)],
         (-3.5, -6., 6.5, -0.5), &[], v("Distance", "cm", 2., 400., 60., true)),
+    spec!(LaserSensor, "Laser distance sensor VL53L0X", "Inputs",
+        &[("VIN", 0, 0), ("GND", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0), ("GPIO1", 4, 0), ("XSHUT", 5, 0)],
+        (-0.7, -5.4, 5.7, -0.5), &[], v("Distance", "mm", 20., 2500., 300., true)),
     spec!(MotionSensor, "Motion sensor MPU-6050", "Inputs",
         &[("VCC", 0, 0), ("GND", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0), ("XDA", 4, 0), ("XCL", 5, 0), ("AD0", 6, 0), ("INT", 7, 0)],
         (-0.7, -6.4, 7.7, -0.5), &[], v("Pitch", "°", -90., 90., 0., true)),
@@ -250,6 +256,7 @@ impl Kind {
             Kind::MotionSensor => MOVES,
             Kind::LineSensor => THRESHOLD,
             Kind::LineArray => LINE_WIDTH,
+            Kind::LaserSensor => REFLECTION,
             _ => &[],
         }
     }

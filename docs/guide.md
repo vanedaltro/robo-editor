@@ -169,7 +169,7 @@ It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on ma
 - `Preferences` and `EEPROM` keep their values in the project's `.solder/sim` folder, so they outlast a restart. Delete `sketch.flash` there to start empty.
 - Not simulated: suspending tasks, sleep, Bluetooth, SD cards and file systems. Sketches that use them do not compile in the simulator.
 - Keep times in `unsigned long`, as Arduino's examples do. In the simulator, a sketch that keeps `micros()` in a `uint32_t` goes wrong after 71 minutes, and `millis()` after 49 days. On a board both are right.
-- `Wire` and `SPI` reach the displays and motion sensors in the circuit.
+- `Wire` and `SPI` reach the displays, motion sensors and laser distance sensors in the circuit.
 - WiFi always connects.
 - Most ordinary Arduino libraries work, see below.
 - Memory limits, exact timing, brownouts and electrical noise are not modelled. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
@@ -186,7 +186,7 @@ The simulator compiles the real source of the libraries that your sketch include
 
 The first run takes longer, up to a minute with a big library. After that only what you change is compiled again.
 
-These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. VL53L0X compiles, but there is no such sensor for the circuit yet. FastLED does not compile, because it talks to parts of the chip that Solder does not simulate.
+These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. So were the VL53L0X libraries of Pololu and Adafruit, with the sensor in the circuit. FastLED does not compile, because it talks to parts of the chip that Solder does not simulate.
 
 - A library that writes to the pins' registers works, but the circuit only sees the result at its next call of an Arduino function. Very short pulses made that way are lost, and Solder says so once.
 - LED strips are not in the circuit yet. NeoPixel shows its first LED if the pin is the board's own colour LED.
@@ -208,6 +208,17 @@ Power line sensors from 3V3, since their outputs reach as high as their supply.
 - **28BYJ-48** comes with its ULN2003 driver on IN1 to IN4. A turn of its shaft is 2048 full steps. The Stepper and AccelStepper libraries want its pins in the order IN1, IN3, IN2, IN4.
 
 The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too.
+
+### Laser distance sensors
+
+The VL53L0X measures how far away something is, in millimetres. "Distance" and "Reflection" are what stands in front of it, and you change both while the sketch runs: 88 % is white paper, 17 % a dark grey.
+
+- **Wiring:** VIN to 3V3, GND to GND, and SDA and SCL as for any I2C part. The board pulls both lines up to VIN, so do not power it from 5 V.
+- **Reach:** about 1.2 m, or 0.8 m for the dark grey. The long range settings of the libraries reach 2.2 m. Beyond that the sensor says 8190.
+- **Time:** a measurement takes as long as the timing budget that the sketch sets, 33 ms at first. Single, continuous and timed measurements work.
+- **Several sensors on one bus:** all start at address 0x29. Wire XSHUT of each to its own GPIO. Hold them off with LOW, then let one after the other go on and give it its address with `setAddress`. A sensor that goes off forgets its address. Solder tells you when two answer at once.
+
+Readings are exact: the simulated sensor has no noise, does not see sunlight or a window in front of it, and measures well below 3 cm where a real one does not. The strength of the signal is only a rough guide. Its interrupt pin, GPIO1, is not simulated. Adafruit's `readRange` and `rangingTest` only look 200 times for a result, so with a long timing budget, as in the library's high accuracy setting, they give up with an error. In the simulator that is after about 130 ms, or 35 ms with the bus at 400 kHz. `startRange` and `isRangeComplete` wait as long as it takes.
 
 ### Displays and motion sensors
 

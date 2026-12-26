@@ -51,7 +51,7 @@ static PARTS: &[Part] = &[
     id("BMP180 pressure sensor", &[0x77], 0xD0, &[0x55]),
     id("BMP388 pressure sensor", WEATHER, 0x00, &[0x50]),
     plain("MS5611 pressure sensor", WEATHER),
-    id("VL53L0X distance sensor", &[0x29], 0xC0, &[0xEE]),
+    Part { kind: Some(Kind::LaserSensor), ..id("VL53L0X distance sensor", &[0x29], 0xC0, &[0xEE]) },
     id("BNO055 orientation sensor", &[0x28, 0x29], 0x00, &[0xA0]),
     plain("VL53L1X distance sensor", &[0x29]),
     plain("TCS34725 colour sensor", &[0x29]),
@@ -171,7 +171,7 @@ mod tests {
         ] {
             let f = &at(&[address], &[(address, register, value)])[0];
             assert!(f.sure && f.name.unwrap().starts_with(name) && f.others.is_empty(), "{f:?}");
-            assert_eq!(f.kind, (name == "MPU-6050").then_some(Kind::MotionSensor));
+            assert_eq!(f.kind, match name { "MPU-6050" => Some(Kind::MotionSensor), "VL53L0X" => Some(Kind::LaserSensor), _ => None });
         }
     }
 

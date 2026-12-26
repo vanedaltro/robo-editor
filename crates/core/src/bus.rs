@@ -2,7 +2,7 @@
 
 use crate::board::Board;
 use crate::circuit::Circuit;
-use crate::engine::Frame;
+use crate::engine::{Frame, Pin};
 use crate::{i2c, spi};
 
 pub struct Buses {
@@ -21,6 +21,7 @@ impl Buses {
     }
 
     pub fn restart(&mut self) {
+        self.i2c.restart();
         self.spi.restart();
     }
 
@@ -28,6 +29,11 @@ impl Buses {
     pub fn follow(&mut self, frame: &mut Frame, dt: f64) {
         self.i2c.follow(frame, dt);
         self.spi.follow(frame);
+    }
+
+    /// Takes what the sketch does with a pin, which some parts must know before the next step.
+    pub fn pin(&mut self, gpio: u8, pin: Pin) {
+        self.i2c.pin(gpio, pin);
     }
 
     /// Pins that a sketch may use for SPI without the hardware.

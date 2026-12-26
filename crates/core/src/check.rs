@@ -189,17 +189,19 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     say(p.id, Error, "A brushless motor needs all three wires on an ESC. It cannot run from a pin or battery.".into());
                 }
             }
-            Kind::Oled | Kind::MotionSensor => {
-                let (v, g, sda, scl) = (net(p, "VCC"), net(p, "GND"), net(p, "SDA"), net(p, "SCL"));
+            Kind::Oled | Kind::MotionSensor | Kind::LaserSensor => {
+                let laser = p.kind == Kind::LaserSensor;
+                let feed = if laser { "VIN" } else { "VCC" };
+                let (v, g, sda, scl) = (net(p, feed), net(p, "GND"), net(p, "SDA"), net(p, "SCL"));
                 if Some(v) == pads.gnd && (pads.v3 == Some(g) || pads.v5 == Some(g)) {
-                    say(p.id, Error, "VCC and GND are swapped, which destroys this part.".into());
+                    say(p.id, Error, format!("{feed} and GND are swapped, which destroys this part."));
                 } else if [v, g, sda, scl].iter().any(|n| wired(*n)) {
                     if !wired(v) || !wired(g) {
-                        say(p.id, Error, "This part has no power, so it will not answer. Wire VCC to 3V3 and GND to GND.".into());
+                        say(p.id, Error, format!("This part has no power, so it will not answer. Wire {feed} to 3V3 and GND to GND."));
                     } else if pads.gnd != Some(g) {
                         say(p.id, Error, "This part's GND is not joined to the board's GND, so the two cannot talk.".into());
                     } else if !supply(v) && gpio_on(v).is_none() {
-                        say(p.id, Warning, "VCC is not on a supply. Wire it to 3V3.".into());
+                        say(p.id, Warning, format!("{feed} is not on a supply. Wire it to 3V3."));
                     }
                     if let Some(pin) = gpio_on(v) {
                         say(p.id, Warning, format!("GPIO{pin} powers this part, so it only works while that pin is high. Use 3V3."));
@@ -227,11 +229,28 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 let clash = c.parts.iter().take_while(|q| q.id != p.id).find(|q| {
                     at.is_some() && i2c::address(q, &nets, &pads, board) == at && wired(sda)
                         && (net(q, "SDA"), net(q, "SCL")) == (sda, scl)
+                        // A sketch can hold the others off and give this one a new address.
+                        && !(laser && [p, q].into_iter().any(|x| gpio_on(net(x, "XSHUT")).is_some()))
                 });
                 if let (Some(q), Some(at)) = (clash, at) {
-                    let fix = if p.kind == Kind::Oled { "Move the address jumper of one display" } else { "Wire AD0 of one sensor to 3V3" };
+                    let fix = if laser { "Wire XSHUT of each to its own GPIO, and give them addresses one after the other with setAddress" } else if p.kind == Kind::Oled { "Move the address jumper of one display" } else { "Wire AD0 of one sensor to 3V3" };
                     say(p.id, Error, format!("This part and another {} both have the address {at:#04X}, so they answer at once. {fix}.",
                         q.kind.spec().name).replace("0X", "0x"));
+                }
+                if laser {
+                    let high = |n: usize| pads.v5 == Some(n) || regulated(n).map_or(has(n, Kind::Battery), |v| v > 3.6);
+                    if high(v) && gpio_on(sda).or(gpio_on(scl)).is_some() {
+                        say(p.id, Warning, "This part pulls SDA and SCL up to VIN, so with 5 V there the ESP32's pins get more than the 3.3 V they tolerate. Wire VIN to 3V3.".into());
+                    }
+                    if let Some(leg) = ["XSHUT", "GPIO1"].into_iter().find(|l| high(net(p, l))) {
+                        say(p.id, Error, format!("{leg} is wired to 5 V, which destroys this part. It takes 3.3 V there."));
+                    }
+                    if Some(net(p, "XSHUT")) == pads.gnd {
+                        say(p.id, Error, "XSHUT is on ground, which keeps this part off. Leave it open, or wire it to a GPIO.".into());
+                    }
+                    if wired(net(p, "GPIO1")) {
+                        say(p.id, Warning, "The simulator does not drive GPIO1. Code that waits for it only works on a real board.".into());
+                    }
                 }
                 if p.kind == Kind::MotionSensor && wired(net(p, "INT")) {
                     say(p.id, Warning, "The simulator does not drive INT. Code that waits for it only works on a real board.".into());
@@ -643,6 +662,42 @@ mod tests {
         });
         assert!(twins(false).contains("both have the address 0x68"), "{}", twins(false));
         assert_eq!(twins(true), "");
+    }
+
+    #[test]
+    fn laser_sensors_share_a_bus_only_with_xshut() {
+        let (mut c, b, esp) = setup();
+        let first = c.add(Kind::LaserSensor, 40, 40);
+        assert_eq!(text(&c, b), "", "nothing is wired yet");
+        wire(&mut c, b, (esp, "GPIO21"), (first, "SDA"));
+        assert!(text(&c, b).contains("Wire VIN to 3V3") && text(&c, b).contains("SCL is not connected"), "{}", text(&c, b));
+        for (pad, leg) in [("GPIO22", "SCL"), ("3V3", "VIN"), ("GND", "GND")] {
+            wire(&mut c, b, (esp, pad), (first, leg));
+        }
+        assert_eq!(text(&c, b), "");
+        let second = c.add(Kind::LaserSensor, 60, 40);
+        for leg in ["VIN", "GND", "SDA", "SCL"] {
+            wire(&mut c, b, (first, leg), (second, leg));
+        }
+        assert!(text(&c, b).contains("both have the address 0x29") && text(&c, b).contains("setAddress"), "{}", text(&c, b));
+        let mut low = c.clone();
+        wire(&mut low, b, (esp, "GND"), (second, "XSHUT"));
+        assert!(text(&low, b).contains("keeps this part off"));
+        wire(&mut c, b, (esp, "GPIO16"), (second, "XSHUT"));
+        assert_eq!(text(&c, b), "", "one that can be switched off is enough");
+        wire(&mut c, b, (esp, "GPIO17"), (second, "GPIO1"));
+        assert!(text(&c, b).contains("does not drive GPIO1"));
+    }
+
+    #[test]
+    fn five_volts_are_too_much_around_a_laser_sensor() {
+        let (mut c, b, esp) = setup();
+        let s = c.add(Kind::LaserSensor, 40, 40);
+        for (pad, leg) in [("GPIO21", "SDA"), ("GPIO22", "SCL"), ("5V", "VIN"), ("GND", "GND"), ("5V", "XSHUT")] {
+            wire(&mut c, b, (esp, pad), (s, leg));
+        }
+        let said = text(&c, b);
+        assert!(said.contains("pulls SDA and SCL up to VIN") && said.contains("XSHUT is wired to 5 V"), "{said}");
     }
 
     #[test]

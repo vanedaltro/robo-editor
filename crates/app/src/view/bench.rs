@@ -160,7 +160,7 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
     match part.kind {
         Kind::Led | Kind::Capacitor | Kind::Button | Kind::Potentiometer | Kind::LightSensor | Kind::Buzzer
         | Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Ultrasonic
-        | Kind::Oled | Kind::MotionSensor | Kind::Tft | Kind::Regulator | Kind::LineSensor | Kind::LineArray => {
+        | Kind::Oled | Kind::MotionSensor | Kind::LaserSensor | Kind::Tft | Kind::Regulator | Kind::LineSensor | Kind::LineArray => {
             for (_, x, y) in part.kind.spec().terminals {
                 pen.line(&[(*x as f32, *y as f32), (*x as f32, *y as f32 - 0.9)], 0.16, lead);
             }
@@ -524,6 +524,18 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
             for (name, x, _) in part.kind.spec().terminals {
                 pen.text((*x as f32, -1.05), 0.42, white(), if *name == "LEDON" { "LED" } else { *name });
             }
+        }
+        Kind::LaserSensor => {
+            pen.rect(-0.7, -5.4, 5.7, -0.5, 0.2, hex(0x2b3f7a));
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), match *name { "GPIO1" => "INT", "XSHUT" => "XSH", n => n });
+            }
+            // The two windows of the chip, one for the light that leaves and one for the echo.
+            pen.rect(1.1, -4.6, 3.9, -3.2, 0.1, hex(INK));
+            pen.dot((1.7, -3.9), 0.28, if level >= 1. { hex(0xd98bff) } else { hex(0x4a5257) });
+            pen.dot((3.2, -3.9), 0.42, hex(0x4a5257));
+            let distance = part.dials().first().map_or(0., |d| d.1);
+            pen.text((2.5, -2.3), 0.6, white(), format!("{distance:.0} mm"));
         }
         Kind::MotionSensor => {
             pen.rect(-0.7, -6.4, 7.7, -0.5, 0.2, hex(0x1f4f9a));

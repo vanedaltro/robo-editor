@@ -55,7 +55,7 @@ impl PinState {
     pub fn read(&self) -> bool {
         if self.driven() { self.latch } else { self.level }
     }
-    fn show(&self) -> Pin {
+    pub fn show(&self) -> Pin {
         if self.pwm {
             return Pin::Drive { duty: (f64::from(self.duty) / (1u64 << self.bits.clamp(0, 31)) as f64).min(1.), hz: self.hz };
         }

@@ -598,3 +598,25 @@ fn it_is_much_faster_than_real_time() {
     println!("{times:.0} times faster than real time");
     assert!(times > if cfg!(debug_assertions) { 2. } else { 20. }, "{times}");
 }
+
+#[test]
+fn laser_sensors_measure_in_the_browser_too() {
+    use crate::circuit::End;
+    let mut r = sketch(crate::sim::tests::LASERS);
+    let board = by_id("esp32-devkit-v1").unwrap();
+    let ids = [r.circuit.board_part().unwrap().id, r.circuit.add(Kind::LaserSensor, 60, 0), r.circuit.add(Kind::LaserSensor, 60, 20)];
+    for (id, mm) in ids[1..].iter().zip([456., 1500.]) {
+        r.circuit.part_mut(*id).unwrap().value = mm;
+    }
+    for (p, x, q, y) in crate::sim::tests::LASER_WIRES {
+        let end = |part, name| End { part, terminal: r.circuit.part(part).unwrap().terminal(name, board).unwrap() };
+        let (x, y) = (end(ids[p], x), end(ids[q], y));
+        assert!(r.circuit.connect(x, y, 0));
+    }
+    r.bus.set_circuit(&r.circuit);
+    r.world.set_circuit(r.circuit.clone());
+    r.run(1.5);
+    let last = &r.lines.last().unwrap().1;
+    assert!(last.starts_with("a 456 b 8190 model ee"), "{last}");
+    assert!(r.lines.len() > 3 && r.frame.alerts.is_empty(), "{:?} {:?}", r.lines, r.frame.alerts);
+}
