@@ -14,6 +14,8 @@ use solder_core::project::{Kind, Project};
 use solder_core::serial::{self, Link};
 use solder_core::setup;
 use solder_core::sim::{self, Simulation, Unavailable};
+use crate::world;
+use solder_core::world::story;
 use solder_core::toolchain::{self, Action, Flashing, Interrupts, Step};
 use std::fmt;
 use std::io::{BufRead, IsTerminal as _, Write};
@@ -58,6 +60,12 @@ pub fn problems(report: &Report, compiler: &[Diagnostic], circuit: Option<&Circu
             let name = c.part(f.part).map_or("Circuit", |p| p.kind.spec().name);
             Problem { severity: f.severity, message: format!("{name}: {}", f.message), at: None, part: Some(f.part) }
         }));
+        let here = Some((project.root.join(solder_core::world::Scene::FILE), 0, 0));
+        match world::of(project, c) {
+            Ok(Some(s)) => out.extend(solder_core::world::check::check(&s, c).into_iter().map(|w| Problem { severity: Severity::Warning, message: w, at: here.clone(), part: None })),
+            Ok(None) => {}
+            Err(e) => out.push(Problem { severity: Severity::Error, message: format!("{e:#}"), at: here, part: None }),
+        }
     }
     out.extend(Shelf::of(&project.root).mistakes().into_iter().map(|(id, line, message)| {
         Problem { severity: Severity::Error, message, at: Some((project.root.join(own::path(&id)), line as u32, 0)), part: None }
@@ -285,6 +293,9 @@ pub fn prepare(project: &Project) -> Result<Option<PathBuf>> {
 
 pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
     let circuit = Circuit::load(&project.root, project.board)?;
+    let scene = world::of(project, &circuit)?;
+    let tapes = scene.as_ref().map(story::lines).unwrap_or_default();
+    let mut way = story::Story::default();
     let Some(program) = prepare(project)? else { return Ok(false) };
     let (tx, rx) = mpsc::channel();
     forward_typing(tx.clone());
@@ -295,6 +306,8 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
     let simulation = Simulation::start(program, circuit.clone(), project.board, move |e| {
         drop(tx.send(Event::Simulation(e)));
     });
+    world::enter(&simulation, &scene);
+    let begun = Instant::now();
     let mut last = Frame::default();
     let mut warned = HashSet::new();
     loop {
@@ -311,6 +324,9 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
                         eprintln!("{name}: {}", a.1);
                     }
                 }
+                if let (Some(s), Some(p)) = (&scene, &f.place) {
+                    way.take(begun.elapsed().as_secs_f64(), s, &circuit, p, &tapes);
+                }
                 last = f;
             }
             Ok(Event::Simulation(sim::Event::Ended(why))) => bail!(why),
@@ -320,6 +336,7 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
         }
     }
     drop(simulation);
+    way.tell().iter().for_each(|l| println!("{l}"));
     for p in &circuit.parts {
         if let Some(r) = last.reading(p) {
             println!("{}: {r}", p.kind.spec().name);

@@ -498,6 +498,8 @@ impl Arena {
             Some(Drag::Carry(by)) => {
                 let Some(f) = self.floor(at) else { return };
                 let heading = self.live.as_ref().map_or(0., |l| solder_core::world::mechanics::tilt(l.motion.robot.turn).2);
+                // It did not drive there.
+                self.trail.clear();
                 cx.emit(Event::Put(f.0 + by.0, f.1 + by.1, heading));
                 return;
             }

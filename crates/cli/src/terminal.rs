@@ -110,6 +110,9 @@ pub fn rescue(app: &App, session: &Session) -> Option<PathBuf> {
     if app.circuit_dirty() && let Some(text) = app.circuit.as_ref().and_then(|c| serde_json::to_string_pretty(c).ok()) {
         keep(Path::new(Circuit::FILE), &text);
     }
+    if app.world_dirty() && let Some(scene) = app.world_scene() {
+        keep(Path::new(solder_core::world::Scene::FILE), &scene.to_text());
+    }
     for d in app.desk.docs.iter().filter(|d| d.dirty()) {
         if let Ok(name) = d.path.strip_prefix(&app.project.root) {
             keep(name, &d.ed.schematic().to_text());

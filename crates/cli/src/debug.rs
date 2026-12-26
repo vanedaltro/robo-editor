@@ -199,6 +199,7 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>, simulate: 
                     drop(tx.send(Input::Simulation(e)));
                 }
             });
+            crate::world::enter(&simulation, &crate::world::of(project, &circuit)?);
             (session, Some((simulation, circuit)))
         }
     };

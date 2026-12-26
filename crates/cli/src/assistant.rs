@@ -690,6 +690,13 @@ impl App {
                 return settle("circuit.json");
             }
         }
+        if self.world_dirty() {
+            self.save_world();
+            self.clear_confirm();
+            if self.world_dirty() {
+                return settle("world.json");
+            }
+        }
         self.status = said;
         Ok(())
     }

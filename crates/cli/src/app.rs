@@ -73,6 +73,8 @@ pub enum View {
     Circuit,
     /// The simulated displays and the live pins.
     Screens,
+    /// The robot's world, as a plan or in 3D.
+    World,
     /// Schematics for SPICE.
     Schematic,
 }
@@ -204,6 +206,8 @@ pub enum Prompt {
     /// The file for the points of the curves.
     ExportCurves,
     NewSheet,
+    /// Numbers of what is chosen in the world.
+    World,
 }
 
 /// A question answered by pressing the same key again.
@@ -242,6 +246,7 @@ pub struct App {
     pub circuit: Option<Circuit>,
     pub sheet: Sheet,
     pub screens: Shown,
+    pub arena: crate::world::Arena,
     pub desk: Desk,
     pub knobs: Vec<Knob>,
     /// The slider the keys move.
@@ -386,6 +391,7 @@ impl App {
             circuit: None,
             sheet: Sheet::new(project.board),
             screens: Shown::default(),
+            arena: Default::default(),
             desk: Desk::default(),
             knobs: Vec::new(),
             knob: 0,
@@ -425,6 +431,7 @@ impl App {
         app.marks.restore(&app.project.root);
         app.read_tree();
         app.load_circuit();
+        app.load_world();
         if let Some(main) = app.project.main_file() {
             app.load(&main)?;
         }
@@ -616,6 +623,7 @@ impl App {
             View::Code => key,
             View::Circuit => view::CIRCUIT,
             View::Screens => view::SCREENS,
+            View::World => view::WORLD,
             View::Schematic => self.desk.key(),
         };
         Ok(session.focus(key)?)
@@ -857,6 +865,7 @@ impl App {
         }
         match action {
             actions::SAVE if self.view == View::Schematic => drop(self.save_schematic(self.desk.at)),
+            actions::SAVE if self.view == View::World => self.save_world(),
             actions::SAVE if self.view != View::Code => self.save_circuit(),
             actions::SAVE => {
                 if self.active < self.buffers.len() {
@@ -897,6 +906,7 @@ impl App {
                     self.focus_editor(session)?;
                 }
             }
+            actions::SHOW_WORLD => self.toggle_world(session)?,
             actions::SHOW_SCREENS => self.toggle_screens(session)?,
             actions::SHOW_SCHEMATIC => self.toggle_schematic(session)?,
             actions::NEW_SCHEMATIC => self.choose_schematic(session)?,
@@ -904,7 +914,7 @@ impl App {
             actions::NEXT_PIN | actions::LAST_PIN => self.schematic_action(action),
             actions::NEW_SHEET if self.view == View::Schematic => self.ask(Prompt::NewSheet, session)?,
             actions::NEW_SHEET => self.say("Open a schematic first: Alt+C.", Tone::Hint),
-            actions::FIND | actions::FIND_NEXT | actions::GO_TO_LINE if self.view == View::Screens => {
+            actions::FIND | actions::FIND_NEXT | actions::GO_TO_LINE if matches!(self.view, View::Screens | View::World) => {
                 self.say("There is nothing to search here. F2 goes back to the code.", Tone::Hint);
             }
             actions::SHOW_CIRCUIT => self.toggle_circuit(session)?,
@@ -992,6 +1002,9 @@ impl App {
                 if self.circuit_dirty() {
                     unsaved.push("the circuit".into());
                 }
+                if self.world_dirty() {
+                    unsaved.push("the world".into());
+                }
                 unsaved.extend(self.desk.docs.iter().filter(|d| d.dirty()).map(|d| self.relative(&d.path)));
                 let uploads = self.job.as_ref().is_some_and(Job::uploads);
                 if unsaved.is_empty() && !uploads || self.confirm == Some(Confirm::Quit) {
@@ -1038,6 +1051,15 @@ impl App {
                             if !text.trim().is_empty() && !self.set_value(id, &text) {
                                 let why = self.status.take();
                                 self.ask(Prompt::Value(id), session)?;
+                                self.status = why;
+                                return Ok(());
+                            }
+                            self.focus_editor(session)?;
+                        }
+                        Some(Prompt::World) => {
+                            if !text.trim().is_empty() && !self.set_in_world(&text) {
+                                let why = self.status.take();
+                                self.ask(Prompt::World, session)?;
                                 self.status = why;
                                 return Ok(());
                             }
@@ -1187,6 +1209,7 @@ impl App {
             WidgetOutcome::CustomMessage { .. } if key == view::SCHEMATIC => self.schematic_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SPICE => self.code_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::GRAPH => self.curves_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::WORLD => self.world_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::SCREENS => self.screens_input(),
             WidgetOutcome::CustomMessage { .. } if key == view::DEBUGGER => self.debug_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::CIRCUIT => self.circuit_input(session)?,
@@ -1465,6 +1488,7 @@ impl App {
         }
         // The desktop app may have changed the wiring since. Changes made here run as they are.
         self.sync_circuit();
+        self.sync_world();
         if self.circuit.is_none() {
             self.say(self.sheet.unreadable.clone(), Tone::Error);
             return Ok(());
@@ -1596,6 +1620,7 @@ impl App {
                 }
                 self.pins = live::from_simulation(&f);
                 self.frame = Some(f);
+                self.robot_moved();
             }
             // Events of a newer serial module.
             #[allow(unreachable_patterns)]
@@ -1677,7 +1702,10 @@ impl App {
                 self.attach();
                 self.monitor.push(format!("Running on a simulated {}.", self.project.board.name), Tone::Success);
                 let send = self.sender(1, Incoming::Simulation);
-                self.link = Some(Connection::Simulation(Simulation::start(program, circuit, self.project.board, send)));
+                let simulation = Simulation::start(program, circuit, self.project.board, send);
+                simulation.set_scene(self.world_scene());
+                self.forget_trail();
+                self.link = Some(Connection::Simulation(simulation));
                 self.place_probes();
             }
             Task::Debug(planned) => self.launch_debugger(*planned),

@@ -198,6 +198,13 @@ impl Arena {
                 Button::new(c.key).outline().xsmall().label(if on { "Yes" } else { "No" }).selected(on)
                     .on_click(cx.listener(move |this, _, window, cx| this.act(window, cx, |e| e.set(c.key, if on { 0. } else { 1. }).is_ok())))).into_any_element());
         }
+        if let Some(Item::Mount(part)) = selected && let servos = scene.servos(&self.circuit) && !servos.is_empty() && !servos.contains(&part) {
+            let now = scene.robot.mounts.iter().find(|m| m.part == part).and_then(|m| m.on);
+            let seat = |on: Option<u32>, label: String| Button::new(SharedString::from(format!("seat{on:?}"))).outline().xsmall().label(label).selected(now == on)
+                .on_click(cx.listener(move |this, _, window, cx| this.act(window, cx, |e| e.change("", |s| s.seat(part, on)))));
+            rows.push(h_flex().px_3().py_0p5().gap_1().flex_wrap().child(div().flex_1().child("Sits on")).child(seat(None, "Body".into()))
+                .children(servos.iter().enumerate().map(|(i, s)| seat(Some(*s), if servos.len() > 1 { format!("Servo {}", i + 1) } else { "Servo".into() }))).into_any_element());
+        }
         rows.extend(self.refused.clone().map(|why| div().px_3().py_1().text_xs().text_color(theme.danger).child(why).into_any_element()));
         if let Some(Item::Thing(id)) = selected {
             let line = matches!(scene.thing(id).map(|t| &t.shape), Some(Shape::Line { .. }));

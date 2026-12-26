@@ -295,6 +295,25 @@ impl Scene {
         before != (r.wheels.len(), r.mounts.len())
     }
 
+    /// The servos on the robot, which a sensor can sit on.
+    pub fn servos(&self, circuit: &Circuit) -> Vec<u32> {
+        self.robot.mounts.iter().map(|m| m.part).filter(|p| circuit.part(*p).is_some_and(|p| p.kind == Kind::Servo)).collect()
+    }
+
+    /// Puts a sensor on a servo, or back on the body where it is now.
+    pub fn seat(&mut self, part: u32, on: Option<u32>) {
+        let now = super::place::mount(self, part, &Default::default());
+        let Some(m) = self.robot.mounts.iter_mut().find(|m| m.part == part && m.on != on && Some(part) != on) else { return };
+        (m.at, m.heading) = match on {
+            Some(_) => ([15., 0., 20.], 0.),
+            None => {
+                let tidy = |v: f64| (v * 100.).round() / 100.;
+                ([now.at.x, now.at.y, now.at.z].map(|v| tidy(v * 1000.)), tidy(super::mechanics::tilt(now.turn).2.to_degrees()))
+            }
+        };
+        m.on = on;
+    }
+
     /// Takes off what is no longer in the circuit. Returns whether there was anything.
     pub fn drop_missing(&mut self, circuit: &Circuit) -> bool {
         let before = (self.robot.wheels.len(), self.robot.mounts.len());

@@ -36,6 +36,9 @@ pub fn validate(schema: &Value, value: &Value, at: &str) -> Result<()> {
         if schema["maxItems"].as_u64().is_some_and(|m| items.len() as u64 > m) {
             bail!("{place} can have {} entries at most.", schema["maxItems"]);
         }
+        if schema["minItems"].as_u64().is_some_and(|m| (items.len() as u64) < m) {
+            bail!("{place} needs {} entries at least.", schema["minItems"]);
+        }
         for (i, v) in items.iter().enumerate() {
             validate(&schema["items"], v, &format!("{at}[{i}]"))?;
         }
@@ -44,6 +47,11 @@ pub fn validate(schema: &Value, value: &Value, at: &str) -> Result<()> {
         let known = &schema["properties"];
         let name = |k: &str| if at.is_empty() { k.to_string() } else { format!("{at}.{k}") };
         for (k, v) in fields {
+            // Names that are not fixed, such as those of numbers to set.
+            if known[k].is_null() && schema["additionalProperties"].is_object() {
+                validate(&schema["additionalProperties"], v, &name(k))?;
+                continue;
+            }
             if known[k].is_null() {
                 let names: Vec<&str> = known.as_object().into_iter().flatten().map(|p| p.0.as_str()).collect();
                 bail!("{} is not known here. Use: {}.", name(k), if names.is_empty() { "no arguments".into() } else { names.join(", ") });

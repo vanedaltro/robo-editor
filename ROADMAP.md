@@ -17,7 +17,7 @@ Next are the points below, in this order.
 
 ## What makes Solder special
 
-3. **A world for the robot.** A 2D floor with walls and lines, where the wheels of the simulated circuit move the robot and its sensors see the surroundings.
+3. **A world for the robot:** done, for the next version. [A floor with walls, ramps, lines and lamps](docs/world.md), in 2D and 3D, where the motors of the simulated circuit move the robot and its sensors see the surroundings. Next for it: arms and joints, things that can be pushed, and rustscape's mechanics.
 4. **Simulation against reality.** Simulated and measured signals on top of each other, and motor models that adjust to match.
 5. **Things that break on purpose:** a loose wire, a weak battery, a noisy sensor, a stalled motor.
 6. **Automatic tuning.** Try many `@tune` values or part tolerances, compare the curves and pick the best.
@@ -36,9 +36,9 @@ Next are the points below, in this order.
 
 ## Physics by rustscape
 
-[rustscape](https://github.com/vanedaltro/rustscape) is planned as the engine for multibody and mixed-signal simulation. It is still being built, so Solder does not depend on it yet.
+[rustscape](https://github.com/vanedaltro/rustscape) is planned as the engine for multibody and mixed-signal simulation. Its three-dimensional mechanics exist on its main branch, but it has no published release, so Solder does not depend on it yet.
 
-**Ready now.** Everything that runs a simulation goes through one trait, `Engine` in `crates/core/src/engine.rs`. It takes the state of each pin and a time step, and returns voltages, currents and motion. The built-in solver is one implementation. `Simulation::start_with` accepts another, so the sketch runner, the canvas and the terminal app stay as they are. An engine may also implement `set_probes` and `trace` to give the scope its voltages. Without them the scope still shows digital signals.
+**Ready now.** Everything that runs a simulation goes through one trait, `Engine` in `crates/core/src/engine.rs`. It takes the state of each pin and a time step, and returns voltages, currents and motion. The built-in solver is one implementation. `Simulation::start_with` accepts another, so the sketch runner, the canvas and the terminal app stay as they are. What moves the robot in [its world](docs/world.md) goes through a second trait, `Mechanics` in `crates/core/src/world/mechanics.rs`: it takes the torque or speed of each motor and a time step, and returns shaft speeds and the robot's pose. Both sides use SI units, x forward, y left, z up, and quaternions with the scalar first. An engine may also implement `set_probes` and `trace` to give the scope its voltages. Without them the scope still shows digital signals.
 
 **Steps.** Each one waits for a rustscape release, as numbered in its own roadmap:
 
@@ -48,7 +48,7 @@ Next are the points below, in this order.
 | 2. Better parts | Transistors from their manufacturers' models | 0.4, Verilog-A |
 | 3. Mixed signal | Logic chips, I2C and SPI devices, and pin edges at their exact time | 0.7, digital engine |
 | 4. Second SPICE | Schematics simulated without ngspice, also in the browser | 0.6, SPICE exchange |
-| 5. Multibody | Wheels, arms and joints that move and push back on the motors | After 1.0, 3-D mechanics |
+| 5. Multibody | Arms, joints, and things that tip over, fall and can be pushed, behind `Mechanics` | Its 3-D mechanics, which exist, in a published crate, fast enough for real time |
 
 **To settle in step 1:**
 
@@ -59,7 +59,7 @@ Next are the points below, in this order.
 - *Burnt parts.* Overload limits stay in Solder and are checked on the results.
 - *I2C parts.* They live in `crates/core/src/i2c.rs`, outside the engine. An engine only has to report the volts across each part.
 
-**For step 5,** `circuit.json` needs a sibling file for bodies and joints, and the app needs a 3-D view.
+**For step 5,** the scene file and the 2D and 3D views are there. `world.json` then needs bodies and joints. Sensors stay in Solder, which casts their rays itself.
 
 ## Loose ends
 

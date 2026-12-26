@@ -16,6 +16,7 @@ pub mod place;
 pub mod scene;
 pub mod sense;
 pub mod shapes;
+pub mod story;
 #[cfg(test)]
 mod tests;
 

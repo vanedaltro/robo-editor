@@ -383,6 +383,8 @@ impl App {
                 self.monitor.push(format!("Debugging on a simulated {}.", self.project.board.name), Tone::Success);
                 let send = self.sender(1, Incoming::Simulation);
                 let simulation = Simulation::debugged(plan.program, circuit, self.project.board, Some(tether), send);
+                simulation.set_scene(self.world_scene());
+                self.forget_trail();
                 self.link = Some(Connection::Simulation(simulation));
                 self.place_probes();
                 Ok(debugger)
