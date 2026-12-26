@@ -1,13 +1,13 @@
 Write ESP32 code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.3.0**
+**New in 0.4.0**
 
-- **Many more robot parts:** stepper motors with their drivers, addressable LED strips, laser distance sensors, text displays, line sensors, relays, voltage regulators, logic chips and shift registers. Each comes with checks that explain wiring mistakes.
-- **Their usual libraries work:** NeoPixel, FastLED, AccelStepper, LiquidCrystal, LiquidCrystal_I2C, and the VL53L0X libraries of Pololu and Adafruit.
-- **Fixed:** libraries with a C file that includes `Arduino.h`, such as the real Adafruit NeoPixel, did not compile in the simulator. If you use 0.1.0 or 0.2.0, please update.
-- **The web demo runs more sketches,** for example loops such as `for (int pin : {4, 5})`.
+- **State machines:** draw states and transitions, and Solder writes clean C++ or C for your sketch. It finds mistakes such as a state that nothing leads to, never overwrites your own files, and lights up the current state while you simulate. In the terminal, `solder-cli machine` does the same from a file.
+- **Debugging in the simulator:** breakpoints can have a condition, a count or a text to write, and they are kept with the project. Run to the cursor, see values beside the code, change variables, and stop when a pin changes.
+- **Easier schematic wiring:** place junctions on a wire and start new wires from them. Wires find pins that are close by.
+- **Your own parts:** describe a missing sensor or module in one small file and share it.
 
-The new parts follow their data sheets but have not been compared with real ones yet, so please [report](https://github.com/vanedaltro/robo-editor/issues) what differs.
+State machines and schematics have been drawn in the browser version only, not yet in the desktop window, and the generated code has not run on a real board yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |
