@@ -7,6 +7,7 @@
 use crate::board::Board;
 use crate::circuit::{Circuit, End, Kind};
 use crate::i2c::Screen;
+use crate::lcd::Text;
 use crate::logic::Answer;
 use crate::spi::Picture;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -72,9 +73,9 @@ pub enum Pin {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PartState {
-    /// Brightness, loudness or throttle, 0 to 1. For a regulator its heat, 1 being all it can bear. The I2C bus sets it for its own parts.
+    /// Brightness, loudness or throttle, 0 to 1. For a regulator its heat, 1 being all it can bear. The I2C bus sets it for its own parts. For a text display the light behind the glass.
     pub level: f32,
-    /// Shaft position in degrees. For a stepper motor, counted on through all turns. For a shift register the byte it holds.
+    /// Shaft position in degrees. For a stepper motor, counted on through all turns. For a shift register the byte it holds. For a text display its contrast from 0 to 1, or -1 until a program sets it up.
     pub angle: f32,
     pub rpm: f32,
     /// Amps through the part, averaged over the PWM period.
@@ -111,6 +112,10 @@ impl PartState {
             Kind::Relay => if self.level > 0. { "on" } else { "off" }.into(),
             Kind::Regulator => format!("{:.1} V, {}", self.volts, current(self.amps)),
             Kind::Oled | Kind::MotionSensor | Kind::LaserSensor | Kind::Tft | Kind::LineSensor | Kind::LineArray if self.volts < 2.5 => "no power".into(),
+            Kind::LcdI2c | Kind::Lcd if self.volts < crate::lcd::LEAST_VOLTS => "no power".into(),
+            Kind::LcdI2c | Kind::Lcd => format!("{}, light {}",
+                if self.angle < 0. { "not set up yet".into() } else if self.angle < 0.1 { "no contrast, nothing to see".into() } else { format!("contrast {:.0}%", self.angle * 100.) },
+                if self.level > 0.05 { "on" } else { "off" }),
             Kind::Oled if self.level > 0. => format!("on, {:.0}% lit", self.level * 100.),
             Kind::Oled => "dark".into(),
             Kind::Tft if self.level > 0. => format!("on, {:.0}% bright", self.level * 100.),
@@ -150,6 +155,8 @@ pub struct Frame {
     pub pictures: HashMap<u32, Arc<Picture>>,
     /// The colours of each LED strip, as 0xRRGGBB from its first LED on.
     pub strips: HashMap<u32, Arc<Vec<u32>>>,
+    /// What each text display shows.
+    pub texts: HashMap<u32, Arc<Text>>,
     /// What the sketch does with each GPIO. The simulator fills this in, so engines leave it empty.
     pub pins: BTreeMap<u8, Activity>,
 }

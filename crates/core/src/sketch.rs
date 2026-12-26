@@ -14,7 +14,6 @@
 mod ast;
 mod code;
 mod expr;
-mod font;
 mod r#gen;
 mod hw;
 mod lex;
@@ -114,6 +113,7 @@ const MOST_PROBLEMS: usize = 20;
 const LIBRARY: &[(&str, &str)] = &[
     ("core.h", include_str!("sketch/lib/core.h")),
     ("Arduino.h", include_str!("sketch/lib/Arduino.h")),
+    ("binary.h", include_str!("../sim/binary.h")),
     ("ESP32Servo.h", include_str!("sketch/lib/ESP32Servo.h")),
     ("SPI.h", include_str!("sketch/lib/SPI.h")),
     ("Wire.h", include_str!("sketch/lib/Wire.h")),
@@ -122,6 +122,9 @@ const LIBRARY: &[(&str, &str)] = &[
     ("Adafruit_GFX.h", include_str!("sketch/lib/Adafruit_GFX.h")),
     ("Adafruit_SSD1306.h", include_str!("sketch/lib/Adafruit_SSD1306.h")),
     ("Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
+    ("SolderLcd.h", include_str!("../sim/libraries/SolderLcd.h")),
+    ("LiquidCrystal.h", include_str!("../sim/libraries/LiquidCrystal.h")),
+    ("LiquidCrystal_I2C.h", include_str!("../sim/libraries/LiquidCrystal_I2C.h")),
 ];
 
 fn defines(board: &Board) -> String {

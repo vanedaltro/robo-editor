@@ -191,7 +191,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     say(p.id, Error, "A brushless motor needs all three wires on an ESC. It cannot run from a pin or battery.".into());
                 }
             }
-            Kind::Oled | Kind::MotionSensor | Kind::LaserSensor => {
+            Kind::Oled | Kind::MotionSensor | Kind::LaserSensor | Kind::LcdI2c => {
                 let laser = p.kind == Kind::LaserSensor;
                 let feed = if laser { "VIN" } else { "VCC" };
                 let (v, g, sda, scl) = (net(p, feed), net(p, "GND"), net(p, "SDA"), net(p, "SCL"));
@@ -235,7 +235,8 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                         && !(laser && [p, q].into_iter().any(|x| gpio_on(net(x, "XSHUT")).is_some()))
                 });
                 if let (Some(q), Some(at)) = (clash, at) {
-                    let fix = if laser { "Wire XSHUT of each to its own GPIO, and give them addresses one after the other with setAddress" } else if p.kind == Kind::Oled { "Move the address jumper of one display" } else { "Wire AD0 of one sensor to 3V3" };
+                    let fix = if laser { "Wire XSHUT of each to its own GPIO, and give them addresses one after the other with setAddress" } else if p.kind == Kind::Oled { "Move the address jumper of one display" }
+                        else if p.kind == Kind::LcdI2c { "Give one display its other address, with the solder pads on its back" } else { "Wire AD0 of one sensor to 3V3" };
                     say(p.id, Error, format!("This part and another {} both have the address {at:#04X}, so they answer at once. {fix}.",
                         q.kind.spec().name).replace("0X", "0x"));
                 }
@@ -254,8 +255,51 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                         say(p.id, Warning, "The simulator does not drive GPIO1. Code that waits for it only works on a real board.".into());
                     }
                 }
+                if p.kind == Kind::LcdI2c && gpio_on(sda).or(gpio_on(scl)).is_some()
+                    && (pads.v5 == Some(v) || regulated(v).map_or(has(v, Kind::Battery), |v| v > 3.6))
+                {
+                    say(p.id, Warning, "This display pulls SDA and SCL up to VCC, so with 5 V there the ESP32's pins get more than the 3.3 V they tolerate. Put a level shifter for I2C in between, or wire VCC to 3V3 if yours can be read with that.".into());
+                }
                 if p.kind == Kind::MotionSensor && wired(net(p, "INT")) {
                     say(p.id, Warning, "The simulator does not drive INT. Code that waits for it only works on a real board.".into());
+                }
+            }
+            Kind::Lcd => {
+                let (v, g, v0, rw) = (net(p, "VDD"), net(p, "VSS"), net(p, "V0"), net(p, "RW"));
+                if !(0..p.terminal_count(board)).any(|t| wired(nets.of(p.id, t))) {
+                    continue;
+                }
+                if Some(v) == pads.gnd && supply(g) {
+                    say(p.id, Error, "VDD and VSS are swapped, which destroys this display.".into());
+                    continue;
+                }
+                if !wired(v) || !wired(g) {
+                    say(p.id, Error, "This display has no power. Wire VDD to 5V and VSS to GND.".into());
+                } else if pads.gnd != Some(g) {
+                    say(p.id, Error, "This display's VSS is not joined to the board's GND, so its signals have no reference.".into());
+                }
+                if let Some(pin) = gpio_on(v) {
+                    say(p.id, Warning, format!("GPIO{pin} powers this display, so it only works while that pin is high. Use 5V."));
+                } else if Some(v) == pads.v3 || regulated(v).is_some_and(|v| v < 4.) {
+                    say(p.id, Warning, "Most of these displays are made for 5 V. At 3.3 V the text is pale or cannot be seen. Wire VDD to 5V: 3.3 V are enough for its signals.".into());
+                }
+                if let Some(pin) = gpio_on(rw) {
+                    say(p.id, Warning, format!("When GPIO{pin} takes RW high, the display puts its own supply on D4 to D7, and ESP32 pins tolerate 3.3 V. Wire RW to GND."));
+                } else if rw == usize::MAX || pads.gnd != Some(rw) && (!wired(rw) || supply(rw)) {
+                    say(p.id, Error, "RW is not on ground, so this display does not listen and puts its own levels on the data lines. Wire RW to GND.".into());
+                }
+                let loose = |legs: &[&'static str]| legs.iter().copied().filter(|l| !wired(net(p, l))).collect::<Vec<_>>();
+                let (needed, extra) = (loose(&["RS", "E", "D4", "D5", "D6", "D7"]), loose(&["D0", "D1", "D2", "D3"]));
+                if !needed.is_empty() {
+                    say(p.id, Error, format!("Not connected: {}. This display needs RS, E and D4 to D7.", needed.join(", ")));
+                } else if (1..4).contains(&extra.len()) {
+                    say(p.id, Error, format!("Not connected: {}. Wire all of D0 to D7, or only D4 to D7.", extra.join(", ")));
+                }
+                if wired(v) && (!wired(v0) || v0 == v) {
+                    say(p.id, Warning, "V0 sets the contrast, and without it nothing can be seen. Wire it to GND, or to the middle leg of a potentiometer between 5V and GND.".into());
+                }
+                if pads.gnd == Some(net(p, "A")) && supply(net(p, "K")) {
+                    say(p.id, Warning, "The light is backwards: A goes to 5V and K to GND.".into());
                 }
             }
             Kind::Regulator => {
@@ -876,6 +920,56 @@ mod tests {
         }
         let said = text(&c, b);
         assert!(said.contains("pulls SDA and SCL up to VIN") && said.contains("XSHUT is wired to 5 V"), "{said}");
+    }
+
+    #[test]
+    fn text_displays_with_i2c() {
+        let (mut c, b, esp) = setup();
+        let s = c.add(Kind::LcdI2c, 40, 40);
+        assert_eq!(text(&c, b), "", "nothing is wired yet");
+        wire(&mut c, b, (esp, "GPIO21"), (s, "SDA"));
+        assert!(text(&c, b).contains("no power") && text(&c, b).contains("SCL is not connected"), "{}", text(&c, b));
+        wire(&mut c, b, (esp, "GPIO22"), (s, "SCL"));
+        wire(&mut c, b, (esp, "GND"), (s, "GND"));
+        let mut five = c.clone();
+        wire(&mut five, b, (esp, "5V"), (s, "VCC"));
+        assert!(text(&five, b).contains("level shifter for I2C"), "{}", text(&five, b));
+        wire(&mut c, b, (esp, "3V3"), (s, "VCC"));
+        assert_eq!(text(&c, b), "");
+        // The library starts I2C, though the sketch never says so.
+        let swapped = |sketch: &str| check(&c, b, &pins::analyze(&[("main.cpp".into(), sketch.into())], b)).iter().any(|f| f.message.contains("swapped"));
+        assert!(!swapped("#include <LiquidCrystal_I2C.h>\nLiquidCrystal_I2C lcd(0x27, 16, 2);"));
+        assert!(swapped("#include <LiquidCrystal_I2C.h>\nvoid setup() { Wire.begin(22, 21); }"));
+        let second = c.add(Kind::LcdI2c, 80, 40);
+        for leg in ["VCC", "GND", "SDA", "SCL"] {
+            wire(&mut c, b, (s, leg), (second, leg));
+        }
+        assert!(text(&c, b).contains("both have the address 0x27") && text(&c, b).contains("other address"), "{}", text(&c, b));
+        c.part_mut(second).unwrap().model = 3;
+        assert_eq!(text(&c, b), "");
+    }
+
+    #[test]
+    fn text_displays_on_pins() {
+        let good = [("VSS", "GND"), ("VDD", "5V"), ("V0", "GND"), ("RS", "GPIO16"), ("RW", "GND"), ("E", "GPIO17"),
+            ("D4", "GPIO18"), ("D5", "GPIO19"), ("D6", "GPIO21"), ("D7", "GPIO22"), ("A", "5V"), ("K", "GND")];
+        // With one leg somewhere else, or nowhere.
+        let with = |leg: &str, to: Option<&str>| {
+            let (mut c, b, id) = setup();
+            let s = c.add(Kind::Lcd, 40, 40);
+            for (x, y) in good.iter().filter(|w| w.0 != leg).copied().chain(to.map(|to| (leg, to))) {
+                wire(&mut c, b, (s, x), (id, y));
+            }
+            text(&c, b)
+        };
+        assert_eq!(with("", None), "");
+        for (leg, to, what) in [
+            ("VDD", None, "no power"), ("VSS", None, "no power"), ("VDD", Some("3V3"), "made for 5 V"), ("VDD", Some("GPIO4"), "GPIO4 powers"),
+            ("RW", None, "RW is not on ground"), ("RW", Some("3V3"), "RW is not on ground"), ("RW", Some("GPIO4"), "When GPIO4 takes RW high"),
+            ("D6", None, "Not connected: D6."), ("E", None, "Not connected: E."), ("V0", None, "V0 sets the contrast"), ("D0", Some("GPIO4"), "Not connected: D1, D2, D3."),
+        ] {
+            assert!(with(leg, to).contains(what), "{leg} {to:?}: {}", with(leg, to));
+        }
     }
 
     #[test]

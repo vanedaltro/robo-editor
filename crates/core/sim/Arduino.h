@@ -24,6 +24,7 @@
 #include <string.h>
 #endif
 #include "esp_idf_version.h"
+#include "binary.h"
 #include "pgmspace.h"
 
 // Some computers have these only in std, and <cmath> takes away the ones of C.

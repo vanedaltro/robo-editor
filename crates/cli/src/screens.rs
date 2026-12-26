@@ -8,6 +8,7 @@ use crate::live::{Names, table};
 use crate::view::{self, COPPER, DIM, SILK};
 use anyhow::Result;
 use solder_core::i2c::Screen;
+use solder_core::lcd::Text;
 use solder_core::spi::{Picture, rgb};
 use std::sync::Arc;
 use termite::immediate::{Buffer, CellStyle};
@@ -37,6 +38,12 @@ impl Shot {
         let light = p.brightness.clamp(0., 1.);
         let pixels = p.pixels.iter().map(|c| part(rgb(*c), light)).collect();
         Self { name, width: p.width.max(1), pixels, dots: p.braille(), ink: SILK, plain: false }
+    }
+
+    /// Dark dots on a green glass if there is room for each of them, or the letters.
+    fn of_text(name: String, t: &Text) -> Self {
+        let (width, pixels) = t.pixels();
+        Self { name, width, pixels, dots: [t.framed(), t.drawings()].concat(), ink: SILK, plain: true }
     }
 
     /// In rows as the canvas of the desktop app draws them. Each LED is three pixels wide, with a gap.
@@ -128,6 +135,7 @@ impl App {
                 let name = p.kind.spec().name.to_string();
                 shots.extend(f.screens.get(&p.id).map(|s| Shot::of_screen(name.clone(), s)));
                 shots.extend(f.pictures.get(&p.id).map(|s: &Arc<Picture>| Shot::of_picture(name.clone(), s)));
+                shots.extend(f.texts.get(&p.id).map(|t| Shot::of_text(name.clone(), t)));
                 shots.extend(f.strips.get(&p.id).map(|s| Shot::of_strip(name, s)));
             }
         }
@@ -244,6 +252,19 @@ mod tests {
         assert_eq!((s.width, s.height(), s.cells(Size::new(60, 10))), (12, 2, (12, 1)));
         assert_eq!((s.mean(1, 0, 12, 2), s.mean(3, 0, 12, 2), s.mean(9, 1, 12, 2)), (0xff0000, 0, 0x00ff00));
         assert_eq!((s.dots.join("/").as_str(), Shot::of_strip("x".into(), &[1; 40]).height()), ("●·●", 6));
+    }
+
+    #[test]
+    fn a_text_display_shows_its_dots_or_its_letters() {
+        let t = Text { columns: 16, rows: 2, cells: format!("{:32}", "Hi\u{1}").into_bytes(), own: [[31, 0, 0, 0, 0, 0, 0, 0]; 8], cursor: None, block: None, ink: 1., haze: 0., light: 1. };
+        let s = Shot::of_text("x".into(), &t);
+        assert_eq!((s.width, s.height()), (97, 19));
+        assert!(s.plain && s.width > 16 * 5, "{}", s.width);
+        let [glass, dark] = t.colours();
+        assert!(s.pixels.contains(&glass) && s.pixels.contains(&dark));
+        assert_eq!((s.dots.len(), s.dots[1].as_str()), (6, "│Hi①             │"));
+        // Without contrast there is only the glass.
+        assert!(!Shot::of_text("x".into(), &Text { ink: 0., ..t }).pixels.contains(&dark));
     }
 
     #[test]

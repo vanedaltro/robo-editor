@@ -43,6 +43,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("Preferences.h", include_str!("../sim/Preferences.h")),
     ("EEPROM.h", include_str!("../sim/EEPROM.h")),
     ("Ticker.h", include_str!("../sim/Ticker.h")),
+    ("binary.h", include_str!("../sim/binary.h")),
     ("pgmspace.h", include_str!("../sim/pgmspace.h")),
     ("esp_err.h", include_str!("../sim/esp_err.h")),
     ("esp_idf_version.h", include_str!("../sim/esp_idf_version.h")),
@@ -69,6 +70,9 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("libraries/Adafruit_Sensor.h", include_str!("../sim/libraries/Adafruit_Sensor.h")),
     ("libraries/Adafruit_MPU6050.h", include_str!("../sim/libraries/Adafruit_MPU6050.h")),
     ("libraries/Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
+    ("libraries/SolderLcd.h", include_str!("../sim/libraries/SolderLcd.h")),
+    ("libraries/LiquidCrystal.h", include_str!("../sim/libraries/LiquidCrystal.h")),
+    ("libraries/LiquidCrystal_I2C.h", include_str!("../sim/libraries/LiquidCrystal_I2C.h")),
     ("spi.inc", include_str!("../sim/spi.inc")),
     ("timers.inc", include_str!("../sim/timers.inc")),
     ("more.inc", include_str!("../sim/more.inc")),
@@ -953,6 +957,77 @@ pub(crate) mod tests {
         if !lines.contains("GPIO4") {
             r.line("the lost colours", |l| l.contains("GPIO4, but no LED strip"));
         }
+    }
+
+    /// The same on a display with an I2C board as `lcd`, and on one that is wired to pins as `wired`.
+    pub(crate) const TEXTS: &str = r#"
+#include <LiquidCrystal_I2C.h>
+#include <LiquidCrystal.h>
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+LiquidCrystal wired(16, 17, 18, 19, 23, 25);
+byte heart[8] = {B00000, B01010, B11111, B11111, B01110, B00100, B00000, B00000};
+void show(SolderLcd &d) {
+  d.createChar(1, heart);
+  d.clear();
+  d.print("lost");
+  d.clear();
+  d.setCursor(0, 0);
+  d.print("Hello, ");
+  d.write(1);
+  d.setCursor(3, 1);
+  d.print(23.456, 1);
+  d.write(0xDF);
+  d.print('C');
+  d.cursor();
+  d.scrollDisplayRight();
+}
+void setup() {
+  Serial.begin(115200);
+  lcd.init();
+  lcd.backlight();
+  wired.begin(16, 2);
+  show(lcd);
+  show(wired);
+  Serial.println("shown");
+  delay(400);
+  lcd.noBacklight();
+  wired.noDisplay();
+  Serial.println("off");
+}
+void loop() { delay(10); }
+"#;
+    pub(crate) const TEXT_WIRES: &[(usize, &str, usize, &str)] = &[
+        (1, "VCC", 0, "3V3"), (1, "GND", 0, "GND"), (1, "SDA", 0, "GPIO21"), (1, "SCL", 0, "GPIO22"),
+        (2, "VSS", 0, "GND"), (2, "VDD", 0, "5V"), (2, "V0", 0, "GND"), (2, "RW", 0, "GND"), (2, "RS", 0, "GPIO16"), (2, "E", 0, "GPIO17"),
+        (2, "D4", 0, "GPIO18"), (2, "D5", 0, "GPIO19"), (2, "D6", 0, "GPIO23"), (2, "D7", 0, "GPIO25"), (2, "A", 0, "5V"), (2, "K", 0, "GND"),
+    ];
+    /// What both displays show after `shown`.
+    pub(crate) fn check_texts(f: &Frame, ids: &[u32]) {
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+        for id in &ids[1..] {
+            let t = &f.texts[id];
+            assert_eq!(t.lines(), [" Hello, ①       ", "    23.5°C      "]);
+            assert_eq!((t.own[1], t.cursor), ([0, 10, 31, 31, 14, 4, 0, 0], Some(16 + 10)));
+        }
+        let state = |i: usize| f.parts[&ids[i]].reading(f_kind(i)).unwrap();
+        assert_eq!((state(1).as_str(), state(2).as_str()), ("contrast 45%, light on", "contrast 100%, light on"));
+    }
+    fn f_kind(i: usize) -> crate::circuit::Kind {
+        if i == 1 { crate::circuit::Kind::LcdI2c } else { crate::circuit::Kind::Lcd }
+    }
+
+    #[test]
+    fn text_displays_show_what_the_libraries_send() {
+        let (r, ids) = wired(TEXTS, &[(f_kind(1), 90.), (f_kind(2), 0.)], TEXT_WIRES);
+        let after = |line: &str| {
+            r.line(line, |l| l == line);
+            (0..4).for_each(|_| r.until("a frame", |e| matches!(e, Event::Frame(_)).then_some(())));
+            r.until("a frame", |e| if let Event::Frame(f) = e { Some(f.clone()) } else { None })
+        };
+        check_texts(&after("shown"), &ids);
+        let f = after("off");
+        assert_eq!((f.texts[&ids[1]].light, f.texts[&ids[2]].lines()[0].trim()), (0., ""));
+        assert!(f.texts[&ids[1]].lines()[0].contains("Hello") && f.texts[&ids[2]].light > 0.9);
     }
 
     /// Gives two laser sensors their own addresses as fast as it can, then measures with both.

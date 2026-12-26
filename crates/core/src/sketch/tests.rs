@@ -55,6 +55,7 @@ impl Rig {
             self.lines.extend(s.lines.iter().map(|l| (self.now, l.clone())));
             let (mut frame, sensed) = self.world.step(&s.held(DT), DT);
             self.bus.follow(&mut frame, DT);
+            self.world.follow(&s.changes, DT);
             (self.frame, self.sensed) = (frame, sensed);
             self.now += DT;
             self.ended = s.ended;
@@ -618,6 +619,33 @@ fn it_is_much_faster_than_real_time() {
     let times = 10. / spent.as_secs_f64();
     println!("{times:.0} times faster than real time");
     assert!(times > if cfg!(debug_assertions) { 2. } else { 20. }, "{times}");
+}
+
+#[test]
+fn text_displays_work_in_the_browser_too() {
+    use crate::circuit::End;
+    use crate::sim::tests::{TEXTS, TEXT_WIRES, check_texts};
+    let mut r = sketch(TEXTS);
+    let board = by_id("esp32-devkit-v1").unwrap();
+    let ids = [r.circuit.board_part().unwrap().id, r.circuit.add(Kind::LcdI2c, 60, 0), r.circuit.add(Kind::Lcd, 60, 20)];
+    for (p, x, q, y) in TEXT_WIRES {
+        let end = |part, name| End { part, terminal: r.circuit.part(part).unwrap().terminal(name, board).unwrap() };
+        let (x, y) = (end(ids[*p], x), end(ids[*q], y));
+        assert!(r.circuit.connect(x, y, 0));
+    }
+    r.bus.set_circuit(&r.circuit);
+    r.world.set_circuit(r.circuit.clone());
+    // The parts have power before the sketch starts.
+    let mut frame = r.world.step(&Default::default(), DT).0;
+    r.bus.follow(&mut frame, DT);
+    let mut frames = 0;
+    while !r.lines.iter().any(|l| l.1 == "shown") {
+        r.run(DT);
+        frames += 1;
+        assert!(frames < 300, "{:?}", r.ended);
+    }
+    r.run(0.1);
+    check_texts(&r.frame, &ids);
 }
 
 #[test]
