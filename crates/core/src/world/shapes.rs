@@ -123,7 +123,7 @@ impl Solid {
     }
 
     /// Where a ray enters it: the distance and the surface there.
-    fn hit(&self, from: V3, way: V3) -> Option<(f64, V3)> {
+    pub fn hit(&self, from: V3, way: V3) -> Option<(f64, V3)> {
         let (x, y) = self.inward(from.x, from.y);
         let (s, c) = self.turn.sin_cos();
         let (o, d) = (v3(x, y, from.z), v3(way.x * c + way.y * s, way.y * c - way.x * s, way.z));
@@ -238,6 +238,11 @@ impl Room {
             shade += (t.reflection - shade) * covered;
         }
         shade
+    }
+
+    /// The first solid that a ray meets: which thing it is, or 0 for the wall, and how far.
+    pub fn first(&self, from: V3, way: V3, most: f64) -> Option<(u32, f64)> {
+        self.solids.iter().filter_map(|s| s.hit(from, way).map(|h| (s.id, h.0))).filter(|h| h.1 < most).min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// What a ray meets first, within a distance. `way` has length 1.

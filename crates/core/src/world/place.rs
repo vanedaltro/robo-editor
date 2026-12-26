@@ -28,6 +28,47 @@ pub struct Placed {
     pub servos: HashMap<u32, f64>,
 }
 
+impl Placed {
+    fn look(scene: &Scene, room: &Room, kinds: &HashMap<u32, Kind>, motion: Motion, servos: HashMap<u32, f64>) -> Self {
+        let mut p = Placed { motion, servos, ..Placed::default() };
+        for m in &scene.robot.mounts {
+            let Some(kind) = kinds.get(&m.part) else { continue };
+            let at = p.motion.robot.then(&mount(scene, m.part, &p.servos));
+            let (seen, ray) = sense(*kind, room, m.part, &at, &p.motion.robot, p.motion.spin);
+            p.senses.extend(seen.map(|s| (m.part, s)));
+            p.rays.extend(ray);
+        }
+        p
+    }
+
+    /// The robot at its start, with what its sensors notice there.
+    pub fn start(scene: &Scene, circuit: &Circuit) -> Self {
+        Self::look(scene, &Room::new(scene), &kinds(circuit), Rover::new(scene).motion(), HashMap::new())
+    }
+
+    /// What a sensor says, for people: "43 cm".
+    pub fn says(&self, part: u32, kind: Kind) -> Option<String> {
+        if kind == Kind::Servo {
+            return self.servos.get(&part).map(|a| format!("{a:.0}°"));
+        }
+        Some(match self.senses.get(&part)? {
+            Sense::Held(on) => if *on { "pressed" } else { "free" }.into(),
+            Sense::Dark(d) => d.iter().map(|d| if *d > 0.66 { '█' } else if *d > 0.33 { '▒' } else { '·' }).collect(),
+            Sense::Dials(d) => {
+                let v = |i: usize| d.get(i).map_or(0., |d| d.1);
+                match kind {
+                    Kind::Ultrasonic if v(0) >= 399.9 => "nothing near".into(),
+                    Kind::Ultrasonic => format!("{:.0} cm", v(0)),
+                    Kind::LaserSensor => format!("{:.0} mm", v(0)),
+                    Kind::MotionSensor => format!("pitch {:.0}°, roll {:.0}°, {:.0}°/s", v(0) + 0., v(1) + 0., v(2) + 0.),
+                    Kind::LineSensor => format!("{:.0} % light", v(0)),
+                    _ => format!("{:.0} %", v(0)),
+                }
+            }
+        })
+    }
+}
+
 /// Makes the mechanics of a scene. Another crate's may stand here.
 pub type Make = fn(&Scene) -> Box<dyn Mechanics>;
 
@@ -84,14 +125,7 @@ impl World {
             .map(|s| (s.part, s.speed)).collect();
         self.inner.set_shafts(&speeds);
         let servos = frame.parts.iter().filter(|(id, _)| self.kinds.get(id) == Some(&Kind::Servo)).map(|(id, s)| (*id, s.angle as f64)).collect();
-        let mut placed = Placed { motion, servos, ..Placed::default() };
-        for m in &stage.scene.robot.mounts {
-            let Some(kind) = self.kinds.get(&m.part) else { continue };
-            let at = placed.motion.robot.then(&mount(&stage.scene, m.part, &placed.servos));
-            let (seen, ray) = sense(*kind, &stage.room, m.part, &at, &placed.motion.robot, placed.motion.spin);
-            placed.senses.extend(seen.map(|s| (m.part, s)));
-            placed.rays.extend(ray);
-        }
+        let placed = Placed::look(&stage.scene, &stage.room, &self.kinds, motion, servos);
         let bumped: HashSet<u32> = placed.senses.iter().filter(|(_, s)| **s == Sense::Held(true)).map(|(id, _)| *id).collect();
         if bumped != self.bumped {
             self.bumped = bumped;

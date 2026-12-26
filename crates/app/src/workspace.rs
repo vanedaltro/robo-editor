@@ -9,6 +9,7 @@ use crate::language::Language;
 use crate::live::LivePins;
 use crate::plugged::Plugged;
 use crate::recent;
+use crate::arena::Arena;
 use crate::machine::{Changed, Mach};
 use crate::schematic::{Happened, Schem};
 use crate::scope::Scope;
@@ -148,6 +149,11 @@ pub struct Workspace {
     pub rest: Rest,
     /// The centre shows the circuit instead of the active file.
     pub show_circuit: bool,
+    /// It is the robot's world then, and not the circuit itself.
+    pub show_world: bool,
+    pub arena: Entity<Arena>,
+    /// world.json as last read or written.
+    pub world_on_disk: Option<String>,
     /// The parts beside a schematic, or the files instead.
     pub palette: Option<Entity<crate::view::Palette>>,
     pub show_files: bool,
@@ -163,7 +169,9 @@ impl Workspace {
     pub fn new(path: Option<PathBuf>, mut start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).default_value("my-robot"));
         let monitor_input = cx.new(|cx| InputState::new(window, cx).placeholder("Send a line, such as kp=1.5"));
+        let arena = cx.new(Arena::new);
         let subscriptions = vec![
+            cx.subscribe_in(&arena, window, |this, _, event, window, cx| this.on_arena(event, window, cx)),
             cx.subscribe_in(&monitor_input, window, |this, input, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     let text = input.read(cx).value();
@@ -210,6 +218,9 @@ impl Workspace {
             assistant: Assistant::new(&mut start, window, cx),
             rest: start.rest,
             show_circuit: false,
+            show_world: false,
+            arena,
+            world_on_disk: None,
             palette: None,
             show_files: false,
             compiler: Vec::new(),
@@ -271,6 +282,7 @@ impl Workspace {
         self.project = Some(project);
         self.show_circuit = false;
         self.load_circuit(window, cx);
+        self.load_world(window, cx);
         self.refresh_tree(cx);
         self.start_language(window, cx);
         if let Some(main) = main {
@@ -393,6 +405,9 @@ impl Workspace {
     pub fn sync_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.is_some() && self.circuit_changed_on_disk() {
             self.adopt_circuit(window, cx);
+        }
+        if self.project.is_some() && self.world_changed_on_disk() {
+            self.adopt_world(window, cx);
         }
         self.sync_parts(window, cx);
         for tab in self.tabs.iter_mut().filter(|t| !t.dirty) {
@@ -709,6 +724,9 @@ impl Workspace {
         }
         if name == solder_core::circuit::Circuit::FILE && self.circuit_changed_on_disk() {
             self.load_circuit(window, cx);
+        }
+        if name == solder_core::world::Scene::FILE && self.world_changed_on_disk() {
+            self.adopt_world(window, cx);
         }
         self.sync_parts(window, cx);
         cx.notify();

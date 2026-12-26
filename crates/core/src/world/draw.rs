@@ -2,6 +2,7 @@
 //! desktop app, the browser and the terminal all show the same.
 
 use super::math::{Pose, Quat, V3, v3};
+use super::edit::Item;
 use super::place::{Placed, mount};
 use super::scene::{Scene, Shape};
 use super::shapes::{Form, Room};
@@ -32,6 +33,27 @@ impl Camera {
     pub fn plan(scene: &Scene) -> Self {
         Camera { around: FRAC_PI_2, above: FRAC_PI_2, flat: true, away: (scene.floor.depth + 100.).max(scene.floor.width / 1.5) * MM / 0.8, ..Self::over(scene) }
     }
+    /// Shows the whole room in the middle of a picture of this size, with some room around it.
+    pub fn fit(mut self, scene: &Scene, size: (f64, f64)) -> Self {
+        let (w, d, h) = (scene.floor.width * MM, scene.floor.depth * MM, scene.floor.wall * MM);
+        let corners: Vec<V3> = [0., h].iter().flat_map(|z| [v3(0., 0., *z), v3(w, 0., *z), v3(w, d, *z), v3(0., d, *z)]).collect();
+        let free = (size.0 - 48.).max(size.0 * 0.5).min(size.0).max(1.);
+        // The bar with the buttons is above.
+        let (top, bottom) = if size.1 > 300. { (56., 28.) } else { (4., 4.) };
+        for _ in 0..12 {
+            let shown: Vec<_> = corners.iter().filter_map(|c| self.show(*c, size)).collect();
+            if shown.len() < corners.len() {
+                self.away *= 2.;
+                continue;
+            }
+            let side = |f: &dyn Fn(&(f64, f64, f64)) -> f64| shown.iter().map(f).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+            let ((l, r), (t, b)) = (side(&|p| p.0), side(&|p| p.1));
+            self.pan(((l + r) / 2., (t + b) / 2.), (size.0 / 2., (size.1 + top - bottom) / 2.), size);
+            self.away *= ((r - l) / free).max((b - t) / (size.1 - top - bottom));
+        }
+        self
+    }
+
     /// The directions right, up and into the picture.
     pub fn axes(&self) -> (V3, V3, V3) {
         let ((sa, ca), (su, cu)) = (self.around.sin_cos(), self.above.sin_cos());
@@ -54,16 +76,52 @@ impl Camera {
         Some((size.0 / 2. + d.dot(right) * k, size.1 / 2. - d.dot(up) * k, far))
     }
 
-    /// The point of the floor that a place in the picture shows.
-    pub fn floor(&self, x: f64, y: f64, size: (f64, f64)) -> Option<(f64, f64)> {
+    /// From where and along which way a place in the picture looks.
+    pub fn ray(&self, x: f64, y: f64, size: (f64, f64)) -> (V3, V3) {
         let (right, up, into) = self.axes();
         let k = Self::SLOPE * 2. / size.1;
         let (u, v) = ((x - size.0 / 2.) * k, (size.1 / 2. - y) * k);
-        let (from, way) = if self.flat {
+        if self.flat {
             (self.eye() + (right * u + up * v) * self.away, into)
         } else {
-            (self.eye(), into + right * u + up * v)
-        };
+            (self.eye(), (into + right * u + up * v).unit())
+        }
+    }
+
+    /// Goes around what it looks at. It stays above the floor.
+    pub fn orbit(&mut self, around: f64, above: f64) {
+        self.around += around;
+        self.above = (self.above + above).clamp(0.03, FRAC_PI_2);
+    }
+
+    /// Goes nearer to a place in the picture, or away from it with less than 1.
+    pub fn zoom(&mut self, by: f64, at: (f64, f64), size: (f64, f64)) {
+        let before = self.floor(at.0, at.1, size);
+        let away = (self.away / by).clamp(0.12, 150.);
+        let by = self.away / away;
+        self.away = away;
+        if self.flat {
+            if let (Some(a), Some(b)) = (before, self.floor(at.0, at.1, size)) {
+                self.target = self.target + v3(a.0 - b.0, a.1 - b.1, 0.);
+            }
+        } else if let Some(a) = before.filter(|a| (a.0 - self.target.x).hypot(a.1 - self.target.y) < 3. * away) {
+            let part = 1. - 1. / by;
+            self.target = self.target + v3(a.0 - self.target.x, a.1 - self.target.y, 0.) * part;
+        }
+    }
+
+    /// Moves so that the floor follows the pointer.
+    pub fn pan(&mut self, from: (f64, f64), to: (f64, f64), size: (f64, f64)) {
+        if let (Some(a), Some(b)) = (self.floor(from.0, from.1, size), self.floor(to.0, to.1, size)) {
+            let by = v3(a.0 - b.0, a.1 - b.1, 0.);
+            // Near the horizon, a little on the screen is far on the floor.
+            self.target = self.target + by * (self.away / by.length().max(1e-9)).min(1.);
+        }
+    }
+
+    /// The point of the floor that a place in the picture shows.
+    pub fn floor(&self, x: f64, y: f64, size: (f64, f64)) -> Option<(f64, f64)> {
+        let (from, way) = self.ray(x, y, size);
         (way.z < -1e-6).then(|| {
             let p = from + way * (from.z / -way.z);
             (p.x, p.y)
@@ -181,7 +239,9 @@ impl Mesh {
     }
 
     /// Everything there is. `placed` has the robot where it is now, or it stands at its start.
-    pub fn of(scene: &Scene, circuit: &Circuit, placed: Option<&Placed>, chosen: Option<u32>, paint: &Paint) -> Self {
+    pub fn of(scene: &Scene, circuit: &Circuit, placed: Option<&Placed>, chosen: Option<Item>, trail: &[(f64, f64)], paint: &Paint) -> Self {
+        let picked = chosen;
+        let chosen = match chosen { Some(Item::Thing(id) | Item::Point(id, _)) => Some(id), _ => None };
         let mut m = Mesh::default();
         let room = Room::new(scene);
         let (w, d) = room.size;
@@ -222,14 +282,37 @@ impl Mesh {
                 }
             }
         }
-        m.robot(scene, circuit, placed, paint);
+        for p in trail.windows(2) {
+            m.flat(p[0], p[1], 1.5e-3, 5e-4, paint.beam, How::Bright);
+        }
+        if let Some(Item::Thing(id) | Item::Point(id, _)) = picked {
+            // Handles at the points of a line.
+            let points = super::edit::corners(scene, id);
+            for (i, p) in points.iter().enumerate() {
+                let color = if picked == Some(Item::Point(id, i)) { 0xffffff } else { paint.beam };
+                m.disc(v3(p[0] * MM, p[1] * MM, 0.), 0.012, 7e-4, color);
+            }
+        }
+        m.robot(scene, circuit, placed, picked, paint);
         m
     }
 
-    fn robot(&mut self, scene: &Scene, circuit: &Circuit, placed: Option<&Placed>, paint: &Paint) {
+    /// Something that is being drawn, on the floor.
+    pub fn mark(&mut self, points: &[(f64, f64)], half: f64) {
+        for p in points.windows(2) {
+            self.flat(p[0], p[1], half, 9e-4, DARK.beam, How::Bright);
+        }
+        points.iter().for_each(|p| self.disc(v3(p.0, p.1, 0.), half * 1.3, 9e-4, DARK.mark));
+    }
+
+    fn robot(&mut self, scene: &Scene, circuit: &Circuit, placed: Option<&Placed>, chosen: Option<Item>, paint: &Paint) {
         let r = &scene.robot;
-        let start = Pose { at: v3(r.at[0] * MM, r.at[1] * MM, 0.), turn: Quat::about(V3::UP, r.heading.to_radians()) };
-        let robot = placed.map_or(start, |p| p.motion.robot);
+        let robot = super::edit::robot(scene, placed);
+        if chosen == Some(Item::Robot) {
+            // A ring around it.
+            let ring = |i: usize| { let (s, c) = (i as f64 / 48. * TAU).sin_cos(); let l = (r.body.length.max(r.body.width) * 0.75 + 20.) * MM; let m = robot.point(v3(r.body.ahead * MM, 0., 0.)); (m.x + l * c, m.y + l * s) };
+            (0..48).for_each(|i| self.flat(ring(i), ring(i + 1), 2e-3, 6e-4, paint.mark, How::Bright));
+        }
         let none = HashMap::new();
         let servos = placed.map_or(&none, |p| &p.servos);
         let on = |x: f64, y: f64, z: f64| robot.then(&Pose { at: v3(x * MM, y * MM, z * MM), turn: Quat::NONE });
@@ -258,7 +341,7 @@ impl Mesh {
             let axle = Quat::about(v3(1., 0., 0.), -FRAC_PI_2);
             let turn = Quat::about(V3::UP, angle);
             let at = robot.then(&Pose { at: v3(w.at[0], w.at[1] - w.width / 2., radius) * MM, turn: axle.then(turn) });
-            self.tube(&at, radius * MM, w.width * MM, 0x1a1d1c, 0x3a403e);
+            self.tube(&at, radius * MM, w.width * MM, if chosen == Some(Item::Wheel(w.part)) { paint.mark } else { 0x1a1d1c }, 0x3a403e);
             for k in 0..3 {
                 let spoke = at.then(&Pose { at: V3::default(), turn: Quat::about(V3::UP, k as f64 * TAU / 6.) });
                 for z in [-0.6, w.width + 0.6] {
@@ -272,25 +355,26 @@ impl Mesh {
             let Some(kind) = circuit.part(mt.part).map(|p| p.kind) else { continue };
             let at = robot.then(&mount(scene, mt.part, servos));
             let part = |x: f64, y: f64, z: f64| at.then(&Pose { at: v3(x, y, z) * MM, turn: Quat::NONE });
+            let tint = |color: u32| if chosen == Some(Item::Mount(mt.part)) { paint.mark } else { color };
             match kind {
                 Kind::Servo => {
-                    self.cuboid(&robot.then(&Pose { at: v3(mt.at[0], mt.at[1], mt.at[2]) * MM, turn: Quat::NONE }), v3(23., 12., 18.) * MM, 0x3b6fb5);
+                    self.cuboid(&robot.then(&Pose { at: v3(mt.at[0], mt.at[1], mt.at[2]) * MM, turn: Quat::NONE }), v3(23., 12., 18.) * MM, tint(0x3b6fb5));
                     let turned = Quat::about(V3::UP, (mt.heading + servos.get(&mt.part).copied().unwrap_or(90.) - 90.).to_radians());
                     self.cuboid(&robot.then(&Pose { at: v3(mt.at[0], mt.at[1], mt.at[2] + 18.) * MM, turn: turned }), v3(22., 6., 3.) * MM, 0xe6e6e0);
                 }
                 Kind::Ultrasonic => {
-                    self.cuboid(&part(-3., 0., -10.), v3(2., 45., 20.) * MM, 0x2867a8);
+                    self.cuboid(&part(-3., 0., -10.), v3(2., 45., 20.) * MM, tint(0x2867a8));
                     for y in [-13., 13.] {
                         let eye = at.then(&Pose { at: v3(-2., y, 0.) * MM, turn: Quat::about(v3(0., 1., 0.), FRAC_PI_2) });
                         self.tube(&eye, 8. * MM, 11. * MM, 0xc4c9ca, 0x4a4f50);
                     }
                 }
-                Kind::LaserSensor => self.cuboid(&part(-1., 0., -6.), v3(2.5, 18., 12.) * MM, 0x6b3fa0),
-                Kind::LineSensor => self.cuboid(&part(0., 0., 0.), v3(12., 14., 6.) * MM, 0x2b56a0),
-                Kind::LineArray => self.cuboid(&part(0., 0., 0.), v3(12., 76., 6.) * MM, 0x2b56a0),
-                Kind::Button => self.cuboid(&part(-3., 0., -5.), v3(6., 26., 10.) * MM, 0xd0473c),
-                Kind::LightSensor => self.tube(&part(0., 0., 0.), 4. * MM, 4. * MM, 0xd98a3a, 0xd98a3a),
-                _ => self.cuboid(&part(0., 0., 0.), v3(16., 20., 3.) * MM, 0x2b56a0),
+                Kind::LaserSensor => self.cuboid(&part(-1., 0., -6.), v3(2.5, 18., 12.) * MM, tint(0x6b3fa0)),
+                Kind::LineSensor => self.cuboid(&part(0., 0., 0.), v3(12., 14., 6.) * MM, tint(0x2b56a0)),
+                Kind::LineArray => self.cuboid(&part(0., 0., 0.), v3(12., 76., 6.) * MM, tint(0x2b56a0)),
+                Kind::Button => self.cuboid(&part(-3., 0., -5.), v3(6., 26., 10.) * MM, tint(0xd0473c)),
+                Kind::LightSensor => self.tube(&part(0., 0., 0.), 4. * MM, 4. * MM, tint(0xd98a3a), tint(0xd98a3a)),
+                _ => self.cuboid(&part(0., 0., 0.), v3(16., 20., 3.) * MM, tint(0x2b56a0)),
             }
         }
         for ray in placed.iter().flat_map(|p| &p.rays) {

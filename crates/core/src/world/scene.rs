@@ -188,6 +188,20 @@ pub fn senses(kind: Kind) -> bool {
     matches!(kind, Kind::Ultrasonic | Kind::LaserSensor | Kind::LineSensor | Kind::LineArray | Kind::MotionSensor | Kind::LightSensor | Kind::Button | Kind::Servo)
 }
 
+/// A short name for a part on the robot.
+pub fn short(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Ultrasonic => "Distance",
+        Kind::LaserSensor => "Laser",
+        Kind::LineSensor => "Line",
+        Kind::LineArray => "Lines",
+        Kind::MotionSensor => "Motion",
+        Kind::LightSensor => "Light",
+        Kind::Button => "Bumper",
+        k => k.spec().name,
+    }
+}
+
 impl Scene {
     pub const FILE: &'static str = "world.json";
     pub const VERSION: u32 = 1;

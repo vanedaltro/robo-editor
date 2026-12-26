@@ -5803,6 +5803,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "image",
  "js-sys",
  "lsp-types",
  "regex",

@@ -775,6 +775,7 @@ impl Workspace {
         });
         self.session.link_state = LinkState::Open;
         self.session.monitor.begin("Simulation started.");
+        self.give_world(cx);
         self.connect_probes(cx);
     }
 
@@ -782,7 +783,11 @@ impl Workspace {
         self.disconnect(cx);
         self.bench.idle();
         // Someone who looks at a state machine wants to see it run.
-        self.show_circuit = self.active_machine().is_none();
+        if self.active_machine().is_none() {
+            // The one of the two that was in front stays, and a robot is shown in its world.
+            self.show_world = if self.show_circuit { self.show_world } else { self.arena.read(cx).scene().is_some_and(|s| !s.robot.wheels.is_empty()) };
+            self.show_circuit = true;
+        }
         if !matches!(self.bottom, BottomTab::Monitor | BottomTab::Plotter | BottomTab::Scope) {
             self.bottom = BottomTab::Monitor;
         }
@@ -801,11 +806,13 @@ impl Workspace {
         self.keep_simulating(self.session.link_epoch, cx);
         self.session.link_state = LinkState::Open;
         self.session.monitor.begin("Simulation started.");
+        self.give_world(cx);
         self.connect_probes(cx);
     }
 
     /// The simulated pins are gone at once, while the recording stays to look at.
     fn simulation_over(&mut self, cx: &mut Context<Self>) {
+        self.arena.update(cx, |a, cx| a.idle(cx));
         for name in std::mem::take(&mut self.session.machines).into_keys() {
             self.show_machine(&name, None, cx);
         }
@@ -838,6 +845,8 @@ impl Workspace {
             }
             sim::Event::Frame(frame) => {
                 self.live.take(Origin::Simulation, live::from_simulation(&frame), if crate::DEMO { Instant::now() } else { at });
+                let place = frame.place.clone();
+                self.arena.update(cx, |a, cx| a.show(place, cx));
                 for (part, message) in self.bench.show(at, frame) {
                     let name = self.bench.circuit.part(part).map_or("Circuit", |p| p.kind.spec().name);
                     self.session.monitor.push(format!("{name}: {message}"), Tone::Warning);

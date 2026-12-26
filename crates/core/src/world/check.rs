@@ -1,5 +1,6 @@
 //! Mistakes in a scene that keep a robot from doing what its owner expects.
 
+use super::mechanics::{Mechanics, Rover};
 use super::scene::{Scene, Shape, drives, senses};
 use super::shapes::Room;
 use crate::circuit::{Circuit, Kind};
@@ -35,6 +36,10 @@ pub fn check(scene: &Scene, circuit: &Circuit) -> Vec<String> {
         out.push("The robot starts outside the floor.".into());
     } else if let Some(s) = room.solids.iter().find(|s| s.id != 0 && s.top(x, y).is_some() && !matches!(scene.thing(s.id).map(|t| &t.shape), Some(Shape::Ramp { .. }))) {
         out.push(format!("The robot starts inside a {}.", scene.thing(s.id).map_or("thing", |t| t.shape.name()).to_lowercase()));
+    }
+    // Its body or a wheel may still be in something.
+    if out.is_empty() && Rover::new(scene).step(&[], 1e-3).touches {
+        out.push("The robot touches something at its start.".into());
     }
     out
 }

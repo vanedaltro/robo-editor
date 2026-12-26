@@ -51,7 +51,9 @@ pub fn sense(kind: Kind, room: &Room, part: u32, at: &Pose, carrier: &Pose, spin
                 }
             }
             let (away, way) = best.unwrap_or((EAR, ahead));
-            let ray = Ray { part, from: at.at, to: at.at + way * away, hit: best.is_some() };
+            // Without an echo, the beam still ends where something is.
+            let ends = if best.is_some() { away } else { room.look(at.at, way, EAR).map_or(EAR, |h| h.away) };
+            let ray = Ray { part, from: at.at, to: at.at + way * ends, hit: best.is_some() };
             (Some(Sense::Dials(vec![(0, away * 100.)])), Some(ray))
         }
         Kind::LaserSensor => {

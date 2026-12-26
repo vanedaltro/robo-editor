@@ -252,7 +252,7 @@ fn odd_numbers_do_no_harm() {
             assert!(p.motion.robot.at.length().is_finite() && p.motion.spin.is_finite(), "{odd}: {:?}", p.motion);
         }
         let paint = draw::DARK;
-        draw::Mesh::of(&s, &c, None, None, &paint).picture(&draw::Camera::over(&s), &paint, (60, 40), 1);
+        draw::Mesh::of(&s, &c, None, None, &[], &paint).picture(&draw::Camera::over(&s), &paint, (60, 40), 1);
     }
 }
 
@@ -269,7 +269,7 @@ fn pictures_show_the_room_from_every_side() {
     w.set_scene(Some(s.clone()));
     let placed = w.step(&BTreeMap::new(), 0.01).0.place.unwrap();
     let paint = draw::DARK;
-    let mesh = draw::Mesh::of(&s, &c, Some(&placed), None, &paint);
+    let mesh = draw::Mesh::of(&s, &c, Some(&placed), None, &[(0.3, 0.4), (0.5, 0.75)], &paint);
     let size = (480, 320);
     let start = std::time::Instant::now();
     let mut camera = draw::Camera::over(&s);
@@ -293,11 +293,112 @@ fn pictures_show_the_room_from_every_side() {
     if let Ok(dir) = std::env::var("SOLDER_PICTURES") {
         let circuit = Circuit::starter(crate::project::Template::LineFollower, by_id("esp32-devkit-v1").unwrap());
         let s = Scene::starter(crate::project::Template::LineFollower, &circuit).unwrap();
-        let mesh = draw::Mesh::of(&s, &circuit, None, None, &paint);
+        let mesh = draw::Mesh::of(&s, &circuit, None, None, &[], &paint);
         std::fs::write(format!("{dir}/track.rgba"), mesh.picture(&draw::Camera::over(&s), &paint, (900, 600), 2)).unwrap();
         for (name, camera) in [("over", draw::Camera::over(&s)), ("plan", plan), ("close", draw::Camera { target: v3(0.55, 0.75, 0.03), around: 2.3, above: 0.45, away: 0.55, flat: false })] {
             std::fs::write(format!("{dir}/{name}.rgba"), mesh.picture(&camera, &paint, (900, 600), 2)).unwrap();
         }
     }
     let _ = Room::new(&s);
+}
+
+#[test]
+fn things_are_found_moved_and_changed_with_undo() {
+    use edit::{Editor, Item, choices, fields, pick};
+    let c = circuit(&[Kind::Ultrasonic]);
+    let mut e = Editor::new(Scene::of(&c));
+    let wall = e.add_wall([1000., 300.], [1000., 903.]);
+    let t = e.scene().thing(wall).unwrap();
+    assert_eq!((t.at, t.turn), ([1000., 600.], 90.));
+    assert!(matches!(t.shape, Shape::Box { length: 620., .. }));
+    let line = e.add_line(&[[200., 200.], [800., 200.], [800., 400.], [200., 400.], [205., 200.]]).unwrap();
+    assert!(e.add_line(&[[1., 1.], [2., 2.]]).is_none(), "a point is no line");
+    let lamp = e.add(Shape::NEW[5].1(), [1503., 1200.], 0.);
+    assert_eq!(e.scene().thing(lamp).unwrap().at, [1500., 1200.]);
+    // Both views find the same things where they show them.
+    let size = (900., 600.);
+    for camera in [draw::Camera::plan(e.scene()), draw::Camera::over(e.scene())] {
+        let find = |p: V3, chosen| {
+            let at = camera.show(p, size).unwrap();
+            pick(e.scene(), None, &camera, (at.0, at.1), size, 8., chosen)
+        };
+        assert_eq!(find(v3(0.5, 0.2, 0.), None), Some(Item::Thing(line)));
+        assert_eq!(find(v3(0.8, 0.4, 0.), Some(Item::Thing(line))), Some(Item::Point(line, 2)));
+        assert_eq!(find(v3(1., 0.6, 0.1), None), Some(Item::Thing(wall)));
+        assert_eq!(find(v3(1.5, 1.2, 0.4), None), Some(Item::Thing(lamp)));
+        assert_eq!(find(v3(0.55, 0.75, 0.065), None), Some(Item::Robot));
+        assert_eq!(find(v3(0.5, 0.825, 0.0325), Some(Item::Robot)), Some(Item::Wheel(1)));
+        assert_eq!(find(v3(1.5, 0.3, 0.), None), None);
+    }
+    // Dragging is one step.
+    e.select(Some(Item::Point(line, 0)));
+    let before = e.scene().clone();
+    (0..5).for_each(|_| assert!(e.move_by("drag", [10., 0.])));
+    e.rest();
+    assert_eq!(edit::corners(e.scene(), line)[0], [250., 200.]);
+    assert!(e.undo() && *e.scene() == before && e.redo() && e.undo());
+    // Parts move in the axes of the robot.
+    e.select(Some(Item::Robot));
+    e.set("heading", 90.).unwrap();
+    e.select(Some(Item::Mount(3)));
+    let was = fields(e.scene(), e.selected)[0].value;
+    e.move_by("", [0., 20.]);
+    assert_eq!(fields(e.scene(), e.selected)[0].value, was + 20.);
+    assert!(e.turn_by("", -200.));
+    assert_eq!(fields(e.scene(), e.selected)[3].value, 160.);
+    // Limits hold.
+    e.select(Some(Item::Robot));
+    assert!(e.set("mass", 0.).unwrap_err().contains("10 to 100000 g") && e.set("wings", 1.).unwrap_err().contains("clearance"));
+    assert!(e.set("round", 1.).is_ok() && choices(e.scene(), e.selected)[0].on);
+    // Lines get and lose points.
+    e.select(Some(Item::Thing(line)));
+    assert!(e.split(line, [500., 398.]) && e.selected == Some(Item::Point(line, 3)));
+    assert!(e.remove() && edit::corners(e.scene(), line).len() == 4 && e.selected == Some(Item::Thing(line)));
+    assert!(e.smooth(line) && edit::corners(e.scene(), line).len() == 8);
+    assert!(e.duplicate() && e.remove() && e.scene().things.len() == 3);
+    // Every number that can be typed can be put back, for everything there is.
+    for i in [None, Some(Item::Robot), Some(Item::Wheel(1)), Some(Item::Mount(3)), Some(Item::Thing(wall)), Some(Item::Thing(line)), Some(Item::Thing(lamp)), Some(Item::Point(line, 0))] {
+        e.selected = i;
+        let all = fields(e.scene(), i);
+        assert!(all.len() > 1);
+        for f in all {
+            assert!((f.least..=f.most).contains(&f.value), "{f:?}");
+            e.set(f.key, f.most).unwrap();
+            e.set(f.key, f.value).unwrap();
+        }
+    }
+    let mut less = c.clone();
+    less.parts.pop();
+    e.selected = Some(Item::Mount(3));
+    let there = e.scene().robot.mounts[0].clone();
+    assert!(e.follow(&less) && e.selected.is_none() && e.scene().robot.mounts.is_empty());
+    // The part comes back, and so does its place.
+    assert!(e.follow(&c) && e.scene().robot.mounts == [there] && !e.follow(&c));
+}
+
+#[test]
+fn the_camera_keeps_what_the_pointer_holds() {
+    let s = Scene::of(&circuit(&[]));
+    let size = (900., 600.);
+    for mut camera in [draw::Camera::plan(&s), draw::Camera::over(&s)] {
+        let at = (600., 350.);
+        let held = camera.floor(at.0, at.1, size).unwrap();
+        camera.zoom(1.5, at, size);
+        let now = camera.floor(at.0, at.1, size).unwrap();
+        near(now.0, held.0, 1e-6);
+        near(now.1, held.1, 1e-6);
+        camera.pan(at, (560., 380.), size);
+        let now = camera.floor(560., 380., size).unwrap();
+        near(now.0, held.0, 0.03);
+        near(now.1, held.1, 0.03);
+        for size in [(900., 600.), (300., 700.), (1500., 200.)] {
+            let c = camera.fit(&s, size);
+            for p in [v3(0., 0., 0.), v3(2., 0., 0.1), v3(2., 1.5, 0.), v3(0., 1.5, 0.1)] {
+                let q = c.show(p, size).unwrap();
+                assert!((0. ..=size.0).contains(&q.0) && (0. ..=size.1).contains(&q.1), "{size:?} {q:?}");
+            }
+        }
+        camera.orbit(1., -9.);
+        assert!(camera.eye().z > 0. || camera.flat);
+    }
 }

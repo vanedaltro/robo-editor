@@ -5,6 +5,7 @@
 // Without this, Windows opens a console behind the window. Debug builds keep it for messages.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod arena;
 mod assist;
 #[cfg_attr(target_family = "wasm", path = "web/assistant.rs")]
 mod assistant;

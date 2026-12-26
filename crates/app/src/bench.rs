@@ -304,6 +304,7 @@ impl Workspace {
         if let Some(s) = self.session.simulation() {
             s.set_circuit(self.bench.circuit.clone());
         }
+        self.world_follows(cx);
     }
 
     pub fn check_circuit(&mut self) {
@@ -391,7 +392,7 @@ impl Workspace {
     }
 
     pub fn open_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_circuit = true;
+        (self.show_circuit, self.show_world) = (true, false);
         window.focus(&self.bench.focus, cx);
         cx.notify();
     }
