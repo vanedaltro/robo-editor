@@ -7,6 +7,7 @@
 use crate::board::Board;
 use crate::circuit::{Circuit, End, Kind};
 use crate::i2c::Screen;
+use crate::logic::Answer;
 use crate::spi::Picture;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -73,7 +74,7 @@ pub enum Pin {
 pub struct PartState {
     /// Brightness, loudness or throttle, 0 to 1. For a regulator its heat, 1 being all it can bear. The I2C bus sets it for its own parts.
     pub level: f32,
-    /// Shaft position in degrees. For a stepper motor, counted on through all turns.
+    /// Shaft position in degrees. For a stepper motor, counted on through all turns. For a shift register the byte it holds.
     pub angle: f32,
     pub rpm: f32,
     /// Amps through the part, averaged over the PWM period.
@@ -99,6 +100,10 @@ impl PartState {
                 format!("{:.2} turns, {:.0} rpm", round(self.angle / 360., 100.), round(self.rpm, 1.))
             },
             Kind::StepperDriver => if self.level > 0. { "awake" } else if self.volts < 1. { "no power" } else { "asleep" }.into(),
+            Kind::Gates | Kind::ShiftRegister if self.volts < 1.8 => "no power".into(),
+            Kind::Gates => current(self.amps),
+            // From A to H.
+            Kind::ShiftRegister => format!("A to H: {:08b}", (self.angle as u8).reverse_bits()),
             Kind::Servo => format!("{:.0}°", self.angle),
             Kind::LedStrip if self.volts < crate::strip::LEAST_VOLTS => "no power".into(),
             Kind::LedStrip => format!("{}, {}", if self.level > 0. { "lit" } else { "dark" }, current(self.amps)),
@@ -157,4 +162,6 @@ pub struct Sensed {
     /// (echo pin, trigger pin, pulse length in microseconds). A sensor that is gone or
     /// without power is not in the list.
     pub echoes: Vec<(u8, u8, u32)>,
+    /// What shift registers with inputs will answer. One that is gone is not in the list.
+    pub answers: Vec<Answer>,
 }

@@ -113,7 +113,7 @@ re!(DEFINE, r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+\(?(?:GPIO_NUM_)?(\d+)\)?
 re!(CONSTANT, r"\b(?:const|constexpr|static|int|u?int8_t|u?int16_t|u?int32_t|byte|short|gpio_num_t)\b[^;(){}=\n]*?\b(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
 // The rest of `const int LEFT = 34, RIGHT = 35;`.
 re!(ALSO, r"^\s*(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
-re!(CALL, r"(?:\b(\w+)\s*(?:\.|->)\s*)?\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|analogReadMilliVolts|dacWrite|touchRead|ledcAttach|ledcAttachPin|ledcWriteTone|tone|pulseIn|digitalPinToInterrupt|neopixelWrite|rgbLedWrite|gpio_set_direction|gpio_set_level|gpio_get_level|attach|begin|setPins)\s*\(");
+re!(CALL, r"(?:\b(\w+)\s*(?:\.|->)\s*)?\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|analogReadMilliVolts|dacWrite|touchRead|ledcAttach|ledcAttachPin|ledcWriteTone|tone|pulseIn|digitalPinToInterrupt|neopixelWrite|rgbLedWrite|shiftOut|shiftIn|gpio_set_direction|gpio_set_level|gpio_get_level|attach|begin|setPins)\s*\(");
 re!(RUST_GPIO, r"\bGPIO(\d+)\b");
 // Starting I2C on the board's own pins, directly or through a library.
 re!(I2C_DEFAULT, r"\bWire\s*\.\s*begin\s*\(\s*\)");
@@ -298,6 +298,8 @@ fn roles(obj: Option<&str>, func: &str, args: &[std::ops::Range<usize>], m: &str
             };
         }
         _ if obj.is_some() => return vec![],
+        "shiftOut" => return vec![(0, Role::Output), (1, Role::Output)],
+        "shiftIn" => return vec![(0, Role::Input), (1, Role::Output)],
         _ => {}
     }
     let role = match func {
@@ -478,6 +480,13 @@ mod tests {
         let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
         assert_eq!(found, [26, 27, 16, 17, 5, 18].map(|g| (g, Role::Output)));
         assert_eq!(run("esp32-devkit-v1", "const int P[] = {16, 17 , GPIO_NUM_18}; float k[2] = {1, 2};").listed, [16, 17, 18]);
+    }
+
+    #[test]
+    fn shifting_names_its_pins() {
+        let r = run("esp32-devkit-v1", "const int DATA = 23; void f() { shiftOut(DATA, 18, MSBFIRST, 5); int v = shiftIn(19, 18, MSBFIRST); }");
+        let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
+        assert_eq!(found, [(23, Role::Output), (18, Role::Output), (19, Role::Input), (18, Role::Output)]);
     }
 
     #[test]

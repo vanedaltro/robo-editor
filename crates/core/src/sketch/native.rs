@@ -498,6 +498,10 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
                 v.hw.write(pin, a[1] as i32 != 0, now);
             }
             v.debt += 200;
+            // A shift register may have answered, and a handler wants to know.
+            if v.hw.raised != 0 {
+                return Ok(Stop);
+            }
         }
         Native::digital_read | Native::analog_read | Native::analog_volts | Native::touch_read | Native::attach | Native::attach_arg | Native::pulse_in => {
             let Some(pin) = pin else {

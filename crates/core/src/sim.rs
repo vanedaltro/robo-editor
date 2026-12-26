@@ -513,6 +513,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
     let mut wires = String::new();
     let mut last: BTreeMap<u8, i64> = BTreeMap::new();
     let mut echoes: BTreeMap<u8, (u8, u32)> = BTreeMap::new();
+    let mut shifts: Vec<crate::logic::Answer> = Vec::new();
     // What the sketch reads from each pin.
     let mut levels: BTreeMap<u8, bool> = BTreeMap::new();
     if let Some(l) = &leash {
@@ -596,6 +597,13 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             out += &format!("\x01P {g} 0 {trigger}\n");
         }
         echoes = answers;
+        for a in sensed.answers.iter().filter(|a| !shifts.contains(a)) {
+            out += &format!("\x01Q {}\n", a.line());
+        }
+        for a in shifts.iter().filter(|a| !sensed.answers.iter().any(|b| b.data == a.data)) {
+            out += &format!("\x01Q {} -1 -1 -1 -\n", a.data);
+        }
+        shifts = sensed.answers;
         out += &format!("\x01T {} {}\n", TICK.as_micros(), paused.as_micros());
         let send = || {
             let mut input = input.lock().unwrap();
@@ -956,6 +964,106 @@ pub(crate) mod tests {
             let there = rest(&r, ids[2], "there");
             assert!((there - 700. * 1.8).abs() < 0.2, "{} steps", there / 1.8);
         });
+    }
+
+    const REGISTER: &[(usize, &str, usize, &str)] = &[(1, "VCC", 0, "3V3"), (1, "GND", 0, "GND"), (1, "OE", 0, "GND"), (1, "SRCLR", 0, "3V3"),
+        (1, "SER", 0, "GPIO23"), (1, "SRCLK", 0, "GPIO18"), (1, "RCLK", 0, "GPIO5")];
+
+    /// What a shift register holds, some frames after a line of the sketch.
+    fn held(r: &Rig, parts: &[u32], line: &str) -> Vec<u8> {
+        r.line(line, |l| l == line);
+        let mut frames = 0;
+        loop {
+            let f = r.until("a frame", |e| if let Event::Frame(f) = e { Some(f.clone()) } else { None });
+            frames += 1;
+            if frames > 5 {
+                assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+                return parts.iter().map(|p| f.parts[p].angle as u8).collect();
+            }
+        }
+    }
+
+    #[test]
+    fn a_sketch_fills_a_chain_of_shift_registers() {
+        use crate::circuit::Kind::ShiftRegister;
+        let (r, ids) = wired("#include <Arduino.h>\n#include <SPI.h>\n\
+            void show(byte a, byte b) { digitalWrite(5, LOW); shiftOut(23, 18, MSBFIRST, a); shiftOut(23, 18, MSBFIRST, b); digitalWrite(5, HIGH); }\n\
+            void setup() { Serial.begin(115200); for (int p : {23, 18, 5}) pinMode(p, OUTPUT); delay(500);\n\
+              for (int i = 0; i < 300; i++) show(i, ~i);\n\
+              show(0xC5, 0x36); Serial.println(\"by hand\"); delay(1000);\n\
+              digitalWrite(5, LOW); shiftOut(23, 18, LSBFIRST, 0x01); digitalWrite(5, HIGH); Serial.println(\"backwards\"); delay(1000);\n\
+              SPI.begin(18, 19, 23); SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));\n\
+              digitalWrite(5, LOW); SPI.transfer(0x9A); SPI.transfer(0x47); digitalWrite(5, HIGH); Serial.println(\"by SPI\"); }\n\
+            void loop() { delay(10); }\n",
+            &[(ShiftRegister, 0.), (ShiftRegister, 0.)],
+            &[REGISTER, &[(2, "VCC", 0, "3V3"), (2, "GND", 0, "GND"), (2, "OE", 0, "GND"), (2, "SRCLR", 0, "3V3"), (2, "SRCLK", 0, "GPIO18"), (2, "RCLK", 0, "GPIO5"), (1, "QH'", 2, "SER")]].concat());
+        assert_eq!(held(&r, &ids[1..], "by hand"), [0x36, 0xC5]);
+        assert_eq!(held(&r, &ids[1..], "backwards"), [0x80, 0x36]);
+        assert_eq!(held(&r, &ids[1..], "by SPI"), [0x47, 0x9A]);
+    }
+
+    /// The register gets its own last bit upside down, so it counts clocks up to sixteen.
+    #[test]
+    fn a_shift_register_hears_every_clock_while_the_scope_changes() {
+        undisturbed(|| {
+            use crate::circuit::Kind::{Gates, ShiftRegister};
+            let (r, ids) = wired("#include <Arduino.h>\n\
+                void setup() { Serial.begin(115200); pinMode(18, OUTPUT); pinMode(5, OUTPUT); delay(500);\n\
+                  for (int i = 0; i < 1003; i++) { digitalWrite(18, HIGH); delayMicroseconds(1000); digitalWrite(18, LOW); delayMicroseconds(1000); }\n\
+                  digitalWrite(5, HIGH); Serial.println(\"done\"); }\nvoid loop() { delay(10); }\n",
+                &[(ShiftRegister, 0.), (Gates, 0.)],
+                &[&REGISTER[..4], &REGISTER[5..], &[(2, "VCC", 0, "3V3"), (2, "GND", 0, "GND"), (1, "QH'", 2, "1A"), (1, "QH'", 2, "1B"), (2, "1Y", 1, "SER")]].concat());
+            for i in 0..200 {
+                r.sim.set_probes(vec![Point::Level(if i % 2 == 0 { 4 } else { 18 })]);
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            // 1003 is 11 more than 62 rounds: eight ones came in, and then three zeros.
+            assert_eq!(held(&r, &ids[1..2], "done"), [0b1111_1000]);
+        });
+    }
+
+    #[test]
+    fn a_sketch_reads_a_chain_of_shift_registers() {
+        use crate::circuit::Kind::ShiftRegister;
+        let mut r = launch(Template::Blink, "esp32-devkit-v1", Some("#include <Arduino.h>\n#include <SPI.h>\n\
+            volatile int edges = 0;\n\
+            void load() { digitalWrite(4, LOW); digitalWrite(4, HIGH); }\n\
+            unsigned bits() { unsigned v = 0; load(); for (int i = 0; i < 17; i++) { v = v << 1 | digitalRead(19); digitalWrite(18, HIGH); digitalWrite(18, LOW); } return v; }\n\
+            void setup() { Serial.begin(115200); pinMode(4, OUTPUT); pinMode(18, OUTPUT); pinMode(19, INPUT); digitalWrite(4, HIGH); }\n\
+            void loop() { delay(20); unsigned plain = bits(); load(); unsigned late = shiftIn(19, 18, MSBFIRST);\n\
+              digitalWrite(18, HIGH); load(); unsigned right = shiftIn(19, 18, MSBFIRST);\n\
+              attachInterrupt(19, [] { edges = edges + 1; }, CHANGE); edges = 0; bits(); int seen = edges; detachInterrupt(19);\n\
+              static bool begun = false; if (!begun) SPI.begin(18, 19, 23), begun = true;\n\
+              load(); SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0)); unsigned fast = SPI.transfer16(0); SPI.endTransaction();\n\
+              pinMode(18, OUTPUT); pinMode(19, INPUT);\n\
+              Serial.printf(\"%05x %02x %02x %d %04x\\n\", plain, late, right, seen, fast); }\n"));
+        let b = by_id("esp32-devkit-v1").unwrap();
+        let board = r.circuit.board_part().unwrap().id;
+        let ids = [r.circuit.add(ShiftRegister, 40, 20), r.circuit.add(ShiftRegister, 40, 40)];
+        let wire = |c: &mut Circuit, a: (u32, &str), z: (u32, &str)| {
+            let end = |(part, name): (u32, &str)| crate::circuit::End { part, terminal: c.part(part).unwrap().terminal(name, b).unwrap() };
+            let (a, z) = (end(a), end(z));
+            assert!(c.connect(a, z, 0));
+        };
+        for id in ids {
+            r.circuit.part_mut(id).unwrap().model = 2;
+            for (a, z) in [("VCC", "3V3"), ("GND", "GND"), ("INH", "GND"), ("CLK", "GPIO18"), ("SH/LD", "GPIO4")] {
+                wire(&mut r.circuit, (id, a), (board, z));
+            }
+        }
+        wire(&mut r.circuit, (ids[0], "QH"), (board, "GPIO19"));
+        wire(&mut r.circuit, (ids[1], "QH"), (ids[0], "SER"));
+        wire(&mut r.circuit, (ids[1], "SER"), (board, "GND"));
+        // H to A of the first one, then of the second.
+        for (i, high) in format!("{:016b}", 0xC35A).chars().enumerate() {
+            let leg = ["H", "G", "F", "E", "D", "C", "B", "A"][i % 8];
+            wire(&mut r.circuit, (ids[i / 8], leg), (board, if high == '1' { "3V3" } else { "GND" }));
+        }
+        r.sim.set_circuit(r.circuit.clone());
+        // 17 bits with the last from SER, then what `shiftIn` makes of it without and with the
+        // clock high before. The level changes nine times on the way, and once more at the end.
+        let changes = (0..16).filter(|i| (0xC35Au32 << 1 >> i & 1) != (0xC35Au32 << 1 >> (i + 1) & 1)).count();
+        r.line("reads", |l| l == format!("{:05x} {:02x} c3 {changes} c35a", 0xC35A << 1, (0xC35A >> 7) & 0xff));
     }
 
     #[test]

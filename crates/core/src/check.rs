@@ -3,6 +3,7 @@
 
 use crate::board::{Board, Led, Pad};
 use crate::circuit::{Circuit, Device, Kind, Nets, Part, board_pad};
+use crate::logic::Function;
 use crate::{i2c, spi};
 use crate::pins::{self, Severity};
 use std::collections::BTreeMap;
@@ -106,8 +107,9 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
             }
             Kind::Led => {
                 let (a, k) = (net(p, "A"), net(p, "K"));
+                let gate = |n: usize| c.parts.iter().any(|q| matches!(q.device(), Device::Logic(chip) if chip.outputs().iter().any(|l| nets.of(q.id, l - 1) == n)));
                 let source = |n: usize| gpio_on(n).is_some() || Some(n) == pads.v3 || Some(n) == pads.v5 || Some(n) == pads.gnd
-                    || fed(n);
+                    || fed(n) || gate(n);
                 if source(a) && source(k) && a != k {
                     say(p.id, Error, "This LED has no resistor, so it and the pin are overloaded. Put 220 Ω in series.".into());
                 }
@@ -329,6 +331,70 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     }
                 }
             }
+            Kind::Gates | Kind::ShiftRegister => {
+                let Device::Logic(chip) = p.device() else { continue };
+                let leg = |l: usize| nets.of(p.id, l - 1);
+                if !(1..=p.terminal_count(board)).any(|l| wired(leg(l))) {
+                    continue;
+                }
+                let called = |l: usize| p.terminal_name(l - 1, board);
+                let model = p.model().map_or(name, |m| m.name).split(' ').next().unwrap_or(name);
+                let (ground, vcc) = (leg(chip.supply().0), leg(chip.supply().1));
+                let volts = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == vcc).map(|q| q.value)
+                    .or((Some(vcc) == pads.v5).then_some(5.)).or((Some(vcc) == pads.v3).then_some(3.3)).or(regulated(vcc));
+                if let Some(g) = gpio_on(vcc) {
+                    say(p.id, Error, format!("GPIO{g} powers this chip. Wire VCC to 3V3 or 5V."));
+                } else if !wired(vcc) || !wired(ground) {
+                    say(p.id, Error, format!("This {model} has no power. Wire VCC (leg {}) to {} and GND (leg {}) to GND.",
+                        chip.supply().1, if chip.ttl { "5V" } else { "3V3" }, chip.supply().0));
+                } else if pads.gnd != Some(ground) {
+                    say(p.id, Error, "This chip's GND is not joined to the board's GND, so its signals have no reference.".into());
+                }
+                match volts {
+                    Some(v) if v > 7. => say(p.id, Error, format!("{v} V destroys the {model}. It takes {} V at most.", chip.most())),
+                    Some(v) if v > chip.most() => say(p.id, Warning, format!("{v} V is more than the {model} is made for. It takes {} V at most.", chip.most())),
+                    Some(v) if chip.ttl && v < 4.5 => say(p.id, Warning, format!("The {model} needs 5 V at VCC. At {v} V nothing is promised.")),
+                    Some(v) if !chip.ttl && v * 0.7 > 3.3 + 1e-6 => {
+                        let weak: Vec<String> = chip.inputs().into_iter().filter(|l| gpio_on(leg(*l)).is_some()).map(called).collect();
+                        if !weak.is_empty() {
+                            say(p.id, Warning, format!(
+                                "At {v} V this {model} wants {:.1} V for a high level, and the ESP32 gives 3.3 V to {}. It may work on some days only. Power it from 3V3, or use a 74HCT or 74AHCT chip.",
+                                v * 0.7, weak.join(", ")));
+                        }
+                    }
+                    _ => {}
+                }
+                // An input is at rest when anything but a button or another input holds it.
+                let held = |n: usize| Some(n) == pads.gnd || c.parts.iter().filter(|q| q.kind != Kind::Button && q.kind.columns().is_none()).any(|q| {
+                    let inputs = if let Device::Logic(chip) = q.device() { chip.inputs() } else { Vec::new() };
+                    (0..q.terminal_count(board)).any(|t| nets.of(q.id, t) == n && !inputs.contains(&(t + 1)))
+                });
+                // Gates that nobody uses are left alone, and so is the end of a chain of inputs.
+                let used: Vec<usize> = if chip.function == Function::ShiftIn { chip.inputs().into_iter().filter(|l| *l != 10).collect() }
+                    else if chip.clocked() { chip.inputs() }
+                    else {
+                        let gates = chip.gates().iter().filter(|g| g.iter().any(|l| wired(leg(*l))));
+                        chip.inputs().into_iter().filter(|l| gates.clone().any(|g| g[..2].contains(l))).collect()
+                    };
+                let loose: Vec<String> = used.into_iter().filter(|l| !held(leg(*l))).map(called).collect();
+                if !loose.is_empty() {
+                    let hint = match chip.function {
+                        Function::ShiftOut => " OE belongs on GND and SRCLR on VCC if you do not use them.",
+                        Function::ShiftIn => " INH belongs on GND if you do not use it, and each button needs a resistor of 10 kΩ to VCC or GND.",
+                        Function::Buffer => " OE belongs on GND to switch a channel on.",
+                        _ => " A button needs a resistor of 10 kΩ to VCC or GND.",
+                    };
+                    say(p.id, Warning, format!("Nothing holds these inputs at a level, so they read by chance: {}.{hint}", loose.join(", ")));
+                }
+                for l in chip.outputs() {
+                    let n = leg(l);
+                    if Some(n) == pads.gnd || supply(n) {
+                        say(p.id, Error, format!("Output {} is wired straight to a supply or to ground, which destroys it.", called(l)));
+                    } else if let (Some(g), Some(v)) = (gpio_on(n), volts.filter(|v| *v > 3.6)) {
+                        say(p.id, Error, format!("Output {} puts {v} V on GPIO{g}. ESP32 pins tolerate 3.3 V. Power the chip from 3V3, or put a voltage divider in between.", called(l)));
+                    }
+                }
+            }
             Kind::GearedStepper => {
                 let (v, g) = (net(p, "VCC"), net(p, "GND"));
                 let inputs = ["IN1", "IN2", "IN3", "IN4"].map(|n| net(p, n));
@@ -496,6 +562,61 @@ mod tests {
                 assert!(f.is_empty(), "{t:?} on {}: {f:?}", b.id);
             }
         }
+    }
+
+    #[test]
+    fn logic_chips() {
+        let (c, b, id) = setup();
+        let with = |kind, model: usize, wires: &[(&str, &str)]| {
+            let mut c = c.clone();
+            let p = c.add(kind, 40, 40);
+            c.part_mut(p).unwrap().model = model;
+            wires.iter().for_each(|(x, y)| wire(&mut c, b, (p, x), (id, y)));
+            text(&c, b)
+        };
+        let out = [("VCC", "3V3"), ("GND", "GND"), ("OE", "GND"), ("SRCLR", "3V3"), ("SER", "GPIO23"), ("SRCLK", "GPIO18"), ("RCLK", "GPIO5")];
+        let and = |i: usize, to: &'static str| {
+            let mut w = out;
+            w[i].1 = to;
+            w
+        };
+        let five = [("VCC", "5V"), ("GND", "GND"), ("1OE", "GND"), ("1A", "GPIO4")];
+        let gate = [("VCC", "3V3"), ("GND", "GND"), ("1A", "GPIO4"), ("1B", "GPIO5"), ("1Y", "GPIO16")];
+        // Right ones.
+        assert_eq!(with(Kind::ShiftRegister, 0, &out), "");
+        assert_eq!(with(Kind::ShiftRegister, 1, &and(0, "5V")), "");
+        assert_eq!(with(Kind::Gates, 7, &five), "");
+        assert_eq!(with(Kind::Gates, 0, &gate), "");
+        assert_eq!(with(Kind::Gates, 0, &[]), "");
+        // Wrong ones.
+        let mut hot = gate;
+        hot[0].1 = "5V";
+        for (kind, model, wires, want) in [
+            (Kind::ShiftRegister, 0, &and(0, "5V")[..], "wants 3.5 V for a high level, and the ESP32 gives 3.3 V to SRCLK, RCLK, SER"),
+            (Kind::ShiftRegister, 1, &out, "needs 5 V at VCC"),
+            (Kind::ShiftRegister, 0, &out[1..], "has no power. Wire VCC (leg 16) to 3V3"),
+            (Kind::ShiftRegister, 0, &[&out[..1], &out[2..]].concat(), "has no power"),
+            (Kind::ShiftRegister, 0, &[&out[..2], &out[3..]].concat(), "by chance: OE."),
+            (Kind::ShiftRegister, 0, &and(0, "GPIO4"), "GPIO4 powers this chip"),
+            (Kind::Gates, 0, &hot, "Output 1Y puts 5 V on GPIO16"),
+            (Kind::Gates, 0, &gate[..3], "by chance: 1B."),
+            (Kind::Gates, 0, &[&gate[..4], &[("1Y", "GND")]].concat(), "Output 1Y is wired straight"),
+            (Kind::Gates, 7, &[&five[..2], &five[3..]].concat(), "by chance: 1OE"),
+        ] {
+            let got = with(kind, model, wires);
+            assert!(got.contains(want), "{kind:?} {wires:?}: {got}");
+        }
+        // A button alone does not hold an input, but with a resistor it does.
+        let mut c = c.clone();
+        let (p, s, r) = (c.add(Kind::Gates, 40, 40), c.add(Kind::Button, 40, 60), c.add(Kind::Resistor, 40, 80));
+        c.part_mut(p).unwrap().model = 4;
+        for (x, y) in [((p, "VCC"), (id, "3V3")), ((p, "GND"), (id, "GND")), ((p, "1A"), (s, "1")), ((s, "2"), (id, "GND")), ((p, "1Y"), (id, "GPIO4"))] {
+            wire(&mut c, b, x, y);
+        }
+        assert!(text(&c, b).contains("by chance: 1A."), "{}", text(&c, b));
+        wire(&mut c, b, (r, "1"), (p, "1A"));
+        wire(&mut c, b, (r, "2"), (id, "3V3"));
+        assert_eq!(text(&c, b), "");
     }
 
     #[test]

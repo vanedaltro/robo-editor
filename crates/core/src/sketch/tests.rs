@@ -335,6 +335,27 @@ fn pins_change_at_their_exact_times() {
 }
 
 #[test]
+fn shift_registers_answer_between_two_edges() {
+    let mut r = sketch("#include <Arduino.h>\nvolatile int edges = 0;\n\
+        void load() { digitalWrite(4, LOW); digitalWrite(4, HIGH); }\n\
+        void setup() { pinMode(4, OUTPUT); pinMode(18, OUTPUT); pinMode(19, INPUT); digitalWrite(4, HIGH); delay(50); }\n\
+        void loop() { load(); int v = 0; for (int i = 0; i < 10; i++) { v = v << 1 | digitalRead(19); digitalWrite(18, HIGH); digitalWrite(18, LOW); }\n\
+          load(); int late = shiftIn(19, 18, MSBFIRST); digitalWrite(18, HIGH); load(); int right = shiftIn(19, 18, MSBFIRST);\n\
+          attachInterrupt(19, [] { edges++; }, RISING); edges = 0; load(); shiftIn(19, 18, MSBFIRST); detachInterrupt(19);\n\
+          Serial.printf(\"%03x %02x %02x %d\\n\", v, late, right, edges); delay(50); }\n");
+    let answer = |bits: &str| crate::logic::Answer { data: 19, clock: Some(18), load: 4, inhibit: None, bits: bits.into() };
+    let mut said = Vec::new();
+    // GPIO19 has whatever the solver last saw, which must not disturb.
+    for (bits, volts) in [("110100101", 0.), ("001011000", 3.3)] {
+        let sensed = Sensed { gpio: [(19, volts)].into(), answers: vec![answer(bits)], ..Default::default() };
+        for _ in 0..20 {
+            said.extend(r.vm.advance(DT, &sensed, &mut r.bus).lines);
+        }
+    }
+    assert_eq!((said.first().unwrap().as_str(), said.last().unwrap().as_str()), ("34b a5 d2 4", "0b0 58 2c 2"));
+}
+
+#[test]
 fn blink_has_its_period() {
     for board in ["esp32-devkit-v1", "esp32-c3-supermini"] {
         let mut r = rig(Template::Blink, board, None);
@@ -506,7 +527,7 @@ fn no_text_breaks_it() {
                         let Ok(mut vm) = Vm::new(&[("main.cpp".into(), text.clone())], board) else { return 0 };
                         let mut bus = Bus::new(&Circuit::starter(Template::Level, board), board);
                         for i in 0..12 {
-                            let sensed = Sensed { gpio: (0..40).map(|p| (p, f64::from(i % 3))).collect(), encoders: vec![(25, 26, 7)], echoes: vec![(18, 5, 3000)] };
+                            let sensed = Sensed { gpio: (0..40).map(|p| (p, f64::from(i % 3))).collect(), encoders: vec![(25, 26, 7)], echoes: vec![(18, 5, 3000)], ..Default::default() };
                             let s = vm.advance(DT, &sensed, &mut bus);
                             assert!(s.changes.len() <= 10_000 && s.lines.len() < 100_000);
                         }

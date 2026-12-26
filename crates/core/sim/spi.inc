@@ -72,11 +72,44 @@ static void setSpiWires(const char *line) {
   for (; sscanf(line, "%d %d%n", &sck, &mosi, &used) == 2; line += used) spiWires.push_back({sck, mosi});
 }
 
+// Shift registers on the bus, which are no SPI parts to Solder: it only gets the edges.
+static void shiftSpi(const SolderSpi &bus, const uint8_t *data, uint8_t *in, size_t n, int64_t at) {
+  if (!valid(bus.sck)) return;
+  bool wanted = chipPins >> bus.sck & 1, reads = false;
+  for (auto &s : shifters) reads |= s.clock == bus.sck;
+  if (!wanted && !reads) return;
+  auto move = [&](int pin, bool level) {
+    if (wanted && valid(pin) && watched >> pin & 1) noteWatched(pin, at, {'o', (double)level});
+  };
+  for (size_t i = 0; i < n * 8; i++) {
+    int k = bus.low ? i % 8 : 7 - i % 8;
+    move(bus.mosi, data[i / 8] >> k & 1);
+    move(bus.sck, true);
+    for (auto &s : shifters) {
+      if (s.clock != bus.sck) continue;
+      // In mode 1 the chip looks half a clock later, when the next bit is out already.
+      bool goes = high(s.load) && !high(s.inhibit);
+      if (goes && bus.mode == 1) s.out++;
+      if (in && s.data == bus.miso) in[i / 8] = (in[i / 8] & ~(1 << k)) | (s.taken[std::min(s.out, s.taken.size() - 1)] == '1') << k;
+      if (goes && bus.mode != 1) s.out++;
+      showShifter(s, at);
+    }
+    at += (int64_t)(5e8 / bus.hz);
+    move(bus.sck, false);
+    at += (int64_t)(5e8 / bus.hz);
+    // Before the oldest are dropped.
+    if (changes.size() > 1500) reportChanges(noted);
+  }
+}
+
 void solderSpi(const SolderSpi &bus, const uint8_t *data, uint8_t *in, size_t n) {
   Call c;
   if (!begun) return;
   int64_t start = pump();
   char head[80];
+  // The answer may go to the same place.
+  std::vector<uint8_t> sent;
+  if (chipPins || !shifters.empty()) sent.assign(data, data + n);
   snprintf(head, sizeof head, "%d %d %d %d %d", bus.sck, bus.miso, bus.mosi, bus.mode, bus.low);
   spiBus(head);
   spiUsed = true;
@@ -101,6 +134,7 @@ void solderSpi(const SolderSpi &bus, const uint8_t *data, uint8_t *in, size_t n)
     }
     at = end;
   }
+  if (!sent.empty()) shiftSpi(bus, sent.data(), in, n, std::max(spiBusy, start));
   // The bytes take their time on the wire. Short ones add up until waiting makes sense.
   spiBusy = std::max(spiBusy, start) + (int64_t)(8e9 * n / bus.hz);
   while (!inHandler && spiBusy - pump() > 200000) idle(std::min<int64_t>((spiBusy - nanos()) / 1000 + 1, 1000));
