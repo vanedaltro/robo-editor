@@ -229,6 +229,20 @@ static int64_t uptime() { return std::chrono::duration_cast<std::chrono::nanosec
 extern "C" {
 std::atomic<int> solderHalted{0};
 }
+// The pins that a debugger wants to stop at when the sketch writes something else to them, a
+// bit for each. It has a breakpoint in this function, and reads which pin it was.
+extern "C" {
+volatile uint64_t solderWatched = 0;
+volatile int solderPin = -1, solderLevel = 0;
+__attribute__((noinline)) void solderPinWatched() { __asm__ volatile(""); }
+}
+static std::atomic<int> lastWritten[64];
+// Without the lock, because the program can stand here for long.
+static void tellPin(int pin, int value) {
+  if (pin < 0 || pin > 63 || lastWritten[pin].exchange(value) == value || !(solderWatched >> pin & 1)) return;
+  solderPin = pin, solderLevel = value;
+  solderPinWatched();
+}
 static bool debugged = false;
 static std::atomic<int64_t> awake{0}, stood{0}, woke{-1000000000};
 // Time as it passes for this program: without the stops. `hardware` looks every
@@ -1191,10 +1205,13 @@ static void writeLatch(int pin, int value, int64_t now) {
   }
 }
 void digitalWrite(int pin, int value) {
-  Call c;
-  int64_t now = nanos();
-  writeLatch(pin, value, now);
-  pump(now);
+  {
+    Call c;
+    int64_t now = nanos();
+    writeLatch(pin, value, now);
+    pump(now);
+  }
+  tellPin(pin, value ? 1 : 0);
 }
 int digitalRead(int pin) {
   Call c;
@@ -1248,10 +1265,19 @@ void ledcAttachPin(int pin, int ch) {
 // Once a sketch has set up a channel, its number means the channel and not a pin.
 static bool isChannel(int target) { return target >= 0 && target < 16 && channels[target].used; }
 bool ledcWrite(int target, uint32_t duty) {
-  Call c;
-  if (isChannel(target)) return channels[target].duty = duty, follow(target), true;
-  if (valid(target)) drive(target, duty, pins[target].hz, pins[target].bits, stamp());
-  pump();
+  uint64_t on = 0;
+  {
+    Call c;
+    if (isChannel(target)) {
+      channels[target].duty = duty, follow(target);
+      for (int i = 0; i < 64; i++)
+        if (pins[i].channel == target) on |= 1ull << i;
+    } else {
+      if (valid(target)) drive(target, duty, pins[target].hz, pins[target].bits, stamp()), on = 1ull << target;
+      pump();
+    }
+  }
+  for (; on; on &= on - 1) tellPin(__builtin_ctzll(on), duty);
   return true;
 }
 uint32_t ledcRead(int target) {
@@ -1277,13 +1303,16 @@ void ledcDetachPin(int pin) {
   pump();
 }
 void analogWrite(int pin, int value) {
-  Call c;
-  if (!valid(pin)) return;
-  int top = (1 << pwmBits) - 1;
-  value = constrain(value, 0, top);
-  pins[pin].channel = -1;
-  drive(pin, value == top ? top + 1 : value, pwmHz, pwmBits, stamp());
-  pump();
+  {
+    Call c;
+    if (!valid(pin)) return;
+    int top = (1 << pwmBits) - 1;
+    value = constrain(value, 0, top);
+    pins[pin].channel = -1;
+    drive(pin, value == top ? top + 1 : value, pwmHz, pwmBits, stamp());
+    pump();
+  }
+  tellPin(pin, value);
 }
 void analogWriteResolution(int bits) { pwmBits = bits; }
 void analogWriteFrequency(int hz) { pwmHz = hz; }

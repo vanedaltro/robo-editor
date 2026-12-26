@@ -257,6 +257,7 @@ impl Workspace {
         self.new_probe_settings(cx);
         self.bottom = BottomTab::Problems;
         let main = project.main_file();
+        self.debug.restore(&project.root);
         self.project = Some(project);
         self.show_circuit = false;
         self.load_circuit(window, cx);
@@ -612,6 +613,7 @@ impl Workspace {
         self.check_plugged();
         self.language.with(|c| c.saved(&path));
         self.debug.marks.borrow_mut().saved(&path);
+        self.keep_breakpoints();
         self.drop_helper_file(cx);
         if name == solder_core::circuit::Circuit::FILE && self.circuit_changed_on_disk() {
             self.load_circuit(window, cx);

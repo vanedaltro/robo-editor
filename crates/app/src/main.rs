@@ -83,7 +83,9 @@ fn main() {
                 KeyBinding::new("shift-f5", debugger::StopDebugging, None),
                 KeyBinding::new("f6", debugger::Pause, None),
                 KeyBinding::new("f9", debugger::ToggleBreakpoint, None),
+                KeyBinding::new("shift-f9", debugger::EditBreakpoint, None),
                 KeyBinding::new("f10", debugger::StepOver, None),
+                KeyBinding::new("shift-f10", debugger::RunToCursor, None),
                 KeyBinding::new("f11", debugger::StepInto, None),
                 KeyBinding::new("shift-f11", debugger::StepOut, None),
             ]);

@@ -20,7 +20,7 @@ gpui_kit_assets::icon_assets!(pub Icons, [
     // Solder's own.
     Activity, ArrowDownToDot, ArrowUpFromDot, BookOpen, Bot, Bug, Cable, ChevronDown, ChevronRight, CircleCheck,
     CircleQuestionMark, CircleX, CircuitBoard, Copy, Cpu, Crosshair, Dot, Download, Eraser, File, FileCode, FilePlus,
-    Folder, FolderOpen, Hammer, KeyRound, LoaderCircle, Maximize, MessageSquarePlus, Minimize, Minus, Pause, Play, Plug,
+    Folder, FolderOpen, Hammer, KeyRound, ListEnd, LoaderCircle, Maximize, MessageSquarePlus, Minimize, Minus, Pause, Pencil, Play, Plug,
     Plus, Redo2, RedoDot, RotateCcw, RotateCw, Ruler, Search, ShieldAlert, Square, Trash, TriangleAlert, Undo2, Unplug,
     Upload, Usb, Wrench, X,
     // The schematic editor's.

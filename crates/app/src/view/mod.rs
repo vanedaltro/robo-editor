@@ -15,7 +15,7 @@ mod welcome;
 pub use schematic::Palette;
 
 use crate::{DEMO, DESKTOP};
-use crate::debugger::{Debug, Pause, State, StepInto, StepOut, StepOver, StopDebugging};
+use crate::debugger::{Debug, Pause, RunToCursor, State, StepInto, StepOut, StepOver, StopDebugging};
 use crate::session::LinkState;
 use crate::theme::MONO;
 use crate::workspace::*;
@@ -66,6 +66,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::debug))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::toggle_breakpoint))
+            .on_action(cx.listener(Self::edit_breakpoint))
+            .on_action(cx.listener(Self::run_to_cursor))
             .on_action(cx.listener(|this, _: &Pause, _, cx| this.step(Command::Pause, cx)))
             .on_action(cx.listener(|this, _: &StepOver, _, cx| this.step(Command::StepOver, cx)))
             .on_action(cx.listener(|this, _: &StepInto, _, cx| this.step(Command::StepInto, cx)))

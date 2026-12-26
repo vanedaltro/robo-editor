@@ -6,7 +6,7 @@
 use solder_core::board::by_id;
 use solder_core::circuit::Circuit;
 use solder_core::debug::simulated::{self, Plan};
-use solder_core::debug::{Breakpoint, Command, Event, Session, Snapshot, Unavailable};
+use solder_core::debug::{Breakpoint, Command, Event, Rule, Session, Snapshot, Unavailable};
 use solder_core::project::{Project, Template, create};
 use solder_core::sim::{self, Simulation};
 use std::path::Path;
@@ -22,10 +22,10 @@ int twice(int n) {
   return result;
 }
 void blink(void *) {
-  for (;;) vTaskDelay(5);
+  for (int on = 0;; on = !on) digitalWrite(2, on), vTaskDelay(5);
 }
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(115200), pinMode(2, OUTPUT);
   xTaskCreate(blink, \"blinker\", 4096, nullptr, 1, nullptr);
 }
 void loop() {
@@ -146,7 +146,7 @@ fn debugs_a_simulated_sketch() {
     println!("{:?}", plan.adapter);
     build(&plan);
     let main = p.root.join("src/main.cpp");
-    let b = |id, line: u32| Breakpoint { id, path: main.clone(), line: line - 1 };
+    let b = |id, line: u32| Breakpoint { id, path: main.clone(), line: line - 1, rule: Default::default() };
     let ((tx, events), (tx_world, world)) = (channel(), channel());
     let (session, tether) = Session::simulated(&plan, vec![b(1, 6), b(2, 900)], vec!["counter".into(), "nothing".into()], move |e| drop(tx.send(e)));
     let sim = Simulation::debugged(plan.program.clone(), Circuit::load(&p.root, p.board).unwrap(), p.board, Some(tether), move |e| drop(tx_world.send(e)));
@@ -197,6 +197,33 @@ fn debugs_a_simulated_sketch() {
     rig.session.send(Command::Continue);
     let count = rig.printed("p");
     assert!(rig.printed("p") > count);
+
+    // A condition that is only true later, with a text and a stop.
+    let ruled = |id, line, rule: &str| Breakpoint { rule: Rule::read(rule).unwrap(), ..b(id, line) };
+    let now = |s: &Snapshot| s.locals.iter().find(|(n, _)| n == "n").and_then(|(_, v)| v.parse::<i64>().ok());
+    let s = rig.go(Command::Breakpoints(vec![b(4, 6)]));
+    let n = now(&s).expect("n is a number");
+    rig.session.send(Command::Breakpoints(vec![ruled(5, 6, &format!("if n == {} say n is {{n}} now", n + 2)), ruled(6, 7, &format!("if n > {}", n + 3))]));
+    rig.session.send(Command::Continue);
+    rig.next("text", |e| matches!(e, Event::Output(o) if *o == format!("n is {} now", n + 2)).then_some(()));
+    let s = rig.stop();
+    assert_eq!(now(&s), Some(n + 4), "{:?}", s.locals);
+    // Another value, a run to the cursor, and the parts of a structure.
+    let s = rig.go(Command::Set { name: "n".into(), value: "70".into() });
+    assert_eq!(now(&s), Some(70));
+    rig.session.send(Command::Breakpoints(vec![]));
+    let s = rig.go(Command::RunTo { path: main.clone(), line: 21 });
+    assert_eq!((at(&s), s.reason.as_str()), (("loop".into(), 22), "Stopped at the cursor."));
+    let s = rig.go(Command::Open(vec!["p".into()]));
+    let inside: Vec<_> = s.values().into_iter().filter(|v| v.depth == 1).map(|v| (v.name.to_string(), v.value.to_string())).collect();
+    assert!(s.deep.contains(&"p".to_string()) && inside.iter().any(|(_, v)| v.contains("0.5")), "{inside:?}, {:?}", s.deep);
+    // The pin that the other task switches.
+    rig.session.send(Command::Pins(1 << 2));
+    let s = rig.go(Command::Continue);
+    assert!(s.reason.starts_with("GPIO2 changed to "), "{}", s.reason);
+    assert_eq!(at(&s).0, "blink");
+    rig.session.send(Command::Pins(0));
+    rig.session.send(Command::Continue);
 
     let t = Instant::now();
     rig.session.stop();

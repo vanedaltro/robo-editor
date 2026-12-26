@@ -85,6 +85,7 @@ fn stand_in() {
                 std::io::Write::write_all(&mut halted, &1i32.to_ne_bytes()).unwrap();
             },
             "evaluate" if text(args, "expression") == "bad" => answer = Err("Ran expression as 'C++14'.\nerror: <user expression 1>:1:1: use of undeclared identifier 'bad'\n    1 | bad\n"),
+            "evaluate" if text(args, "expression") == "at" => answer = Ok(json!({"result": "Point @ 0x16f", "variablesReference": 9})),
             "evaluate" => answer = Ok(json!({"result": "7"})),
             "disconnect" => drop(signal(pid, libc::SIGKILL)),
             _ => {}
@@ -122,6 +123,12 @@ impl Rig {
     /// With a script in place of the sketch, and these stops.
     fn script(stops: Json, breakpoints: &[(u64, &str, u32)]) -> Self {
         Self::script_with(stops, breakpoints, |_| {})
+    }
+    /// With breakpoints in the main file that have rules.
+    fn ruled(stops: Json, breakpoints: &[(u64, u32, Rule)]) -> Self {
+        let rig = Self::script(stops, &[]);
+        rig.send(Command::Breakpoints(breakpoints.iter().map(|(id, line, rule)| Breakpoint { id: *id, path: rig.root.join(MAIN), line: *line, rule: rule.clone() }).collect()));
+        rig
     }
     fn script_with(stops: Json, breakpoints: &[(u64, &str, u32)], change: impl FnOnce(&Path)) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -174,7 +181,7 @@ impl Rig {
             build: Vec::new(), program: program.clone(), adapter: Step { program: "/usr/bin/env".into(), args },
             dialect: Dialect::Lldb, root: root.clone(), notes: Vec::new(),
         };
-        let breakpoints = breakpoints.iter().map(|(id, file, line)| Breakpoint { id: *id, path: root.join(file), line: *line }).collect();
+        let breakpoints = breakpoints.iter().map(|(id, file, line)| Breakpoint { id: *id, path: root.join(file), line: *line, rule: Default::default() }).collect();
         let ((tx, events), (tx_world, world)) = (channel(), channel());
         let (session, tether) = Session::simulated(&plan, breakpoints, vec!["counter".into(), "bad".into()], move |e| drop(tx.send(e)));
         let sim = Simulation::debugged(program, circuit, by_id("esp32-devkit-v1").unwrap(), Some(tether), move |e| drop(tx_world.send(e)));
@@ -291,7 +298,7 @@ fn a_start_without_breakpoints_stops_in_setup_and_breakpoints_can_change_while_r
     assert_eq!((at(&s), s.reason.as_str()), (("setup()".into(), Some(3)), "Stopped at the start."));
     rig.send(Command::Continue);
     rig.next(|e| (*e == Event::Running).then_some(()));
-    let b = |id, line| Breakpoint { id, path: rig.root.join(MAIN), line };
+    let b = |id, line| Breakpoint { id, path: rig.root.join(MAIN), line, rule: Rule::default() };
     rig.send(Command::Breakpoints(vec![b(1, 4), b(2, 899)]));
     assert_eq!(rig.next(|e| if let Event::Breakpoint { id: 1, line } = e { Some(line.clone()) } else { None }), Ok(4));
     rig.next(|e| matches!(e, Event::Breakpoint { id: 2, line: Err(_) }).then_some(()));
@@ -484,4 +491,60 @@ fn nothing_moves_while_the_program_stands_still() {
 fn rpm_of(rig: &Rig) -> u32 {
     let circuit = Circuit::load(&rig.root, by_id("esp32-devkit-v1").unwrap()).unwrap();
     circuit.parts.iter().find(|p| p.kind == crate::circuit::Kind::EncoderMotor).unwrap().id
+}
+
+fn output(rig: &Rig) -> String {
+    rig.next(|e| if let Event::Output(o) = e { Some(o.clone()) } else { None })
+}
+
+#[test]
+fn a_breakpoint_can_write_and_go_on() {
+    let line = |n| json!([["loop()", MAIN, n], ["main", null, 0]]);
+    let hit = |n: u32, ids: Json| json!({"reason": "breakpoint", "threadId": 1, "stack": line(n), "hitBreakpointIds": ids});
+    let rule = Rule { when: "n > 1".into(), from: 3, say: "n is {n}, {bad}".into() };
+    let rig = Rig::ruled(json!([hit(13, json!([13])), hit(14, json!([14]))]), &[(7, 12, rule), (8, 13, Rule::default())]);
+    assert_eq!(output(&rig), "n is 7, {bad: use of undeclared identifier 'bad'}");
+    let s = rig.stop();
+    assert_eq!((s.reason.as_str(), at(&s).1), ("Stopped at a breakpoint.", Some(14)));
+    let asked = rig.asked();
+    assert!(asked.contains("n > 1") && asked.contains("hitCondition"), "{asked}");
+}
+
+#[test]
+fn values_open_and_change_and_the_cursor_is_a_place_to_stop() {
+    let line = |n| json!([["loop()", MAIN, n], ["main", null, 0]]);
+    let rig = Rig::script(json!([
+        {"reason": "breakpoint", "threadId": 1, "stack": line(13), "hitBreakpointIds": [13]},
+        {"reason": "breakpoint", "threadId": 1, "stack": line(20), "hitBreakpointIds": [20]},
+    ]), &[(7, MAIN, 12)]);
+    let s = rig.stop();
+    assert_eq!(s.deep, ["at"]);
+    let s = rig.go(Command::Open(vec!["at".into()]));
+    let shown: Vec<_> = s.values().iter().map(|v| (v.depth, v.name.to_string(), v.path.to_string(), v.open)).collect();
+    assert_eq!(shown, [(0, "n".into(), "n".into(), false), (0, "at".into(), "at".into(), true), (1, "x".into(), "(at).x".into(), false), (1, "y".into(), "(at).y".into(), false)]);
+    rig.go(Command::Set { name: "n".into(), value: "5".into() });
+    assert!(rig.asked().contains("n = 5"));
+    let s = rig.go(Command::RunTo { path: rig.root.join(MAIN), line: 19 });
+    assert_eq!((s.reason.as_str(), at(&s).1), ("Stopped at the cursor.", Some(20)));
+    // It is gone again, and the user's own is still there.
+    let last = rig.asked().lines().filter(|l| l.starts_with("setBreakpoints")).last().unwrap().to_string();
+    assert!(last.contains("13") && !last.contains("20"), "{last}");
+    rig.send(Command::RunTo { path: rig.root.join(MAIN), line: 899 });
+    assert!(rig.next(|e| if let Event::Error(e) = e { Some(e.clone()) } else { None }).starts_with("No code runs at src/main.cpp:900."));
+}
+
+#[test]
+fn a_pin_can_stop_the_program() {
+    let stack = json!([[CHANGED, null, 0], ["digitalWrite(int, int)", null, 0], ["loop()", MAIN, 13], ["main", null, 0]]);
+    let start = json!([["loop()", MAIN, 12], ["main", null, 0]]);
+    let rig = Rig::script(json!([
+        {"reason": "breakpoint", "threadId": 1, "stack": start, "hitBreakpointIds": [12]},
+        {"reason": "function breakpoint", "threadId": 1, "stack": stack, "hitBreakpointIds": [77]},
+    ]), &[(7, MAIN, 11)]);
+    rig.stop();
+    rig.send(Command::Pins(1 << 4));
+    let s = rig.go(Command::Continue);
+    assert_eq!((s.reason.as_str(), at(&s)), ("GPIO7 changed to 7.", ("loop()".into(), Some(13))));
+    let asked = rig.asked();
+    assert!(asked.contains(CHANGED) && asked.contains("solderWatched = 16ull"), "{asked}");
 }

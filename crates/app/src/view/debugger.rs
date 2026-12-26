@@ -67,6 +67,12 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, _, cx| this.step(Command::StepOut, cx))),
             )
             .child(
+                tool("run-to-cursor", IconName::ListEnd)
+                    .disabled(!halted)
+                    .tooltip_with_action("Run to the line of the cursor", &RunToCursor, None)
+                    .on_click(cx.listener(|this, _, window, cx| this.run_to_cursor(&RunToCursor, window, cx))),
+            )
+            .child(
                 tool("debug-stop", IconName::Square)
                     .disabled(matches!(state, State::Off | State::Ending))
                     .tooltip_with_action("Stop debugging", &StopDebugging, None)
@@ -76,8 +82,8 @@ impl Workspace {
 
     pub(super) fn render_debugger(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let marks = self.debug.marks.borrow().breakpoints.clone();
-        if !self.debug.active() && marks.is_empty() && self.debug.watches.is_empty() {
-            return empty("Click beside a line number to set a breakpoint, then press Debug. The program stops there and shows its values. An ESP32-S3 or C3 needs only its USB cable; the classic ESP32 needs a debug probe. Without a board, choose Simulated ESP32 in the port menu.", cx);
+        if !self.debug.active() && marks.is_empty() && self.debug.watches.is_empty() && self.debug.pins == 0 && !self.debugs_simulation() {
+            return empty("Click beside a line number to set a breakpoint, then press Debug. A right click there gives it a condition. The program stops there and shows its values. An ESP32-S3 or C3 needs only its USB cable; the classic ESP32 needs a debug probe. Without a board, choose Simulated ESP32 in the port menu.", cx);
         }
         let halted = self.debug.state == State::Stopped;
         let s = &self.debug.snapshot;
@@ -142,7 +148,32 @@ impl Workspace {
             .child(title("Values in this function"))
             .when(halted && s.locals.is_empty(), |d| d.child(div().px_3().text_color(muted).child("None")))
             .when(halted, |d| {
-                d.children(s.locals.iter().map(|(n, v)| div().px_3().py_0p5().child(value(n.clone(), Ok(v.clone())))))
+                d.children(s.values().into_iter().enumerate().map(|(ix, v)| {
+                    let (path, open) = (v.path.to_string(), v.path.to_string());
+                    let now = v.value.to_string();
+                    let arrow = if v.open { IconName::ChevronDown } else { IconName::ChevronRight };
+                    h_flex()
+                        .id(("value", ix))
+                        .group("value")
+                        .pr_3()
+                        .pl(px(12. + 14. * v.depth as f32))
+                        .py_0p5()
+                        .gap_1()
+                        .items_start()
+                        .when(v.more, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.bg(theme.list_hover))
+                                .child(gpui_component::Icon::new(arrow).size(px(14.)).mt(px(3.)).text_color(muted))
+                                .on_click(cx.listener(move |this, _, _, _| this.flip_value(&open)))
+                        })
+                        .when(!v.more, |d| d.child(div().flex_none().w(px(14.))))
+                        .child(value(v.name.into(), Ok(v.value.into())))
+                        .when(!v.more && !v.path.is_empty(), |d| {
+                            d.child(div().flex_none().invisible().group_hover("value", |d| d.visible()).child(
+                                Button::new(("change-value", ix)).ghost().xsmall().icon(IconName::Pencil).tooltip("Give it another value")
+                                    .on_click(cx.listener(move |this, _, window, cx| this.change_value(path.clone(), now.clone(), window, cx)))))
+                        })
+                }))
             });
 
         let watches = v_flex()
@@ -169,12 +200,24 @@ impl Workspace {
             .child(title("Breakpoints"))
             .children(marks.into_iter().enumerate().map(|(ix, m)| {
                 let file = m.at.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let (at, gone) = (m.at.clone(), m.at.clone());
-                let color = if m.refused.is_some() { muted } else { theme.danger };
+                let (at, gone, ruled) = (m.at.clone(), m.at.clone(), m.at.clone());
+                let color = if m.refused.is_some() { muted } else if m.at.rule.say.is_empty() { theme.danger } else { theme.info };
+                let said = m.refused.unwrap_or_else(|| m.at.rule.to_string());
                 row(("breakpoint", ix), false)
                     .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
                     .child(div().flex_none().child(format!("{file}:{}", m.at.line + 1)))
-                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).children(m.refused))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(said))
+                    .child(
+                        Button::new(("rule-breakpoint", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Pencil)
+                            .tooltip("A condition, a count or a text to write")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_rule(ruled.path.clone(), ruled.line, window, cx);
+                            })),
+                    )
                     .child(
                         Button::new(("remove-breakpoint", ix))
                             .ghost()
@@ -187,7 +230,15 @@ impl Workspace {
                             })),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| this.show_breakpoint(&at, window, cx)))
-            }));
+            }))
+            .when(if self.debug.active() { self.debug.simulated } else { self.debugs_simulation() }, |d| {
+                d.child(title("Stop when the sketch changes a pin"))
+                    .child(h_flex().px_3().gap_1().flex_wrap().children(solder_core::debug::pin_list(self.debug.pins).into_iter().map(|p| {
+                        Button::new(("watched-pin", p as usize)).outline().xsmall().label(format!("GPIO{p}")).icon(IconName::X).tooltip("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_pins(this.debug.pins & !(1 << p), cx)))
+                    })))
+                    .child(div().px_3().py_1().child(Input::new(&self.debug.pin_input).small()))
+            });
 
         let status = h_flex()
             .flex_none()
