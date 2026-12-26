@@ -2,15 +2,21 @@
 # Builds the browser demo into a folder that any web server can offer.
 #
 #   crates/app/web/build.sh OUTDIR
+#   crates/app/web/build.sh --check    only finds out whether it compiles
 #
 # Needs Rust with the wasm32-unknown-unknown target, clang with wasm32 support and
 # wasm-bindgen in exactly the version of Cargo.lock. wasm-opt (binaryen) makes the
 # result smaller and is used if present. TOOLCHAIN=+nightly picks another Rust.
 set -eu
 
-[ $# = 1 ] || { echo "usage: $0 OUTDIR" >&2; exit 2; }
-mkdir -p "$1"
-out=$(cd "$1" && pwd)
+[ $# = 1 ] || { echo "usage: $0 OUTDIR | --check" >&2; exit 2; }
+check=
+if [ "$1" = --check ]; then
+    check=1
+else
+    mkdir -p "$1"
+    out=$(cd "$1" && pwd)
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../.."
 toolchain=${TOOLCHAIN:-}
@@ -18,7 +24,7 @@ target=wasm32-unknown-unknown
 
 want=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)
 have=$(wasm-bindgen --version 2>/dev/null | cut -d' ' -f2) || true
-[ "$have" = "$want" ] || {
+[ -n "$check" ] || [ "$have" = "$want" ] || {
     echo "This needs wasm-bindgen $want, found ${have:-none}. Run: cargo install wasm-bindgen-cli --version $want --locked" >&2
     exit 1
 }
@@ -41,6 +47,9 @@ if [ "$(uname)" = Darwin ] && [ -z "${AR_wasm32_unknown_unknown:-}" ]; then
     export AR_wasm32_unknown_unknown="$ar"
 fi
 
+if [ -n "$check" ]; then
+    exec cargo $toolchain check --locked --target $target -p solder ${JOBS:+-j "$JOBS"}
+fi
 cargo $toolchain build --locked --profile web --target $target -p solder ${JOBS:+-j "$JOBS"}
 wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$out" "${CARGO_TARGET_DIR:-target}/$target/web/solder.wasm"
 wasm="$out/solder_bg.wasm"

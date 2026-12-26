@@ -283,7 +283,29 @@ impl Session {
         if change.undoes.is_some() {
             let _ = self.remember(&new);
         }
-        Ok(change.reply)
+        Ok(change.reply + &self.write_machine(&path))
+    }
+
+    /// The code of a state machine follows its file. Says what became of it.
+    fn write_machine(&self, path: &Path) -> String {
+        use crate::machine::{Machine, files as made, is_file};
+        if !is_file(path) {
+            return String::new();
+        }
+        let full = self.project.root.join(path);
+        let Ok(Some(text)) = self::files::current(self, path) else {
+            // The machine was taken back, and its code with it.
+            made::made_from(&full).iter().for_each(|f| drop(crate::disk::remove_file(f)));
+            return String::new();
+        };
+        let written = Machine::from_text(&text).and_then(|m| made::update(&full, &m, made::clock(Some(&self.project))));
+        match written {
+            Ok(all) => {
+                let names: Vec<String> = all.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+                format!(" Its code is in {} beside it.", names.join(" and "))
+            }
+            Err(e) => format!(" {e}"),
+        }
     }
 
     fn remember(&self, history: &[Change]) -> Result<()> {
@@ -403,6 +425,9 @@ pub static TOOLS: &[Tool] = &[
     tool!("part_format", "Format of a part's file", Act::Read(circuit::part_format), nothing,
         "How to describe a part that list_parts does not have, such as a sensor or a module, in a small file parts/name.toml: legs, dials, elements, formulas, drawing. \
          Create it with create_file, and it is a kind of part for change_circuit at once."),
+    tool!("machine_format", "Format of a state machine's file", Act::Read(circuit::machine_format), nothing,
+        "How to describe a state machine in a small file such as src/door.fsm: states, events, transitions and their code. Solder draws it and writes clean C++ or C beside it \
+         each time create_file or edit_file changes it. Use it for logic with modes or steps instead of writing a switch by hand."),
     tool!("read_circuit", "Read the circuit", Act::Read(circuit::read), nothing,
         "The circuit in words: parts and where they sit, what is joined to what, wires, free breadboard columns, and rule problems."),
     tool!("change_circuit", "Change the circuit", Act::Write(circuit::change), circuit::change_schema,

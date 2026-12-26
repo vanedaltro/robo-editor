@@ -18,6 +18,7 @@ use solder_core::circuit::{Circuit, Kind};
 use solder_core::diagnostics::{self, Diagnostic, Severity};
 use solder_core::engine::Frame;
 use solder_core::live::{self, Pins};
+use solder_core::machine::{self, Machine};
 use solder_core::lsp::{Position, Span, is_foreign};
 use solder_core::pins::{self, Report};
 use solder_core::project::{Node as FileNode, Project};
@@ -277,6 +278,8 @@ pub struct App {
     tx: Sender<(Instant, usize, Incoming)>,
     rx: Receiver<(Instant, usize, Incoming)>,
     pub changed_at: Option<Instant>,
+    /// Files of code changed beside a state machine that was saved.
+    machine_written: bool,
     /// Columns and rows of the terminal.
     pub width: u16,
     pub height: u16,
@@ -411,6 +414,7 @@ impl App {
             tx,
             rx,
             changed_at: None,
+            machine_written: false,
             width: 80,
             height: 24,
             focused: None,
@@ -651,8 +655,28 @@ impl App {
         self.language.saved(&path);
         self.keep_breakpoints();
         self.say(format!("Saved {name}"), Tone::Success);
+        if machine::is_file(&path) {
+            self.write_machine(&path);
+        }
         self.sync_parts();
         true
+    }
+
+    /// Writes the code of a state machine that was just saved.
+    fn write_machine(&mut self, path: &Path) {
+        let read = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| Machine::from_text(&t));
+        let name = self.relative(path);
+        match read.and_then(|m| machine::files::update(path, &m, machine::files::clock(Some(&self.project))).map(|f| (m, f))) {
+            Ok((m, files)) => {
+                let files: Vec<String> = files.iter().map(|f| self.relative(f)).collect();
+                match machine::check::check(&m).into_iter().find(|f| f.severity == machine::check::Severity::Warning) {
+                    Some(f) => self.say(format!("Wrote {}. {}", files.join(" and "), f.message), Tone::Warning),
+                    None => self.say(format!("Saved {name} and wrote {}", files.join(" and ")), Tone::Success),
+                }
+                self.machine_written = true;
+            }
+            Err(e) => self.say(format!("Saved {name}. {e}"), Tone::Error),
+        }
     }
 
     pub fn confirmed_overwrite(&self, path: &Path) -> bool {
@@ -715,7 +739,13 @@ impl App {
                 return Ok(false);
             }
         }
+        self.take_machines(session)?;
         self.save_schematics(session)
+    }
+
+    /// Shows the code that saving a machine wrote.
+    fn take_machines(&mut self, session: &mut Session) -> Result<()> {
+        if std::mem::take(&mut self.machine_written) { self.reload_unchanged(session) } else { Ok(()) }
     }
 
     fn create_file(&mut self, name: &str, session: &mut Session) -> Result<()> {
@@ -731,8 +761,22 @@ impl App {
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path))
-            // A part of one's own begins with an example that explains itself.
-            .and_then(|mut f| if solder_core::own::id_of(relative).is_some() { std::io::Write::write_all(&mut f, solder_core::own::EXAMPLE.as_bytes()) } else { Ok(()) });
+            // A part of one's own begins with an example that explains itself, and a machine with a state.
+            .and_then(|mut f| {
+                let text = if solder_core::own::id_of(relative).is_some() {
+                    solder_core::own::EXAMPLE.to_string()
+                } else if machine::is_file(relative) {
+                    let mut m = machine::examples::start();
+                    let wish = machine::tidy_name(&relative.file_stem().unwrap_or_default().to_string_lossy());
+                    if machine::check::bad_name(&wish).is_none() {
+                        m.name = wish;
+                    }
+                    m.to_text()
+                } else {
+                    return Ok(());
+                };
+                f.write_all(text.as_bytes())
+            });
         match made {
             Ok(_) => {
                 self.read_tree();
@@ -817,6 +861,7 @@ impl App {
             actions::SAVE => {
                 if self.active < self.buffers.len() {
                     self.save(self.active, session);
+                    self.take_machines(session)?;
                     self.changed_at = Some(Instant::now());
                 }
             }
@@ -1541,7 +1586,7 @@ impl App {
                 self.frame = None;
                 self.pins.clear();
             }
-            Incoming::Simulation(sim::Event::Pixel(..) | sim::Event::Started) => {}
+            Incoming::Simulation(sim::Event::Pixel(..) | sim::Event::Started | sim::Event::Machine(..)) => {}
             Incoming::Simulation(sim::Event::Frame(f)) => {
                 for a in &f.alerts {
                     if self.warned.insert((a.0, solder_core::engine::gist(&a.1))) {

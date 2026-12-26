@@ -431,10 +431,23 @@ impl Parser {
                 _ => self.expected("a name"),
             };
         }
-        if self.is("(") && (named || name.is_empty()) && self.is_params() {
-            self.step();
-            let params = self.params()?;
-            return Ok(Declared { at, owner, name, ty, params: Some(params) });
+        if self.is("(") && (named || name.is_empty()) {
+            // The parameters of `void Door::send(Event e)` are written as inside of the class.
+            if let Some(o) = &owner {
+                self.enter(o);
+            }
+            let params = if self.is_params() {
+                self.step();
+                self.params().map(Some)
+            } else {
+                Ok(None)
+            };
+            if owner.is_some() {
+                self.leave();
+            }
+            if let Some(params) = params? {
+                return Ok(Declared { at, owner, name, ty, params: Some(params) });
+            }
         }
         let ty = self.suffix(ty)?;
         Ok(Declared { at, owner, name, ty, params: None })

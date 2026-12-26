@@ -1,0 +1,61 @@
+solder_machine = 1
+name = "TrafficLight"
+start = "Red"
+events = ["Request"]
+variables = """
+static const int RED = 25, YELLOW = 26, GREEN = 27;
+
+void lights(bool red, bool yellow, bool green) {
+  digitalWrite(RED, red);
+  digitalWrite(YELLOW, yellow);
+  digitalWrite(GREEN, green);
+}"""
+begin = """
+pinMode(RED, OUTPUT);
+pinMode(YELLOW, OUTPUT);
+pinMode(GREEN, OUTPUT);"""
+
+[[state]]
+name = "Red"
+at = [0, 0]
+enter = "lights(true, false, false);"
+
+[[state]]
+name = "GetReady"
+at = [360, 0]
+enter = "lights(true, true, false);"
+
+[[state]]
+name = "Green"
+at = [360, 220]
+enter = "lights(false, false, true);"
+
+[[state]]
+name = "Yellow"
+at = [0, 220]
+enter = "lights(false, true, false);"
+
+[[transition]]
+from = "Red"
+to = "GetReady"
+event = "Request"
+
+[[transition]]
+from = "Red"
+to = "GetReady"
+after = "8000"
+
+[[transition]]
+from = "GetReady"
+to = "Green"
+after = "1000"
+
+[[transition]]
+from = "Green"
+to = "Yellow"
+after = "6000"
+
+[[transition]]
+from = "Yellow"
+to = "Red"
+after = "2000"

@@ -139,6 +139,9 @@ impl FileType {
     pub fn is_dir(&self) -> bool {
         self.0
     }
+    pub fn is_file(&self) -> bool {
+        !self.0
+    }
 }
 
 pub struct DirEntry {
@@ -189,7 +192,11 @@ mod tests {
         assert_eq!(read(root.join("src/c.h")).unwrap(), b"int c;");
         remove_file(root.join("src/c.h")).unwrap();
         assert!(read_dir(root).unwrap().flatten().any(|e| e.path() == root.join("src")));
-        let names = |p: &str| read_dir(root.join(p)).map(|d| d.flatten().map(|e| (e.file_name().into_string().unwrap(), e.file_type().unwrap().is_dir())).collect::<Vec<_>>());
+        let names = |p: &str| read_dir(root.join(p)).map(|d| d.flatten().map(|e| {
+            let t = e.file_type().unwrap();
+            assert!(t.is_file() != t.is_dir());
+            (e.file_name().into_string().unwrap(), t.is_dir())
+        }).collect::<Vec<_>>());
         assert_eq!(names("src").unwrap(), [("b.h".into(), false), ("deep".into(), true), ("main.cpp".into(), false)]);
         assert!(names("src/b.h").is_err() && names("none").is_err());
         remove_file(root.join("src/b.h")).unwrap();

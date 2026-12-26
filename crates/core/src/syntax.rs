@@ -61,7 +61,7 @@ impl Language {
             "va" => VerilogA,
             "vams" => VerilogAms,
             "cir" | "sp" | "spi" | "spice" | "net" | "ckt" | "lib" | "mod" | "subckt" | "inc" => Spice,
-            "toml" | "ini" => Toml,
+            "toml" | "ini" | "fsm" => Toml,
             "json" => Json,
             "md" => Markdown,
             "py" => Python,

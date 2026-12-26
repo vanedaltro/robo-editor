@@ -282,6 +282,25 @@ fn an_agent_can_describe_a_part_and_use_it() {
     assert!(b.ok("read_circuit", json!({})).contains(".DO"));
 }
 
+#[test]
+fn an_agent_can_make_a_state_machine() {
+    let mut b = bench(Template::Sensor);
+    let text = |b: &Bench, path: &str| std::fs::read_to_string(b.s.project.root.join(path));
+    assert!(b.ok("machine_format", json!({})).contains("[[transition]]"));
+    let door = "solder_machine = 1\nname = \"Door\"\nstart = \"Closed\"\n[[state]]\nname = \"Closed\"\n[[state]]\nname = \"Open\"\n[[transition]]\nfrom = \"Closed\"\nto = \"Open\"\nafter = \"500\"\n";
+    let e = b.no("create_file", json!({"path": "src/door.fsm", "text": door.replace("to = \"Open\"", "to = \"Opne\"")}));
+    assert!(e.contains("no state Opne") && text(&b, "src/door.fsm").is_err(), "{e}");
+    let made = b.ok("create_file", json!({"path": "src/door.fsm", "text": door}));
+    assert!(made.contains("door.h and door.cpp"), "{made}");
+    assert!(text(&b, "src/door.cpp").unwrap().contains("elapsed() >= 500"));
+    b.ok("edit_file", json!({"path": "src/door.fsm", "old": "500", "new": "900"}));
+    assert!(text(&b, "src/door.cpp").unwrap().contains("elapsed() >= 900"));
+    b.ok("undo_change", json!({}));
+    assert!(text(&b, "src/door.cpp").unwrap().contains("elapsed() >= 500"));
+    b.ok("undo_change", json!({}));
+    assert!(text(&b, "src/door.cpp").is_err() && text(&b, "src/door.h").is_err());
+}
+
 fn uart_capture(text: &[u8]) -> Channels {
     let mut c = Capture::new(4096);
     let (tx, v) = (c.add_digital("GPIO17"), c.add_analog("led5.A"));

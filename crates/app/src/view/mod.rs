@@ -8,6 +8,7 @@ mod bottom;
 mod debugger;
 mod plot;
 mod plugged;
+mod machine;
 mod schematic;
 mod scope;
 mod welcome;
@@ -41,7 +42,7 @@ use std::path::PathBuf;
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.active_schematic().is_some() {
+        let body = if self.active_schematic().is_some() || self.active_machine().is_some() {
             self.render_schematic(cx).into_any_element()
         } else if self.project.is_some() {
             self.render_project(cx).into_any_element()
@@ -123,6 +124,10 @@ impl Workspace {
                     let (weak, clean) = (weak.clone(), weak.clone());
                     let menu = menu.menu("New file…", Box::new(NewFile));
                     let drawing = weak.clone();
+                    let states = weak.clone();
+                    let menu = menu.item(PopupMenuItem::new("New state machine").on_click(move |_, window, cx| {
+                        let _ = states.update(cx, |this, cx| this.new_machine(None, window, cx));
+                    }));
                     let menu = menu.item(PopupMenuItem::new("New schematic").on_click(move |_, window, cx| {
                         let _ = drawing.update(cx, |this, cx| this.new_schematic(None, window, cx));
                     }));
@@ -311,11 +316,26 @@ impl Workspace {
         })
     }
 
+    /// The menu of a button for a new state machine and the examples.
+    fn new_machine_menu(&self, button: Button, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let weak = cx.weak_entity();
+        button.dropdown_menu(move |menu, _, _| {
+            use solder_core::machine::examples::{EXAMPLES, Example};
+            let item = |label: &'static str, example: Option<&'static Example>| {
+                let weak = weak.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.new_machine(example, window, cx));
+                })
+            };
+            EXAMPLES.iter().fold(menu.item(item("Empty state machine", None)).separator(), |m, e| m.item(item(e.name, Some(e))))
+        })
+    }
+
     /// A schematic has the whole width: the ESP32 beside it would only take room.
     fn render_schematic(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let files = self.show_files && self.project.is_some();
+        let files = (self.show_files || self.active_machine().is_some()) && self.project.is_some();
         let left = match &self.palette {
-            Some(p) if !files => p.clone().into_any_element(),
+            Some(p) if !files && self.active_schematic().is_some() => p.clone().into_any_element(),
             _ => self.render_files(cx).into_any_element(),
         };
         let theme = cx.theme();
@@ -333,6 +353,7 @@ impl Workspace {
             .when(self.project.is_some(), |d| d.child(switch("files", "Files", files, true)));
         let left = v_flex().size_full().bg(theme.sidebar).when(!files, |d| d.child(head)).child(div().flex_1().min_h_0().child(left));
         let schematic = self.active_schematic().cloned();
+        let machine = self.active_machine().cloned();
         let tabs = self.render_tabs(cx);
         v_flex()
             .flex_1()
@@ -341,7 +362,7 @@ impl Workspace {
                 div().flex_1().min_h_0().child(
                     h_resizable("columns-schematic")
                         .child(resizable_panel().size(px(200.)).size_range(px(150.)..px(420.)).child(left))
-                        .child(resizable_panel().child(v_flex().size_full().child(tabs).child(div().flex_1().min_h_0().children(schematic)))),
+                        .child(resizable_panel().child(v_flex().size_full().child(tabs).child(div().flex_1().min_h_0().children(schematic).children(machine)))),
                 ),
             )
             .child(self.render_status_bar(cx))
@@ -394,6 +415,9 @@ impl Workspace {
                         cx.notify();
                     }))))
                     .child(self.new_schematic_menu(Button::new("new-schematic-file").ghost().xsmall().icon(IconName::CircuitBoard).tooltip("New schematic"), cx))
+                    .when(self.project.as_ref().is_some_and(|p| !matches!(p.kind, solder_core::project::Kind::Rust | solder_core::project::Kind::Hardware)), |d| {
+                        d.child(self.new_machine_menu(Button::new("new-machine-file").ghost().xsmall().icon(IconName::Workflow).tooltip("New state machine"), cx))
+                    })
                     .child(Button::new("new-file")
                         .ghost()
                         .xsmall()
@@ -408,6 +432,7 @@ impl Workspace {
                     (true, true) => IconName::FolderOpen,
                     (true, false) => IconName::Folder,
                     _ if crate::schematic::is_file(item.id.as_ref().as_ref()) => IconName::CircuitBoard,
+                    _ if solder_core::machine::is_file(item.id.as_ref().as_ref()) => IconName::Workflow,
                     _ if solder_core::project::is_source(item.id.as_ref().as_ref()) => IconName::FileCode,
                     _ => IconName::File,
                 };
@@ -529,7 +554,7 @@ impl Workspace {
             LinkState::Opening => (theme.warning, format!("Opening {}", s.port_label())),
             LinkState::Closed => (theme.muted_foreground, if DEMO { "Not simulating" } else { "Not connected" }.into()),
         };
-        let cursor = self.active_tab().filter(|t| !self.show_circuit && t.schematic.is_none()).map(|t| {
+        let cursor = self.active_tab().filter(|t| !self.show_circuit && !t.is_drawn()).map(|t| {
             let p = t.editor.read(cx).cursor_position();
             format!("Line {}, column {}", p.line + 1, p.character + 1)
         });

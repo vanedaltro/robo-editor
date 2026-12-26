@@ -561,6 +561,11 @@ pub fn part_format(_: &mut Session, _: &Value) -> Result<String> {
     Ok(format!("{}\n\nAn example, as a whole file:\n\n{}", own::FORMAT, own::EXAMPLE))
 }
 
+/// How a file describes a state machine.
+pub fn machine_format(_: &mut Session, _: &Value) -> Result<String> {
+    Ok(crate::machine::FORMAT.into())
+}
+
 pub fn list_parts_schema() -> Value {
     json!({"type": "object", "additionalProperties": false, "properties": {
         "kind": {"type": "string", "description": "Only this kind, with the place of each leg"},

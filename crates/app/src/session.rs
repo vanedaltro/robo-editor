@@ -142,6 +142,8 @@ pub struct Session {
     pub monitor: Log,
     pub input: Entity<InputState>,
     pub telemetry: Telemetry,
+    /// The state each machine of the simulated program is in, by the machine's name.
+    pub machines: std::collections::HashMap<String, usize>,
     pub paused: bool,
     pub clock: Clock,
 }
@@ -195,6 +197,7 @@ impl Session {
             monitor: Log::new(),
             input,
             telemetry: Telemetry::new(POINTS),
+            machines: Default::default(),
             paused: false,
             clock: Clock::new(),
         }
@@ -652,7 +655,7 @@ impl Workspace {
                     for (at, e) in batch {
                         match e {
                             Incoming::Serial(e) => this.on_serial(at, e),
-                            Incoming::Simulation(e) => this.on_simulation(at, e),
+                            Incoming::Simulation(e) => this.on_simulation(at, e, cx),
                         }
                     }
                     cx.notify();
@@ -673,7 +676,7 @@ impl Workspace {
         }
         if let Some(link) = self.session.link.take() {
             if matches!(link, Connection::Simulation(_)) {
-                self.simulation_over();
+                self.simulation_over(cx);
                 self.refresh_scope(cx);
             }
             link.close();
@@ -778,7 +781,8 @@ impl Workspace {
     fn launch(&mut self, program: sim::Program, window: &mut Window, cx: &mut Context<Self>) {
         self.disconnect(cx);
         self.bench.idle();
-        self.show_circuit = true;
+        // Someone who looks at a state machine wants to see it run.
+        self.show_circuit = self.active_machine().is_none();
         if !matches!(self.bottom, BottomTab::Monitor | BottomTab::Plotter | BottomTab::Scope) {
             self.bottom = BottomTab::Monitor;
         }
@@ -801,16 +805,32 @@ impl Workspace {
     }
 
     /// The simulated pins are gone at once, while the recording stays to look at.
-    fn simulation_over(&mut self) {
+    fn simulation_over(&mut self, cx: &mut Context<Self>) {
+        for name in std::mem::take(&mut self.session.machines).into_keys() {
+            self.show_machine(&name, None, cx);
+        }
         self.live.hold(false, Instant::now());
         self.live.forget(Origin::Simulation);
         self.freeze_probes();
     }
 
-    fn on_simulation(&mut self, at: Instant, event: sim::Event) {
+    /// Lights the state that a machine is in, where it is open.
+    fn show_machine(&mut self, name: &str, state: Option<usize>, cx: &mut Context<Self>) {
+        for m in self.tabs.iter().filter_map(|t| t.machine.as_ref()) {
+            m.update(cx, |m, cx| if m.ed.machine().name == name {
+                m.runs(state, cx);
+            });
+        }
+    }
+
+    fn on_simulation(&mut self, at: Instant, event: sim::Event, cx: &mut Context<Self>) {
         match event {
             sim::Event::Line(line) => self.on_line(at, line),
             sim::Event::Started => {}
+            sim::Event::Machine(name, state) => {
+                self.session.machines.insert(name.clone(), state);
+                self.show_machine(&name, Some(state), cx);
+            }
             sim::Event::Pixel(gpio, rgb) => {
                 if self.project.as_ref().is_some_and(|p| matches!(p.board.led, solder_core::board::Led::Rgb(g) if g == gpio)) {
                     self.bench.pixel = Some((gpio, rgb));
@@ -829,7 +849,7 @@ impl Workspace {
                 s.link = None;
                 s.link_state = LinkState::Closed;
                 self.bench.idle();
-                self.simulation_over();
+                self.simulation_over(cx);
             }
         }
     }

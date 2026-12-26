@@ -9,6 +9,7 @@ use crate::language::Language;
 use crate::live::LivePins;
 use crate::plugged::Plugged;
 use crate::recent;
+use crate::machine::{Changed, Mach};
 use crate::schematic::{Happened, Schem};
 use crate::scope::Scope;
 use crate::session::Session;
@@ -31,6 +32,7 @@ use solder_core::disk;
 use solder_core::lsp::is_foreign;
 use solder_core::pins::{self, Severity};
 use solder_core::project::{self, Node, Project, Template};
+use solder_core::machine::{self, Machine};
 use solder_core::schematic::{self, Schematic};
 use solder_core::syntax;
 use solder_core::tune::{self, Param};
@@ -57,6 +59,8 @@ pub struct Tab {
     pub editor: Entity<EditorState>,
     /// A drawing instead of text. The editor is the SPICE text beside it then.
     pub schematic: Option<Entity<Schem>>,
+    /// A state machine. The editor is the code that is made from it then.
+    pub machine: Option<Entity<Mach>>,
     /// The text last read from or written to disk.
     saved: String,
     pub dirty: bool,
@@ -72,11 +76,17 @@ impl Tab {
         self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
 
+    /// Whether it is a drawing, whose editor shows other text than that of the file.
+    pub fn is_drawn(&self) -> bool {
+        self.schematic.is_some() || self.machine.is_some()
+    }
+
     /// What saving writes.
     pub fn text(&self, cx: &App) -> String {
-        match &self.schematic {
-            Some(s) => s.read(cx).text(),
-            None => self.editor.read(cx).value().to_string(),
+        match (&self.schematic, &self.machine) {
+            (Some(s), _) => s.read(cx).text(),
+            (_, Some(m)) => m.read(cx).text(),
+            _ => self.editor.read(cx).value().to_string(),
         }
     }
 
@@ -397,6 +407,13 @@ impl Workspace {
                     }
                     continue;
                 }
+                if let Some(m) = &tab.machine {
+                    if let Ok(new) = Machine::from_text(&text) {
+                        tab.saved = text;
+                        m.update(cx, |m, cx| m.replace(new, window, cx));
+                    }
+                    continue;
+                }
                 // The editor reports this as an edit, which brings the rest up to date.
                 tab.saved = text.clone();
                 put_text(&tab.editor, &text, window, cx);
@@ -439,6 +456,14 @@ impl Workspace {
                             self.new_tab(path.to_path_buf(), text, window, cx)
                         }
                     }
+                } else if machine::is_file(path) {
+                    match Machine::from_text(&text) {
+                        Ok(m) => self.new_machine_tab(path.to_path_buf(), text, m, window, cx),
+                        Err(e) => {
+                            self.notify_error(format!("{e}. It opens as text"), window, cx);
+                            self.new_tab(path.to_path_buf(), text, window, cx)
+                        }
+                    }
                 } else {
                     self.new_tab(path.to_path_buf(), text, window, cx)
                 };
@@ -450,7 +475,7 @@ impl Workspace {
         self.active = ix;
         self.show_circuit = false;
         self.focus_schematic(window, cx);
-        if self.tabs[ix].schematic.is_some() {
+        if self.tabs[ix].is_drawn() {
             return cx.notify();
         }
         let editor = self.tabs[ix].editor.clone();
@@ -467,6 +492,8 @@ impl Workspace {
         let helped = language.is_hardware() || matches!(language, syntax::Language::Cpp | syntax::Language::Rust);
         let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
         let weak = cx.weak_entity();
+        // It would be written again the next time the machine is saved.
+        let read_only = read_only || machine::files::source_of(&path, &text).is_some();
         let editor = cx.new(|cx| {
             let mut e = EditorState::new(window, cx)
                 .language(language.name())
@@ -497,7 +524,7 @@ impl Workspace {
             }
         });
         self.watch_breakpoints(&path, &editor, cx);
-        Tab { path, language, editor, schematic: None, saved: text, dirty: false, read_only, conflict: false, _change: change }
+        Tab { path, language, editor, schematic: None, machine: None, saved: text, dirty: false, read_only, conflict: false, _change: change }
     }
 
     fn new_schematic_tab(&self, path: PathBuf, text: String, schematic: Schematic, window: &mut Window, cx: &mut Context<Self>) -> Tab {
@@ -519,7 +546,65 @@ impl Workspace {
             }
         });
         let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
-        Tab { language: syntax::Language::by_name(&path), path, editor, schematic: Some(schem), saved: text, dirty: false, read_only, conflict: false, _change: change }
+        Tab { language: syntax::Language::by_name(&path), path, editor, schematic: Some(schem), machine: None, saved: text, dirty: false, read_only, conflict: false, _change: change }
+    }
+
+    fn new_machine_tab(&self, path: PathBuf, text: String, m: Machine, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let clock = machine::files::clock(self.project.as_ref());
+        let name = m.name.clone();
+        let mach = cx.new(|cx| Mach::new(m, file, clock, window, cx));
+        if let Some(state) = self.session.machines.get(&name).copied() {
+            mach.update(cx, |m, cx| m.runs(Some(state), cx));
+        }
+        let editor = mach.read(cx).code.clone();
+        let change = cx.subscribe(&mach, |this, mach, _: &Changed, cx| {
+            if let Some(tab) = this.tabs.iter_mut().find(|t| t.machine.as_ref() == Some(&mach)) {
+                let m = mach.read(cx);
+                tab.dirty = m.text() != tab.saved && Machine::from_text(&tab.saved).ok().as_ref() != Some(m.ed.machine());
+                cx.notify();
+            }
+        });
+        let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
+        Tab { language: syntax::Language::by_name(&path), path, editor, schematic: None, machine: Some(mach), saved: text, dirty: false, read_only, conflict: false, _change: change }
+    }
+
+    /// The state machine in front, if there is one.
+    pub fn active_machine(&self) -> Option<&Entity<Mach>> {
+        self.active_tab().filter(|_| !self.show_circuit)?.machine.as_ref()
+    }
+
+    /// Writes a new state machine beside the program and opens it.
+    pub fn new_machine(&mut self, example: Option<&'static machine::examples::Example>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else { return };
+        let made = example.map_or_else(machine::examples::start, |e| e.build());
+        match machine::files::create(&machine::files::folder(project), made, machine::files::clock(Some(project))) {
+            Ok(path) => {
+                self.refresh_tree(cx);
+                self.open_file(&path, None, window, cx);
+            }
+            Err(e) => self.notify_error(e, window, cx),
+        }
+    }
+
+    /// Writes the code of a machine that was just saved.
+    fn write_machine(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let read = disk::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| Machine::from_text(&t));
+        let clock = machine::files::clock(self.project.as_ref());
+        match read.and_then(|m| machine::files::update(path, &m, clock)) {
+            Ok(files) => {
+                // Those that are open and gone would come back when they are saved.
+                let gone = |t: &Tab| !t.dirty && !disk::is_file(&t.path) && t.path.parent() == path.parent();
+                while let Some(ix) = self.tabs.iter().position(gone) {
+                    self.close_tab(ix, window, cx);
+                }
+                self.refresh_tree(cx);
+                self.sync_from_disk(window, cx);
+                files.iter().for_each(|f| self.language.with(|c| c.saved(f)));
+                self.schedule_analysis(window, cx);
+            }
+            Err(e) => self.notify_error(e, window, cx),
+        }
     }
 
     /// The schematic in front, if there is one.
@@ -529,6 +614,10 @@ impl Workspace {
 
     /// Gives a schematic in front its parts and the keys.
     fn focus_schematic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(m) = self.active_machine() {
+            let focus = m.read(cx).focus.clone();
+            return window.focus(&focus, cx);
+        }
         let Some(s) = self.active_schematic().cloned() else { return };
         if self.palette.as_ref().is_none_or(|p| p.read(cx).of() != &s) {
             self.palette = Some(cx.new(|cx| crate::view::Palette::new(s.clone(), cx)));
@@ -615,6 +704,9 @@ impl Workspace {
         self.debug.marks.borrow_mut().saved(&path);
         self.keep_breakpoints();
         self.drop_helper_file(cx);
+        if machine::is_file(&path) {
+            self.write_machine(&path, window, cx);
+        }
         if name == solder_core::circuit::Circuit::FILE && self.circuit_changed_on_disk() {
             self.load_circuit(window, cx);
         }
@@ -662,7 +754,7 @@ impl Workspace {
             self.active = self.active.saturating_sub(1);
         }
         match self.active_tab().map(|t| t.editor.clone()) {
-            _ if self.active_schematic().is_some() => self.focus_schematic(window, cx),
+            _ if self.active_tab().is_some_and(Tab::is_drawn) => self.focus_schematic(window, cx),
             Some(e) => e.update(cx, |e, cx| e.focus(window, cx)),
             None => window.focus(&self.focus, cx),
         }
@@ -917,7 +1009,7 @@ impl Workspace {
 
     /// Underlines problems in the visible editor.
     pub fn show_diagnostics(&self, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab().filter(|t| t.schematic.is_none()) else { return };
+        let Some(tab) = self.active_tab().filter(|t| !t.is_drawn()) else { return };
         let severity = |s| match s {
             Severity::Error => DiagnosticSeverity::Error,
             Severity::Warning => DiagnosticSeverity::Warning,
