@@ -86,6 +86,9 @@ pub struct Report {
     pub wireless: bool,
     /// The (SDA, SCL) pins of each I2C bus the code starts.
     pub i2c: Vec<(u8, u8)>,
+    /// Numbers kept in arrays, such as `const int MOTOR[] = {16, 17};`. They may be pins,
+    /// which the scanner cannot tell.
+    pub listed: Vec<u8>,
 }
 
 impl Report {
@@ -108,13 +111,22 @@ macro_rules! re {
 }
 re!(DEFINE, r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+\(?(?:GPIO_NUM_)?(\d+)\)?[ \t]*\r?$");
 re!(CONSTANT, r"\b(?:const|constexpr|static|int|u?int8_t|u?int16_t|u?int32_t|byte|short|gpio_num_t)\b[^;(){}=\n]*?\b(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
-re!(CALL, r"(?:\b(\w+)\s*(?:\.|->)\s*)?\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|analogReadMilliVolts|dacWrite|touchRead|ledcAttach|ledcAttachPin|ledcWriteTone|tone|pulseIn|digitalPinToInterrupt|neopixelWrite|rgbLedWrite|gpio_set_direction|gpio_set_level|gpio_get_level|attach|begin|setPins)\s*\(");
+// The rest of `const int LEFT = 34, RIGHT = 35;`.
+re!(ALSO, r"^\s*(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
+re!(CALL, r"(?:\b(\w+)\s*(?:\.|->)\s*)?\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|analogReadMilliVolts|dacWrite|touchRead|ledcAttach|ledcAttachPin|ledcWriteTone|tone|pulseIn|digitalPinToInterrupt|neopixelWrite|rgbLedWrite|shiftOut|shiftIn|gpio_set_direction|gpio_set_level|gpio_get_level|attach|begin|setPins)\s*\(");
 re!(RUST_GPIO, r"\bGPIO(\d+)\b");
 // Starting I2C on the board's own pins, directly or through a library.
 re!(I2C_DEFAULT, r"\bWire\s*\.\s*begin\s*\(\s*\)");
 re!(SENSOR_LIBRARY, r"<Adafruit_MPU6050\.h>");
 re!(DISPLAY_LIBRARY, r"<Adafruit_SSD1306\.h>");
 re!(DISPLAY, r"\bAdafruit_SSD1306\s*(?:\w+\s*)?\(");
+re!(ARRAY, r"\b(?:int|u?int8_t|byte|gpio_num_t)\s+\w+\s*\[\w*\]\s*=\s*\{([^{}]*)\}");
+// Stepper libraries take their pins when they are made: the first number is the kind of
+// connection, or the steps of a turn.
+re!(STEPPER, r"\b(?:AccelStepper|Stepper)\s+\w+\s*[({]");
+// The number of LEDs, then the pin. FastLED names the kind of LED first.
+re!(NEOPIXEL, r"\bAdafruit_NeoPixel\s+\w+\s*[({]");
+re!(FASTLED, r"\baddLeds\s*<\s*\w+\s*,\s*(\w+)");
 // A bus under a name of its own.
 re!(BUS, r"\bTwoWire\s+(\w+)");
 re!(WIRELESS, r"\b(?:WiFi|esp_now_\w+|esp_wifi_\w+|esp_radio|esp_wifi)\b|<(?:WiFi|esp_now|esp_wifi)\w*\.h>");
@@ -133,6 +145,18 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             if let Ok(n) = c[2].parse::<u8>() {
                 names.insert(c[1].to_string(), n);
                 global.entry(c[1].to_string()).or_insert(n);
+            }
+        }
+        for c in CONSTANT.find_iter(m) {
+            let mut at = c.end();
+            while m[..at].ends_with(',')
+                && let Some(c) = ALSO.captures(&m[at..])
+            {
+                if let Ok(n) = c[2].parse::<u8>() {
+                    names.insert(c[1].to_string(), n);
+                    global.entry(c[1].to_string()).or_insert(n);
+                }
+                at += c[0].len();
             }
         }
         local.push(names);
@@ -203,6 +227,19 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             }
         }
     }
+    for ((path, src, m), names) in masked.iter().zip(&local) {
+        let index = LineIndex::new(src);
+        let after = |re: &Regex, n| re.find_iter(m).flat_map(|c| arguments(m, c.end()).into_iter().skip(1).take(n)).collect::<Vec<_>>();
+        let fast = FASTLED.captures_iter(m).map(|c| c.get(1).unwrap().range());
+        for range in after(&STEPPER, 4).into_iter().chain(after(&NEOPIXEL, 1)).chain(fast) {
+            let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
+            let named = names.get(text).or_else(|| global.get(text)).copied();
+            let Some(gpio) = text.parse().ok().or(named) else { continue };
+            let ((line, start), (_, end)) = (index.position(range.start), index.position(range.end));
+            let name = named.map(|_| text.to_string());
+            report.uses.push(PinUse { gpio, name, role: Role::Output, span: Span { path: path.to_path_buf(), line, start, end } });
+        }
+    }
     // Without pins of its own, `Wire` gets the board's usual ones.
     let find = |re: &Regex| masked.iter().find_map(|(p, s, m)| re.find(m).map(|f| (p.to_path_buf(), LineIndex::new(s), f.range())));
     let started = find(&I2C_DEFAULT).filter(|_| !given.contains("Wire"));
@@ -223,6 +260,8 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             report.uses.push(PinUse { gpio, name: Some(name.into()), role: Role::I2c, span });
         }
     }
+    let numbers = |list: &str| list.split(',').filter_map(|n| n.trim().trim_start_matches("GPIO_NUM_").parse().ok()).collect::<Vec<u8>>();
+    report.listed = masked.iter().flat_map(|(_, _, m)| ARRAY.captures_iter(m).flat_map(|c| numbers(&c[1])).collect::<Vec<_>>()).collect();
     report.i2c = i2c;
     report.issues = lint(&report.uses, report.wireless, board);
     report
@@ -259,6 +298,8 @@ fn roles(obj: Option<&str>, func: &str, args: &[std::ops::Range<usize>], m: &str
             };
         }
         _ if obj.is_some() => return vec![],
+        "shiftOut" => return vec![(0, Role::Output), (1, Role::Output)],
+        "shiftIn" => return vec![(0, Role::Input), (1, Role::Output)],
         _ => {}
     }
     let role = match func {
@@ -429,6 +470,30 @@ mod tests {
     }
     fn messages(r: &Report) -> Vec<&str> {
         r.issues.iter().map(|i| i.message.as_str()).collect()
+    }
+
+    #[test]
+    fn stepper_libraries_name_their_pins() {
+        let r = run("esp32-devkit-v1", "#define N 8\nconst int LEDS = 5; Adafruit_NeoPixel strip(N, LEDS, NEO_GRB); void setup() { FastLED.addLeds<WS2812B, 18, GRB>(leds, 60); }");
+        assert_eq!(r.uses.iter().map(|u| u.gpio).collect::<Vec<_>>(), [5, 18]);
+        let r = run("esp32-devkit-v1", "const int STEP = 26, DIR = 27; AccelStepper a(AccelStepper::DRIVER, STEP, DIR); Stepper b(2048, 16, 17, 5, 18);");
+        let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
+        assert_eq!(found, [26, 27, 16, 17, 5, 18].map(|g| (g, Role::Output)));
+        assert_eq!(run("esp32-devkit-v1", "const int P[] = {16, 17 , GPIO_NUM_18}; float k[2] = {1, 2};").listed, [16, 17, 18]);
+    }
+
+    #[test]
+    fn shifting_names_its_pins() {
+        let r = run("esp32-devkit-v1", "const int DATA = 23; void f() { shiftOut(DATA, 18, MSBFIRST, 5); int v = shiftIn(19, 18, MSBFIRST); }");
+        let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
+        assert_eq!(found, [(23, Role::Output), (18, Role::Output), (19, Role::Input), (18, Role::Output)]);
+    }
+
+    #[test]
+    fn pins_declared_together_are_all_found() {
+        let r = run("esp32-devkit-v1", "const int LEFT = 34,\n  MID = GPIO_NUM_35, RIGHT = 32;\nvoid f(int a = 4, int b = 5) { analogRead(LEFT); analogRead(MID); analogRead(RIGHT); }");
+        let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.name.clone().unwrap())).collect();
+        assert_eq!(found, [(34, "LEFT".to_string()), (35, "MID".into()), (32, "RIGHT".into())]);
     }
 
     #[test]

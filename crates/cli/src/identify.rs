@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn the_pins_of_a_scan_are_named_before_the_user_agrees() {
-        let hidden = "#include <Stepper.h>\nStepper motor(200, 21, 22, 23, 19);\nvoid setup() {}\nvoid loop() {}\n";
+        let hidden = "#include <Walker.h>\nWalker legs(200, 21, 22, 23, 19);\nvoid setup() {}\nvoid loop() {}\n";
         let (done, asked, scanned) = ask("--i2c", hidden, &[true, false]);
         assert!(!done.unwrap() && scanned.is_empty(), "the second answer was no");
         assert!(asked[0].contains("restarts the board") && asked[0].contains("asks again"), "{asked:?}");

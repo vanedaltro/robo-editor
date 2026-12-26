@@ -39,6 +39,21 @@ impl Shot {
         Self { name, width: p.width.max(1), pixels, dots: p.braille(), ink: SILK, plain: false }
     }
 
+    /// In rows as the canvas of the desktop app draws them. Each LED is three pixels wide, with a gap.
+    fn of_strip(name: String, colours: &[u32]) -> Self {
+        let columns = solder_core::strip::columns(colours.len());
+        // Dim LEDs would be black on a screen, though the eye sees them.
+        let seen = |c: u32| [16, 8, 0].iter().fold(0, |all, s| all << 8 | (255. * ((c >> s & 255) as f32 / 255.).powf(0.45)) as u32);
+        let (width, mut pixels) = (columns * 4, Vec::new());
+        for row in colours.chunks(columns) {
+            let mut line: Vec<u32> = row.iter().flat_map(|c| [seen(*c), seen(*c), seen(*c), 0]).collect();
+            line.resize(width, 0);
+            pixels.extend(line.repeat(2));
+        }
+        let dots = colours.chunks(columns).map(|row| row.iter().map(|c| if *c == 0 { '·' } else { '●' }).collect()).collect();
+        Self { name, width, pixels, dots, ink: SILK, plain: false }
+    }
+
     fn height(&self) -> usize {
         self.pixels.len() / self.width
     }
@@ -112,7 +127,8 @@ impl App {
             for p in &c.parts {
                 let name = p.kind.spec().name.to_string();
                 shots.extend(f.screens.get(&p.id).map(|s| Shot::of_screen(name.clone(), s)));
-                shots.extend(f.pictures.get(&p.id).map(|s: &Arc<Picture>| Shot::of_picture(name, s)));
+                shots.extend(f.pictures.get(&p.id).map(|s: &Arc<Picture>| Shot::of_picture(name.clone(), s)));
+                shots.extend(f.strips.get(&p.id).map(|s| Shot::of_strip(name, s)));
             }
         }
         let hint = match (&self.link, self.pins.is_empty()) {
@@ -221,6 +237,14 @@ impl CustomWidget for Screens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_has_a_block_for_each_led() {
+        let s = Shot::of_strip("x".into(), &[0xff0000, 0, 0x00ff00]);
+        assert_eq!((s.width, s.height(), s.cells(Size::new(60, 10))), (12, 2, (12, 1)));
+        assert_eq!((s.mean(1, 0, 12, 2), s.mean(3, 0, 12, 2), s.mean(9, 1, 12, 2)), (0xff0000, 0, 0x00ff00));
+        assert_eq!((s.dots.join("/").as_str(), Shot::of_strip("x".into(), &[1; 40]).height()), ("●·●", 6));
+    }
 
     #[test]
     fn pictures_keep_their_shape_and_colours_when_they_shrink() {

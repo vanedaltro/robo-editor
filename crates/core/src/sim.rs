@@ -49,6 +49,11 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("esp_timer.h", include_str!("../sim/esp_timer.h")),
     ("esp32-hal-rmt.h", include_str!("../sim/esp32-hal-rmt.h")),
     ("driver/gpio.h", include_str!("../sim/driver/gpio.h")),
+    ("driver/rmt_tx.h", include_str!("../sim/driver/rmt_tx.h")),
+    ("driver/rmt_encoder.h", "#pragma once\n#include \"rmt_tx.h\"\n"), ("driver/rmt_common.h", "#pragma once\n#include \"rmt_tx.h\"\n"), ("driver/rmt_types.h", "#pragma once\n#include \"rmt_tx.h\"\n"),
+    ("driver/spi_master.h", include_str!("../sim/driver/spi_master.h")),
+    ("soc/spi_periph.h", "#pragma once\n#include \"../driver/spi_master.h\"\n"), ("esp_rom_gpio.h", "#pragma once\n#include \"driver/spi_master.h\"\n"),
+    ("esp_check.h", include_str!("../sim/esp_check.h")),
     // What Arduino.h has already. Libraries also ask for the parts by name.
     ("Print.h", ARDUINO), ("Printable.h", ARDUINO), ("Stream.h", ARDUINO), ("WString.h", ARDUINO), ("HardwareSerial.h", ARDUINO), ("Esp.h", ARDUINO),
     ("pins_arduino.h", ARDUINO), ("wiring_private.h", ARDUINO), ("esp32-hal.h", ARDUINO), ("esp32-hal-adc.h", ARDUINO), ("esp32-hal-cpu.h", ARDUINO), ("esp32-hal-gpio.h", ARDUINO),
@@ -63,6 +68,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("libraries/Adafruit_SSD1306.h", include_str!("../sim/libraries/Adafruit_SSD1306.h")),
     ("libraries/Adafruit_Sensor.h", include_str!("../sim/libraries/Adafruit_Sensor.h")),
     ("libraries/Adafruit_MPU6050.h", include_str!("../sim/libraries/Adafruit_MPU6050.h")),
+    ("libraries/Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
     ("spi.inc", include_str!("../sim/spi.inc")),
     ("timers.inc", include_str!("../sim/timers.inc")),
     ("more.inc", include_str!("../sim/more.inc")),
@@ -237,7 +243,7 @@ pub enum Event {
     Line(String),
     /// The program itself begins. Loading it can take seconds on a busy computer.
     Started,
-    /// Colour of the addressable LED on a pin.
+    /// Colour of the first addressable LED on a pin, for the one on the board.
     Pixel(u8, [u8; 3]),
     Frame(Frame),
     /// The sketch ended by itself, with the reason.
@@ -420,9 +426,24 @@ struct Pins {
     asked: BTreeSet<u8>,
     /// Time that the sketch has left out and the physics have yet to pause.
     owed: Duration,
+    /// Colours sent to LEDs that the circuit has not taken yet.
+    lights: Vec<(u8, Vec<u8>)>,
+    /// Pins of which the user knows that no LED is there.
+    unlit: BTreeSet<u8>,
 }
 
 impl Pins {
+    /// Gives the circuit what was sent to LEDs. Returns what the user should know.
+    fn shine(&mut self, world: &mut dyn Engine) -> Option<String> {
+        let mut lost = None;
+        for (g, data) in self.lights.drain(..) {
+            if !world.light(g, &data) && self.unlit.insert(g) {
+                lost = Some(format!("Solder: the sketch sends colours to GPIO{g}, but no LED strip is there. Add one and wire its DIN to that pin."));
+            }
+        }
+        lost
+    }
+
     fn activity(&self, gpio: u8, read: bool) -> Activity {
         let (high, pwm, driven) = match self.held.get(&gpio) {
             Some(&Pin::Drive { duty, hz }) => match self.levels.get(&gpio) {
@@ -470,7 +491,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
     let pins: Arc<Mutex<Pins>> = Arc::default();
     let reader = std::thread::spawn({
         let (pins, on_event, bus, input) = (pins.clone(), on_event.clone(), bus.clone(), input.clone());
-        let reports = recorder.reports.clone();
+        let (reports, turned) = (recorder.reports.clone(), bus.clone());
         // The sketch waits for each answer, so they do not queue behind a tick.
         let answer = move |request: &str| {
             let Some(answer) = bus.lock().unwrap().answer(request) else { return false };
@@ -480,7 +501,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             }
             true
         };
-        move || read(output, &pins, &reports, answer, &*on_event)
+        move || read(output, &pins, &reports, answer, |g, p| turned.lock().unwrap().pin(g, p), &*on_event)
     });
     // Its time begins when it is loaded, which can take Windows a second. One that hangs
     // before that gets its steps all the same, and the warnings that come with them.
@@ -492,6 +513,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
     let mut wires = String::new();
     let mut last: BTreeMap<u8, i64> = BTreeMap::new();
     let mut echoes: BTreeMap<u8, (u8, u32)> = BTreeMap::new();
+    let mut shifts: Vec<crate::logic::Answer> = Vec::new();
     // What the sketch reads from each pin.
     let mut levels: BTreeMap<u8, bool> = BTreeMap::new();
     if let Some(l) = &leash {
@@ -541,6 +563,9 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             if std::mem::replace(&mut known, pins.modes) != pins.modes {
                 out += &format!("\x01K {known}\n");
             }
+            if let Some(why) = pins.shine(world) {
+                on_event(Event::Line(why));
+            }
             pins.held.clone()
         };
         let (mut frame, sensed) = world.step(&held, TICK.as_secs_f64());
@@ -572,6 +597,13 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             out += &format!("\x01P {g} 0 {trigger}\n");
         }
         echoes = answers;
+        for a in sensed.answers.iter().filter(|a| !shifts.contains(a)) {
+            out += &format!("\x01Q {}\n", a.line());
+        }
+        for a in shifts.iter().filter(|a| !sensed.answers.iter().any(|b| b.data == a.data)) {
+            out += &format!("\x01Q {} -1 -1 -1 -\n", a.data);
+        }
+        shifts = sensed.answers;
         out += &format!("\x01T {} {}\n", TICK.as_micros(), paused.as_micros());
         let send = || {
             let mut input = input.lock().unwrap();
@@ -612,7 +644,8 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
                 continue;
             }
             // Shows what the last lines did to the pins, though no time passes: a microsecond.
-            let pins = shared_pins.lock().unwrap();
+            let mut pins = shared_pins.lock().unwrap();
+            pins.shine(world);
             let (mut frame, sensed) = world.step(&pins.held, 1e-6);
             bus.lock().unwrap().follow(&mut frame, 1e-6);
             late.extend(sensed.encoders);
@@ -652,10 +685,12 @@ fn crash(status: std::process::ExitStatus) -> String {
 const LONGEST_LINE: u64 = 1 << 18;
 
 /// Returns the reason the program gave for ending, if any.
-fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Report>>, answer: impl Fn(&str) -> bool, on_event: &impl Fn(Event)) -> Option<String> {
+fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Report>>, answer: impl Fn(&str) -> bool, turned: impl Fn(u8, Pin), on_event: &impl Fn(Event)) -> Option<String> {
     let mut reason = None;
     let mut reader = BufReader::new(output);
     let mut raw = Vec::new();
+    // The first LED on each pin, to tell only of changes.
+    let mut shown = BTreeMap::new();
     while matches!(reader.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut raw), Ok(n) if n > 0) {
         let line = String::from_utf8_lossy(&raw).trim_end_matches(['\n', '\r']).to_string();
         raw.clear();
@@ -710,7 +745,27 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
             "B" => on_event(Event::Started),
             "L" => pins.owed += Duration::from_micros(number(1).max(0.) as u64),
             "V" => drop(pins.held.insert(gpio, Pin::Volts(number(2)))),
-            "N" => on_event(Event::Pixel(gpio, [number(2) as u8, number(3) as u8, number(4) as u8])),
+            "N" => {
+                let hex = w.get(2).map_or(&[][..], |x| x.as_bytes());
+                let byte = |b: &[u8]| std::str::from_utf8(b).ok().and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(0);
+                let data: Vec<u8> = hex.chunks_exact(2).map(byte).collect();
+                if let [g, r, b, ..] = data[..]
+                    && shown.insert(gpio, [r, g, b]) != Some([r, g, b])
+                {
+                    on_event(Event::Pixel(gpio, [r, g, b]));
+                }
+                crate::strip::keep(&mut pins.lights, gpio, data);
+            }
+            _ => {}
+        }
+        let held = pins.held.get(&gpio).copied();
+        drop(pins);
+        match w[0] {
+            "Y" if number(2) < 0. => turned(gpio, Pin::Input),
+            "Y" => turned(gpio, Pin::Drive { duty: number(2), hz: 0. }),
+            // The level now, not the share of the time.
+            "W" if w.len() > 4 => turned(gpio, Pin::Drive { duty: number(4), hz: 0. }),
+            "M" | "W" | "V" => turned(gpio, held.unwrap_or(Pin::Input)),
             _ => {}
         }
     }
@@ -800,7 +855,7 @@ pub(crate) mod tests {
 
     impl Rig {
         /// Waits up to thirty seconds for `pick` to accept an event.
-        pub(crate) fn until<T>(&self, what: &str, pick: impl Fn(&Event) -> Option<T>) -> T {
+        pub(crate) fn until<T>(&self, what: &str, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
             let end = Instant::now() + Duration::from_secs(30);
             let mut recent = Vec::new();
             while let Ok(e) = self.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
@@ -823,11 +878,264 @@ pub(crate) mod tests {
     }
 
     /// The promise ROADMAP.md relies on: physics can be replaced from outside.
+    /// A sketch with these parts on the board. Wires are (part, leg, part, leg), part 0 being the board.
+    fn wired(source: &str, parts: &[(crate::circuit::Kind, f64)], wires: &[(usize, &str, usize, &str)]) -> (Rig, Vec<u32>) {
+        let mut r = launch(Template::Blink, "esp32-devkit-v1", Some(source));
+        let b = by_id("esp32-devkit-v1").unwrap();
+        let mut ids = vec![r.circuit.board_part().unwrap().id];
+        for (kind, value) in parts {
+            let id = r.circuit.add(*kind, 40, 20 * ids.len() as i32);
+            r.circuit.part_mut(id).unwrap().value = *value;
+            ids.push(id);
+        }
+        for (p, x, q, y) in wires {
+            let end = |part, name| crate::circuit::End { part, terminal: r.circuit.part(part).unwrap().terminal(name, b).unwrap() };
+            let (x, y) = (end(ids[*p], x), end(ids[*q], y));
+            assert!(r.circuit.connect(x, y, 0));
+        }
+        r.sim.set_circuit(r.circuit.clone());
+        (r, ids)
+    }
+
+    /// Waits for a line of the sketch, then for the motor to rest, and returns its angle.
+    fn rest(r: &Rig, motor: u32, line: &str) -> f32 {
+        let (mut said, mut frames, mut angle) = (false, 0, f32::NAN);
+        while let Ok(e) = r.rx.recv_timeout(Duration::from_secs(30)) {
+            match e {
+                Event::Line(l) if l == line => said = true,
+                Event::Frame(f) if said => {
+                    frames += 1;
+                    angle = f.parts[&motor].angle;
+                    if frames > 10 {
+                        return angle;
+                    }
+                }
+                Event::Ended(why) => panic!("{why}"),
+                _ => {}
+            }
+        }
+        panic!("no {line}, {angle}");
+    }
+
+    #[test]
+    fn a_geared_stepper_goes_there_and_back() {
+        undisturbed(|| {
+            let (r, ids) = wired("#include <Arduino.h>\nconst int P[] = {16, 17, 18, 19};\n\
+                void to(int i) { for (int k = 0; k < 4; k++) digitalWrite(P[k], k == i % 4); delay(6); }\n\
+                void setup() { Serial.begin(115200); for (int p : P) pinMode(p, OUTPUT); delay(500);\n\
+                  for (int i = 0; i < 256; i++) to(i);\n\
+                  Serial.println(\"there\"); delay(1000);\n\
+                  for (int i = 255; i >= 128; i--) to(i);\n\
+                  Serial.println(\"back\"); }\nvoid loop() { delay(10); }\n",
+                &[(crate::circuit::Kind::GearedStepper, 0.)],
+                &[(1, "IN1", 0, "GPIO16"), (1, "IN2", 0, "GPIO17"), (1, "IN3", 0, "GPIO18"), (1, "IN4", 0, "GPIO19"), (1, "VCC", 0, "5V"), (1, "GND", 0, "GND")]);
+            let there = rest(&r, ids[1], "there");
+            let back = rest(&r, ids[1], "back");
+            assert!((there - 255. / 2048. * 360.).abs() < 0.1, "{there}");
+            assert!((there - back - 127. / 2048. * 360.).abs() < 0.1, "{there} {back}");
+        });
+    }
+
+    #[test]
+    fn a_strip_shows_what_the_library_sends() {
+        let (r, ids) = wired("#include <Adafruit_NeoPixel.h>\nAdafruit_NeoPixel strip(8, 5, NEO_GRB + NEO_KHZ800);\n\
+            void setup() { strip.begin(); strip.setBrightness(127); strip.setPixelColor(0, 255, 0, 0); strip.setPixelColor(7, strip.Color(0, 0, 200)); strip.show();\n\
+              rgbLedWrite(4, 9, 9, 9); }\nvoid loop() { delay(10); }\n",
+            &[(crate::circuit::Kind::LedStrip, 8.)], &[(1, "DIN", 0, "GPIO5"), (1, "5V", 0, "5V"), (1, "GND", 0, "GND")]);
+        let mut lines = String::new();
+        let shown = r.until("lights up", |e| match e {
+            Event::Line(l) => { lines += l; None }
+            Event::Frame(f) if f.strips[&ids[1]][0] != 0 => Some((f.strips[&ids[1]].clone(), f.parts[&ids[1]].amps)),
+            _ => None,
+        });
+        assert_eq!(*shown.0, [0x7f0000, 0, 0, 0, 0, 0, 0, 0x000064]);
+        assert!((shown.1 - 0.0258).abs() < 0.001, "{}", shown.1);
+        if !lines.contains("GPIO4") {
+            r.line("the lost colours", |l| l.contains("GPIO4, but no LED strip"));
+        }
+    }
+
+    /// Gives two laser sensors their own addresses as fast as it can, then measures with both.
+    pub(crate) const LASERS: &str = r#"
+#include <Arduino.h>
+#include <Wire.h>
+void put(int at, int reg, int value) { Wire.beginTransmission(at); Wire.write(reg); Wire.write(value); Wire.endTransmission(); }
+int get(int at, int reg, int count) {
+  Wire.beginTransmission(at); Wire.write(reg); Wire.endTransmission();
+  Wire.requestFrom(at, count);
+  int v = 0;
+  while (Wire.available()) v = v << 8 | Wire.read();
+  return v;
+}
+int range(int at) {
+  put(at, 0x00, 1);
+  while ((get(at, 0x13, 1) & 7) == 0) {}
+  int mm = get(at, 0x1E, 2);
+  put(at, 0x0B, 1);
+  return mm;
+}
+void setup() {
+  Serial.begin(115200);
+  Wire.begin(21, 22);
+  pinMode(16, OUTPUT); pinMode(17, OUTPUT);
+  digitalWrite(16, HIGH); digitalWrite(17, HIGH);
+  delay(500);
+  digitalWrite(17, LOW);
+  put(0x29, 0x8A, 0x30);
+  digitalWrite(17, HIGH);
+  put(0x29, 0x8A, 0x31);
+}
+void loop() {
+  unsigned long from = millis();
+  int a = range(0x30), b = range(0x31);
+  int took = millis() - from;
+  Serial.printf("a %d b %d model %x %s\n", a, b, get(0x30, 0xC0, 1), took >= 40 && took < 200 ? "in time" : "badly timed");
+  delay(20);
+}
+"#;
+    pub(crate) const LASER_WIRES: [(usize, &str, usize, &str); 10] = [
+        (1, "VIN", 0, "3V3"), (1, "GND", 0, "GND"), (1, "SDA", 0, "GPIO21"), (1, "SCL", 0, "GPIO22"), (1, "XSHUT", 0, "GPIO16"),
+        (2, "VIN", 0, "3V3"), (2, "GND", 0, "GND"), (2, "SDA", 0, "GPIO21"), (2, "SCL", 0, "GPIO22"), (2, "XSHUT", 0, "GPIO17"),
+    ];
+
+    #[test]
+    fn two_laser_sensors_measure_on_one_bus() {
+        use crate::circuit::Kind::LaserSensor;
+        let (mut r, ids) = wired(LASERS, &[(LaserSensor, 456.), (LaserSensor, 1500.)], &LASER_WIRES);
+        r.line("both", |l| l.starts_with("a 456 b 8190 model ee"));
+        r.line("the time they take", |l| l.ends_with("in time"));
+        r.change(|c| c.part_mut(ids[2]).unwrap().value = 77.);
+        r.line("a target that moves", |l| l.starts_with("a 456 b 77 "));
+        let frame = r.until("a frame", |e| match e { Event::Frame(f) => Some(f.clone()), _ => None });
+        assert!(frame.alerts.is_empty(), "{:?}", frame.alerts);
+    }
+
+    /// Every pulse counts, also while the user looks at one pin after the other with the scope.
+    #[test]
+    fn a_stepper_makes_every_step_of_a_sketch() {
+        undisturbed(|| {
+            use crate::circuit::Kind::{Battery, Stepper, StepperDriver};
+            let (r, ids) = wired("#include <Arduino.h>\n\
+                void setup() { Serial.begin(115200); pinMode(26, OUTPUT); pinMode(27, OUTPUT); digitalWrite(27, HIGH); delay(500);\n\
+                  for (int i = 0; i < 700; i++) { digitalWrite(26, HIGH); delayMicroseconds(1500); digitalWrite(26, LOW); delayMicroseconds(1500); }\n\
+                  Serial.println(\"there\"); }\nvoid loop() { delay(10); }\n",
+                &[(StepperDriver, 0.), (Stepper, 0.), (Battery, 12.)],
+                &[(1, "STEP", 0, "GPIO26"), (1, "DIR", 0, "GPIO27"), (1, "RST", 0, "3V3"), (1, "SLP", 0, "3V3"), (1, "VDD", 0, "3V3"), (1, "GND", 0, "GND"),
+                    (1, "VMOT", 3, "+"), (3, "-", 0, "GND"), (1, "1A", 2, "A+"), (1, "1B", 2, "A-"), (1, "2A", 2, "B+"), (1, "2B", 2, "B-")]);
+            for i in 0..200 {
+                r.sim.set_probes(vec![Point::Level(if i % 2 == 0 { 4 } else { 5 })]);
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            let there = rest(&r, ids[2], "there");
+            assert!((there - 700. * 1.8).abs() < 0.2, "{} steps", there / 1.8);
+        });
+    }
+
+    const REGISTER: &[(usize, &str, usize, &str)] = &[(1, "VCC", 0, "3V3"), (1, "GND", 0, "GND"), (1, "OE", 0, "GND"), (1, "SRCLR", 0, "3V3"),
+        (1, "SER", 0, "GPIO23"), (1, "SRCLK", 0, "GPIO18"), (1, "RCLK", 0, "GPIO5")];
+
+    /// What a shift register holds, some frames after a line of the sketch.
+    fn held(r: &Rig, parts: &[u32], line: &str) -> Vec<u8> {
+        r.line(line, |l| l == line);
+        let mut frames = 0;
+        loop {
+            let f = r.until("a frame", |e| if let Event::Frame(f) = e { Some(f.clone()) } else { None });
+            frames += 1;
+            if frames > 5 {
+                assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+                return parts.iter().map(|p| f.parts[p].angle as u8).collect();
+            }
+        }
+    }
+
+    #[test]
+    fn a_sketch_fills_a_chain_of_shift_registers() {
+        use crate::circuit::Kind::ShiftRegister;
+        let (r, ids) = wired("#include <Arduino.h>\n#include <SPI.h>\n\
+            void show(byte a, byte b) { digitalWrite(5, LOW); shiftOut(23, 18, MSBFIRST, a); shiftOut(23, 18, MSBFIRST, b); digitalWrite(5, HIGH); }\n\
+            void setup() { Serial.begin(115200); for (int p : {23, 18, 5}) pinMode(p, OUTPUT); delay(500);\n\
+              for (int i = 0; i < 300; i++) show(i, ~i);\n\
+              show(0xC5, 0x36); Serial.println(\"by hand\"); delay(1000);\n\
+              digitalWrite(5, LOW); shiftOut(23, 18, LSBFIRST, 0x01); digitalWrite(5, HIGH); Serial.println(\"backwards\"); delay(1000);\n\
+              SPI.begin(18, 19, 23); SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));\n\
+              digitalWrite(5, LOW); SPI.transfer(0x9A); SPI.transfer(0x47); digitalWrite(5, HIGH); Serial.println(\"by SPI\"); }\n\
+            void loop() { delay(10); }\n",
+            &[(ShiftRegister, 0.), (ShiftRegister, 0.)],
+            &[REGISTER, &[(2, "VCC", 0, "3V3"), (2, "GND", 0, "GND"), (2, "OE", 0, "GND"), (2, "SRCLR", 0, "3V3"), (2, "SRCLK", 0, "GPIO18"), (2, "RCLK", 0, "GPIO5"), (1, "QH'", 2, "SER")]].concat());
+        assert_eq!(held(&r, &ids[1..], "by hand"), [0x36, 0xC5]);
+        assert_eq!(held(&r, &ids[1..], "backwards"), [0x80, 0x36]);
+        assert_eq!(held(&r, &ids[1..], "by SPI"), [0x47, 0x9A]);
+    }
+
+    /// The register gets its own last bit upside down, so it counts clocks up to sixteen.
+    #[test]
+    fn a_shift_register_hears_every_clock_while_the_scope_changes() {
+        undisturbed(|| {
+            use crate::circuit::Kind::{Gates, ShiftRegister};
+            let (r, ids) = wired("#include <Arduino.h>\n\
+                void setup() { Serial.begin(115200); pinMode(18, OUTPUT); pinMode(5, OUTPUT); delay(500);\n\
+                  for (int i = 0; i < 1003; i++) { digitalWrite(18, HIGH); delayMicroseconds(1000); digitalWrite(18, LOW); delayMicroseconds(1000); }\n\
+                  digitalWrite(5, HIGH); Serial.println(\"done\"); }\nvoid loop() { delay(10); }\n",
+                &[(ShiftRegister, 0.), (Gates, 0.)],
+                &[&REGISTER[..4], &REGISTER[5..], &[(2, "VCC", 0, "3V3"), (2, "GND", 0, "GND"), (1, "QH'", 2, "1A"), (1, "QH'", 2, "1B"), (2, "1Y", 1, "SER")]].concat());
+            for i in 0..200 {
+                r.sim.set_probes(vec![Point::Level(if i % 2 == 0 { 4 } else { 18 })]);
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            // 1003 is 11 more than 62 rounds: eight ones came in, and then three zeros.
+            assert_eq!(held(&r, &ids[1..2], "done"), [0b1111_1000]);
+        });
+    }
+
+    #[test]
+    fn a_sketch_reads_a_chain_of_shift_registers() {
+        use crate::circuit::Kind::ShiftRegister;
+        let mut r = launch(Template::Blink, "esp32-devkit-v1", Some("#include <Arduino.h>\n#include <SPI.h>\n\
+            volatile int edges = 0;\n\
+            void load() { digitalWrite(4, LOW); digitalWrite(4, HIGH); }\n\
+            unsigned bits() { unsigned v = 0; load(); for (int i = 0; i < 17; i++) { v = v << 1 | digitalRead(19); digitalWrite(18, HIGH); digitalWrite(18, LOW); } return v; }\n\
+            void setup() { Serial.begin(115200); pinMode(4, OUTPUT); pinMode(18, OUTPUT); pinMode(19, INPUT); digitalWrite(4, HIGH); }\n\
+            void loop() { delay(20); unsigned plain = bits(); load(); unsigned late = shiftIn(19, 18, MSBFIRST);\n\
+              digitalWrite(18, HIGH); load(); unsigned right = shiftIn(19, 18, MSBFIRST);\n\
+              attachInterrupt(19, [] { edges = edges + 1; }, CHANGE); edges = 0; bits(); int seen = edges; detachInterrupt(19);\n\
+              static bool begun = false; if (!begun) SPI.begin(18, 19, 23), begun = true;\n\
+              load(); SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0)); unsigned fast = SPI.transfer16(0); SPI.endTransaction();\n\
+              pinMode(18, OUTPUT); pinMode(19, INPUT);\n\
+              Serial.printf(\"%05x %02x %02x %d %04x\\n\", plain, late, right, seen, fast); }\n"));
+        let b = by_id("esp32-devkit-v1").unwrap();
+        let board = r.circuit.board_part().unwrap().id;
+        let ids = [r.circuit.add(ShiftRegister, 40, 20), r.circuit.add(ShiftRegister, 40, 40)];
+        let wire = |c: &mut Circuit, a: (u32, &str), z: (u32, &str)| {
+            let end = |(part, name): (u32, &str)| crate::circuit::End { part, terminal: c.part(part).unwrap().terminal(name, b).unwrap() };
+            let (a, z) = (end(a), end(z));
+            assert!(c.connect(a, z, 0));
+        };
+        for id in ids {
+            r.circuit.part_mut(id).unwrap().model = 2;
+            for (a, z) in [("VCC", "3V3"), ("GND", "GND"), ("INH", "GND"), ("CLK", "GPIO18"), ("SH/LD", "GPIO4")] {
+                wire(&mut r.circuit, (id, a), (board, z));
+            }
+        }
+        wire(&mut r.circuit, (ids[0], "QH"), (board, "GPIO19"));
+        wire(&mut r.circuit, (ids[1], "QH"), (ids[0], "SER"));
+        wire(&mut r.circuit, (ids[1], "SER"), (board, "GND"));
+        // H to A of the first one, then of the second.
+        for (i, high) in format!("{:016b}", 0xC35A).chars().enumerate() {
+            let leg = ["H", "G", "F", "E", "D", "C", "B", "A"][i % 8];
+            wire(&mut r.circuit, (ids[i / 8], leg), (board, if high == '1' { "3V3" } else { "GND" }));
+        }
+        r.sim.set_circuit(r.circuit.clone());
+        // 17 bits with the last from SER, then what `shiftIn` makes of it without and with the
+        // clock high before. The level changes nine times on the way, and once more at the end.
+        let changes = (0..16).filter(|i| (0xC35Au32 << 1 >> i & 1) != (0xC35Au32 << 1 >> (i + 1) & 1)).count();
+        r.line("reads", |l| l == format!("{:05x} {:02x} c3 {changes} c35a", 0xC35A << 1, (0xC35A >> 7) & 0xff));
+    }
+
     #[test]
     fn a_line_without_an_end_is_passed_on_in_pieces() {
         let said = Mutex::new(Vec::new());
         let text = "x".repeat(3 * LONGEST_LINE as usize) + "end\nnext\n";
-        read(text.as_bytes(), &Mutex::default(), &Mutex::default(), |_| false, &|e| if let Event::Line(l) = e { said.lock().unwrap().push(l.len()) });
+        read(text.as_bytes(), &Mutex::default(), &Mutex::default(), |_| false, |_, _| (), &|e| if let Event::Line(l) = e { said.lock().unwrap().push(l.len()) });
         let n = LONGEST_LINE as usize;
         assert_eq!(*said.lock().unwrap(), [n, n, n, 3, 4]);
     }

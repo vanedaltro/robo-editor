@@ -31,7 +31,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 - **Your real code.** Arduino C++ and esp-hal Rust are compiled for your computer and run against a circuit solver.
 - **Your real libraries.** The Arduino libraries that a sketch uses are compiled too, and talk to simulated I2C and SPI parts.
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
-- **A full parts box.** Resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, light, distance and motion sensors, OLED and colour displays, and buzzers.
+- **A full parts box.** Resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, OLED and colour displays, addressable LED strips, logic chips and shift registers, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:
 
 > GPIO25 drives this motor directly. A pin gives 40 mA at most and a motor takes far more. Use a transistor or motor driver.

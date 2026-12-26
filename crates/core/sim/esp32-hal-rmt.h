@@ -22,6 +22,7 @@ extern "C" {
 bool rmtInit(int pin, rmt_ch_dir_t way, rmt_reserve_memsize_t memory, uint32_t hz);
 bool rmtDeinit(int pin);
 bool rmtWrite(int pin, rmt_data_t *data, size_t n, uint32_t ms);
+bool rmtWriteAsync(int pin, rmt_data_t *data, size_t n);
 bool rmtTransmitCompleted(int pin);
 peripheral_bus_type_t perimanGetPinBusType(uint8_t pin);
 #ifdef __cplusplus

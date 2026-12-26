@@ -5,6 +5,7 @@
 
 mod mpu6050;
 mod ssd1306;
+mod vl53l0x;
 
 pub use ssd1306::Screen;
 
@@ -12,10 +13,11 @@ use crate::board::Board;
 use crate::check::{Pads, pads};
 use crate::clock::Instant;
 use crate::circuit::{Circuit, Device, Kind, Nets, Part};
-use crate::engine::Frame;
+use crate::engine::{Frame, Pin};
 use mpu6050::Mpu6050;
 use ssd1306::Ssd1306;
 use std::collections::BTreeMap;
+use vl53l0x::Vl53l0x;
 
 /// `Wire.endTransmission` results.
 pub const OK: u8 = 0;
@@ -25,10 +27,14 @@ pub const TIMEOUT: u8 = 5;
 
 /// Below this neither chip starts.
 const ENOUGH: f64 = 2.5;
+/// Seconds that a transaction takes at least. ST's driver looks 200 times for a result and then
+/// gives up, which on a chip is time enough for the usual measurements, also with a fast bus.
+const SHORTEST: f64 = 1e-4;
 
 enum Chip {
     Oled(Ssd1306),
     Motion(Mpu6050),
+    Laser(Vl53l0x),
 }
 
 struct Module {
@@ -40,7 +46,11 @@ struct Module {
     address: u8,
     /// A GPIO on AD0, which chooses the address by its level.
     select: Option<u8>,
+    /// A GPIO on XSHUT, which switches the part off.
+    shut: Option<u8>,
     powered: bool,
+    /// It has a supply, whether it is switched off or not.
+    fed: bool,
     chip: Chip,
 }
 
@@ -49,7 +59,14 @@ pub struct Bus {
     pads: Pads,
     modules: Vec<Module>,
     gpio: BTreeMap<u8, f64>,
+    /// The levels that the sketch gives its pins, and for how many steps they count. The
+    /// voltages come up to two steps later.
+    driven: BTreeMap<u8, (bool, u32)>,
     since: Instant,
+    /// Seconds that the circuit has run, the last step, and when that was.
+    clock: (f64, f64, Instant),
+    /// The same clock at the last transaction.
+    asked: f64,
 }
 
 fn net(p: &Part, name: &str, nets: &Nets, board: &Board) -> usize {
@@ -65,6 +82,8 @@ pub fn address(p: &Part, nets: &Nets, pads: &Pads, board: &Board) -> Option<u8> 
             let high = select == net(p, "VCC", nets, board) || [pads.v3, pads.v5].contains(&Some(select));
             Some(if high { 0x69 } else { 0x68 })
         }
+        // Until the sketch gives it another one.
+        (Kind::LaserSensor, _) => Some(vl53l0x::ADDRESS),
         _ => None,
     }
 }
@@ -72,7 +91,7 @@ pub fn address(p: &Part, nets: &Nets, pads: &Pads, board: &Board) -> Option<u8> 
 impl Bus {
     pub fn new(circuit: &Circuit, board: &'static Board) -> Self {
         let none = Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None };
-        let mut bus = Self { board, pads: none, modules: Vec::new(), gpio: BTreeMap::new(), since: Instant::now() };
+        let mut bus = Self { board, pads: none, modules: Vec::new(), gpio: BTreeMap::new(), driven: BTreeMap::new(), since: Instant::now(), clock: (0., 0., Instant::now()), asked: 0. };
         bus.set_circuit(circuit);
         bus
     }
@@ -85,42 +104,86 @@ impl Bus {
         for p in &circuit.parts {
             let Some(address) = address(p, &nets, &self.pads, self.board) else { continue };
             let kept = old.iter().position(|m| m.part == p.id).map(|i| old.swap_remove(i));
-            let (powered, mut chip) = match kept {
-                Some(m) => (m.powered, m.chip),
-                None if p.kind == Kind::Oled => (false, Chip::Oled(Ssd1306::new())),
-                None => (false, Chip::Motion(Mpu6050::new())),
+            let (powered, fed, mut chip) = match kept {
+                Some(m) => (m.powered, m.fed, m.chip),
+                None if p.kind == Kind::Oled => (false, false, Chip::Oled(Ssd1306::new())),
+                None if p.kind == Kind::LaserSensor => (false, false, Chip::Laser(Vl53l0x::new())),
+                None => (false, false, Chip::Motion(Mpu6050::new())),
             };
-            if let Chip::Motion(m) = &mut chip {
-                let dial = |i: usize| p.dials().get(i).map_or(0., |d| d.1);
-                m.motion.aim(dial(0), dial(1), dial(2), dial(3) / 100.);
+            let dial = |i: usize| p.dials().get(i).map_or(0., |d| d.1);
+            match &mut chip {
+                Chip::Oled(_) => {}
+                Chip::Motion(m) => m.motion.aim(dial(0), dial(1), dial(2), dial(3) / 100.),
+                Chip::Laser(m) => m.aim(dial(0), dial(1) / 100.),
             }
             let at = |name| net(p, name, &nets, self.board);
-            let select = at("AD0");
+            let gpio = |leg: usize| self.pads.gpio.iter().find(|(_, n)| **n == leg).map(|(g, _)| *g);
             self.modules.push(Module {
                 part: p.id,
                 sda: at("SDA"),
                 scl: at("SCL"),
                 grounded: self.pads.gnd == Some(at("GND")),
                 address,
-                select: self.pads.gpio.iter().find(|(_, n)| **n == select).map(|(g, _)| *g),
+                select: gpio(at("AD0")),
+                shut: gpio(at("XSHUT")),
                 powered,
+                fed,
                 chip,
             });
         }
+    }
+
+    /// The board restarts and lets go of its pins. The parts keep their power, and their registers.
+    pub fn restart(&mut self) {
+        self.driven.clear();
+    }
+
+    /// Takes what the sketch does with a pin at once. It may switch a part off and talk to
+    /// another one within a step.
+    pub fn pin(&mut self, gpio: u8, pin: Pin) {
+        let level = match (pin, self.driven.get(&gpio)) {
+            (Pin::Drive { duty, .. }, _) => (duty >= 0.5, u32::MAX),
+            // The board of the part pulls the line up when the sketch lets go of it.
+            (_, Some(_)) => (true, 2),
+            _ => return,
+        };
+        self.driven.insert(gpio, level);
+        for m in self.modules.iter_mut().filter(|m| m.shut == Some(gpio)) {
+            if let Chip::Laser(c) = &mut m.chip {
+                m.powered = m.fed && level.0;
+                if !level.0 {
+                    c.reset();
+                }
+            }
+        }
+    }
+
+    /// Seconds on the circuit's clock, which a busy computer slows down.
+    fn now(&self) -> f64 {
+        let (at, step, since) = self.clock;
+        at + since.elapsed().as_secs_f64().min(step)
     }
 
     /// Follows the engine by one step: takes the supply voltages from the frame
     /// and adds what the chips show to it.
     pub fn follow(&mut self, frame: &mut Frame, dt: f64) {
         self.gpio.clone_from(&frame.gpio);
+        self.clock = (self.clock.0 + self.clock.1, dt, Instant::now());
+        let now = self.clock.0;
         for m in &mut self.modules {
             let Some(state) = frame.parts.get_mut(&m.part) else { continue };
-            let powered = state.volts as f64 > ENOUGH;
+            let mut powered = state.volts as f64 > ENOUGH;
+            if let Chip::Laser(_) = m.chip {
+                // The engine says whether XSHUT is high.
+                m.fed = powered;
+                powered &= m.shut.and_then(|g| self.driven.get(&g)).map_or(state.level > 0., |d| d.0);
+            }
             if powered && !m.powered {
                 // Registers do not survive without power.
                 match &mut m.chip {
                     Chip::Oled(c) => *c = Ssd1306::new(),
                     Chip::Motion(c) => c.reset(),
+                    Chip::Laser(c) => c.reset(),
                 }
             }
             m.powered = powered;
@@ -135,13 +198,23 @@ impl Bus {
                     c.motion.advance(dt);
                     state.level = if powered && c.awake() { 1. } else { 0. };
                 }
+                Chip::Laser(c) => {
+                    c.advance(now);
+                    state.level = if !powered { 0. } else if c.measuring() { 1. } else { 0.5 };
+                }
             }
             let trouble = match &m.chip {
                 Chip::Oled(c) => c.trouble(),
                 Chip::Motion(c) => c.trouble(),
+                Chip::Laser(c) => c.doubled.then_some(
+                    "Two laser sensors answered at the same address. Hold all but one off with XSHUT low, and give each its own address before the next one goes on."),
             };
             frame.alerts.extend(trouble.filter(|_| powered).map(|t| (m.part, t.to_string())));
         }
+        self.driven.retain(|_, (_, steps)| {
+            *steps -= (*steps < u32::MAX) as u32;
+            *steps > 0
+        });
     }
 
     /// One transaction: writes, then reads after a repeated start.
@@ -154,11 +227,15 @@ impl Bus {
             return (TIMEOUT, Vec::new());
         }
         let (gpio, seconds) = (&self.gpio, self.since.elapsed().as_secs_f64());
+        let now = self.now().max(self.asked + SHORTEST);
+        self.asked = now;
         let hears = |m: &&mut Module| {
             let high = m.select.is_some_and(|g| gpio.get(&g).is_some_and(|v| *v > 2.));
-            m.powered && m.grounded && (m.sda, m.scl) == (d, c) && (m.address | high as u8) == address
+            let own = if let Chip::Laser(c) = &m.chip { c.address() } else { m.address | high as u8 };
+            m.powered && m.grounded && (m.sda, m.scl) == (d, c) && own == address
         };
         let mut answer: Option<Vec<u8>> = None;
+        let lasers = self.modules.iter_mut().filter(hears).filter(|m| matches!(m.chip, Chip::Laser(_))).count();
         for m in self.modules.iter_mut().filter(hears) {
             let bytes = match &mut m.chip {
                 Chip::Oled(c) => {
@@ -168,6 +245,12 @@ impl Bus {
                 Chip::Motion(c) => {
                     c.write(data);
                     if want > 0 { c.read(want, seconds) } else { Vec::new() }
+                }
+                Chip::Laser(c) => {
+                    // A bus scanner may well find several at one address.
+                    c.doubled |= lasers > 1 && !data.is_empty();
+                    c.write(data, now);
+                    if want > 0 { c.read(want, now) } else { Vec::new() }
                 }
             };
             // Chips sharing an address all pull the line down for their zeros.
@@ -287,6 +370,81 @@ mod tests {
         assert_eq!(r.ping(0x68), NO_ANSWER);
         r.settle();
         assert_eq!(read(&mut r), [0x40]);
+    }
+
+    /// Two laser sensors with XSHUT on GPIO16 and GPIO17.
+    fn lasers() -> (Rig, [u32; 2]) {
+        let mut ids = [0; 2];
+        let r = Rig::new(|c, b| {
+            let esp = c.board_part().unwrap().id;
+            for (id, gpio) in ids.iter_mut().zip(["GPIO16", "GPIO17"]) {
+                *id = c.add(Kind::LaserSensor, 60, 0);
+                for (leg, pad) in [("VIN", "3V3"), ("GND", "GND"), ("SDA", "GPIO21"), ("SCL", "GPIO22"), ("XSHUT", gpio)] {
+                    let (x, y) = (end(c, b, *id, leg), end(c, b, esp, pad));
+                    assert!(c.connect(x, y, 0));
+                }
+            }
+        });
+        (r, ids)
+    }
+    const LOW: Pin = Pin::Drive { duty: 0., hz: 1000. };
+    const HIGH: Pin = Pin::Drive { duty: 1., hz: 1000. };
+
+    #[test]
+    fn xshut_lets_several_laser_sensors_share_the_bus() {
+        let (mut r, ids) = lasers();
+        assert_eq!(r.found(), [0x29, 0x3c, 0x68]);
+        assert!(r.settle().alerts.is_empty(), "looking for parts is no mistake");
+        // All of it between two steps of the circuit.
+        r.bus.pin(16, LOW);
+        r.bus.pin(17, LOW);
+        assert_eq!(r.found(), [0x3c, 0x68]);
+        for (gpio, address) in [(16, 0x30), (17, 0x31)] {
+            r.bus.pin(gpio, HIGH);
+            assert_eq!(r.bus.transfer(21, 22, 0x29, &[0x8a, address], 0).0, OK);
+        }
+        assert_eq!(r.found(), [0x30, 0x31, 0x3c, 0x68]);
+        // A step may still know the old levels, and here it knows no pins at all.
+        let frame = r.settle();
+        assert_eq!(r.found(), [0x30, 0x31, 0x3c, 0x68]);
+        assert!(frame.alerts.is_empty() && frame.parts[&ids[0]].level == 0.5);
+        // Off and on again: the address is the first one.
+        r.bus.pin(17, LOW);
+        assert_eq!(r.settle().parts[&ids[1]].level, 0.);
+        // Letting go is enough, since the part pulls the line up.
+        r.bus.pin(17, Pin::Input);
+        assert_eq!(r.found(), [0x29, 0x30, 0x3c, 0x68]);
+        (0..4).for_each(|_| drop(r.settle()));
+        assert_eq!(r.found(), [0x29, 0x30, 0x3c, 0x68]);
+        r.bus.restart();
+        r.settle();
+        assert_eq!(r.found(), [0x29, 0x30, 0x3c, 0x68], "a restarted board does not reset them");
+    }
+
+    #[test]
+    fn laser_sensors_at_one_address_are_noticed() {
+        let (mut r, ids) = lasers();
+        r.bus.transfer(21, 22, 0x29, &[0xc0], 1);
+        let alerts = r.settle().alerts;
+        assert!(alerts.len() == 2 && alerts[0].0 == ids[0] && alerts[0].1.contains("same address"), "{alerts:?}");
+    }
+
+    #[test]
+    fn a_laser_sensor_measures_with_its_dials_while_the_circuit_runs() {
+        let (mut r, ids) = lasers();
+        r.bus.pin(17, LOW);
+        let get = |r: &mut Rig, at: u8, n: usize| r.bus.transfer(21, 22, 0x29, &[at], n).1;
+        r.bus.transfer(21, 22, 0x29, &[0, 2], 0);
+        assert_eq!(get(&mut r, 0x13, 1), [0], "not yet");
+        for mm in [456u16, 789] {
+            let mut c = r.c.clone();
+            c.part_mut(ids[0]).unwrap().value = mm as f64;
+            r.bus.set_circuit(&c);
+            (0..12).for_each(|_| drop(r.settle()));
+            assert_eq!((get(&mut r, 0x13, 1), get(&mut r, 0x1e, 2)), (vec![4], mm.to_be_bytes().to_vec()));
+            r.bus.transfer(21, 22, 0x29, &[0x0b, 1], 0);
+        }
+        assert_eq!(r.settle().parts[&ids[0]].level, 1.);
     }
 
     #[test]

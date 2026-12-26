@@ -7,6 +7,7 @@
 use crate::board::Board;
 use crate::circuit::{Circuit, End, Kind};
 use crate::i2c::Screen;
+use crate::logic::Answer;
 use crate::spi::Picture;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -19,6 +20,18 @@ pub trait Engine: Send {
     fn set_pressed(&mut self, buttons: HashSet<u32>);
     /// Advances by `dt` seconds with the sketch's pins held as given.
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed);
+    /// The pins, as bits, of which this engine needs every edge, as stepper motors do.
+    fn listens(&self) -> u64 {
+        0
+    }
+    /// What those pins did over the last `dt` seconds of the sketch: the seconds, the pin and
+    /// what it became, in order. `Drive` is always fully on or off. It may come later than the
+    /// `step` of the same time.
+    fn follow(&mut self, _changes: &[(f64, u8, Pin)], _dt: f64) {}
+    /// Bytes for addressable LEDs that the sketch sent on a pin. False if no LED is there to take them.
+    fn light(&mut self, _gpio: u8, _data: &[u8]) -> bool {
+        false
+    }
     /// Chooses the terminals that `trace` measures. They stay through `set_circuit`.
     fn set_probes(&mut self, _ends: &[End]) {}
     /// The voltages at the probes over `dt` seconds, for the oscilloscope. Unlike
@@ -59,9 +72,9 @@ pub enum Pin {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PartState {
-    /// Brightness, loudness or throttle, 0 to 1. The I2C bus sets it for its own parts.
+    /// Brightness, loudness or throttle, 0 to 1. For a regulator its heat, 1 being all it can bear. The I2C bus sets it for its own parts.
     pub level: f32,
-    /// Shaft position in degrees.
+    /// Shaft position in degrees. For a stepper motor, counted on through all turns. For a shift register the byte it holds.
     pub angle: f32,
     pub rpm: f32,
     /// Amps through the part, averaged over the PWM period.
@@ -81,12 +94,30 @@ impl PartState {
             Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Battery => current(self.amps),
             Kind::DcMotor | Kind::EncoderMotor => format!("{:.0} rpm, {}", self.rpm, current(self.amps)),
             Kind::Brushless => format!("{:.0} rpm", self.rpm),
+            Kind::Stepper | Kind::GearedStepper => {
+                // Without a minus before zero.
+                let round = |x: f32, by: f32| (x * by).round() / by + 0.;
+                format!("{:.2} turns, {:.0} rpm", round(self.angle / 360., 100.), round(self.rpm, 1.))
+            },
+            Kind::StepperDriver => if self.level > 0. { "awake" } else if self.volts < 1. { "no power" } else { "asleep" }.into(),
+            Kind::Gates | Kind::ShiftRegister if self.volts < 1.8 => "no power".into(),
+            Kind::Gates => current(self.amps),
+            // From A to H.
+            Kind::ShiftRegister => format!("A to H: {:08b}", (self.angle as u8).reverse_bits()),
             Kind::Servo => format!("{:.0}°", self.angle),
-            Kind::Oled | Kind::MotionSensor | Kind::Tft if self.volts < 2.5 => "no power".into(),
+            Kind::LedStrip if self.volts < crate::strip::LEAST_VOLTS => "no power".into(),
+            Kind::LedStrip => format!("{}, {}", if self.level > 0. { "lit" } else { "dark" }, current(self.amps)),
+            Kind::Relay if self.volts < 1. => "no power".into(),
+            Kind::Relay => if self.level > 0. { "on" } else { "off" }.into(),
+            Kind::Regulator => format!("{:.1} V, {}", self.volts, current(self.amps)),
+            Kind::Oled | Kind::MotionSensor | Kind::LaserSensor | Kind::Tft | Kind::LineSensor | Kind::LineArray if self.volts < 2.5 => "no power".into(),
             Kind::Oled if self.level > 0. => format!("on, {:.0}% lit", self.level * 100.),
             Kind::Oled => "dark".into(),
             Kind::Tft if self.level > 0. => format!("on, {:.0}% bright", self.level * 100.),
             Kind::Tft => "dark".into(),
+            Kind::LineSensor => if self.level > 0. { "sees white" } else { "sees black" }.into(),
+            Kind::LineArray if self.level == 0. => "its lights are off".into(),
+            Kind::LaserSensor => if self.level == 0. { "off, XSHUT is low" } else if self.level < 1. { "waiting" } else { "measuring" }.into(),
             Kind::MotionSensor => if self.level > 0. { "measuring" } else { "asleep" }.into(),
             _ => return None,
         })
@@ -117,6 +148,8 @@ pub struct Frame {
     pub screens: HashMap<u32, Screen>,
     /// The same for colour displays, from the SPI bus.
     pub pictures: HashMap<u32, Arc<Picture>>,
+    /// The colours of each LED strip, as 0xRRGGBB from its first LED on.
+    pub strips: HashMap<u32, Arc<Vec<u32>>>,
     /// What the sketch does with each GPIO. The simulator fills this in, so engines leave it empty.
     pub pins: BTreeMap<u8, Activity>,
 }
@@ -130,4 +163,6 @@ pub struct Sensed {
     /// (echo pin, trigger pin, pulse length in microseconds). A sensor that is gone or
     /// without power is not in the list.
     pub echoes: Vec<(u8, u8, u32)>,
+    /// What shift registers with inputs will answer. One that is gone is not in the list.
+    pub answers: Vec<Answer>,
 }

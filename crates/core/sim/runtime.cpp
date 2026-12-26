@@ -17,9 +17,12 @@
 //   A pin millivolts    E pinA pinB edges
 //   P pin microseconds trigger: a distance sensor answers here to a pulse on `trigger`.
 //     Zero microseconds when it is gone.
+//   Q pin clock load inhibit bits: a 74HC165 answers here, or a chain of them. The bits come
+//     in this order, the last one again and again, and `-` when it is gone. -1 is no pin.
 //   R number result: the answer to an I or D line
 //   C {sck mosi}: where the circuit has parts for SPI, in spi.inc
-//   S number mask: the pins the scope needs, in hex. Also in SOLDER_WATCH at the start.
+//   S number mask chips: the pins the scope needs, in hex, and those of them that chips need,
+//     also when the SPI hardware moves them. Also in SOLDER_WATCH at the start.
 //   T microseconds paused: the physics moved on by this much, so the sketch may too.
 //     `paused` is the sum of all they have paused for L lines.
 //   K count: the A lines from here on come from a circuit that knows this many M lines
@@ -78,6 +81,7 @@
 #include "WiFi.h"
 #include "Wire.h"
 #include "esp32-hal-rmt.h"
+#include "driver/rmt_tx.h"
 #include "esp_timer.h"
 
 using Clock = std::chrono::steady_clock;
@@ -104,6 +108,8 @@ struct PinState {
   // pulse that runs: its start and length, and whether the next edge is 1 up, 2 down.
   int64_t echo = 0, echoAt = 0, pulse = 0;
   int trigger = -1, stage = 0;
+  // A shift register sets the level, so what the circuit says is too late.
+  bool shifted = false;
   std::shared_ptr<std::function<void()>> handler;
   int edge = 0;
 
@@ -406,7 +412,7 @@ struct Change {
   Signal to;
 };
 }
-static uint64_t watched = 0;
+static uint64_t watched = 0, chipPins = 0;
 static unsigned watchNumber = 0;
 // `before` holds the states ahead of the first change, `latest` those after the last.
 static Signal before[64], latest[64];
@@ -420,8 +426,7 @@ static Signal signal(const PinState &p) {
   if (p.driven()) return {'o', (double)p.latch};
   return {p.mode & 0x04 ? 'u' : p.mode & 0x08 ? 'd' : 'i', (double)p.level};
 }
-static void noteWatched(int pin, int64_t at) {
-  Signal now = signal(pins[pin]);
+static void noteWatched(int pin, int64_t at, Signal now) {
   if (now == latest[pin]) return;
   latest[pin] = now;
   noted = std::max(noted, at);
@@ -436,13 +441,17 @@ static void noteWatched(int pin, int64_t at) {
 // To be called after everything that changes a pin.
 static inline void note(int pin, int64_t at) {
   showLevel(pin, pins[pin].read());
-  if (watched >> pin & 1) noteWatched(pin, at);
+  if (watched >> pin & 1) noteWatched(pin, at, signal(pins[pin]));
 }
 
+static void reportChanges(int64_t now);
 static void watch(const char *order) {
-  unsigned long long mask = 0;
-  if (sscanf(order, "%u %llx", &watchNumber, &mask) != 2) return;
-  watched = mask, fresh = true;
+  unsigned long long mask = 0, chips = 0;
+  unsigned number = 0;
+  if (sscanf(order, "%u %llx %llx", &number, &mask, &chips) < 2) return;
+  // Motors count on the edges until now.
+  reportChanges(rough());
+  watchNumber = number, watched = mask, chipPins = chips, fresh = true;
   changes.clear();
   changesFrom = noted = std::max(noted, rough());
   for (int i = 0; i < 64; i++) before[i] = latest[i] = signal(pins[i]);
@@ -681,13 +690,57 @@ static void turn(int64_t until) {
   }
 }
 
+// Shift registers with inputs. A sketch reads them between two of its own edges, long before
+// the physics could answer. So Solder says what their inputs are, and the rest happens here.
+namespace {
+struct Shifter {
+  int data, clock, load, inhibit;
+  // What the inputs are now, what was taken from them, and how much of that is out.
+  std::string inputs, taken;
+  size_t out = 0;
+};
+}
+static std::vector<Shifter> shifters;
+static bool high(int pin) { return valid(pin) && pins[pin].read(); }
+static void showShifter(const Shifter &s, int64_t at) {
+  PinState &p = pins[s.data];
+  int level = s.taken[std::min(s.out, s.taken.size() - 1)] == '1';
+  if (p.level == level) return;
+  p.level = level;
+  note(s.data, at);
+  if (p.handler && !p.output() && (p.edge == CHANGE || (p.edge == RISING) == (level != 0))) raised |= 1ull << s.data;
+}
+static void setShifter(Shifter s, int64_t at) {
+  auto old = std::find_if(shifters.begin(), shifters.end(), [&](const Shifter &o) { return o.data == s.data; });
+  pins[s.data].shifted = s.inputs != "-";
+  if (s.inputs == "-") {
+    if (old != shifters.end()) shifters.erase(old);
+    return;
+  }
+  if (old == shifters.end()) old = shifters.insert(old, s), old->taken = s.inputs;
+  else s.taken = old->taken, s.out = old->out, *old = s;
+  if (!high(s.load)) old->taken = s.inputs, old->out = 0;
+  showShifter(*old, at);
+}
+// The sketch moves a pin.
+static void moveShifters(int pin, bool rose, int64_t at) {
+  for (Shifter &s : shifters) {
+    if (pin == s.load && !rose) s.taken = s.inputs, s.out = 0;
+    // Each of the two clock inputs stops the other while it is high.
+    else if (rose && (pin == s.clock || pin == s.inhibit) && high(s.load) && !high(pin == s.clock ? s.inhibit : s.clock)) s.out++;
+    else continue;
+    showShifter(s, at);
+  }
+}
+
 // Changes of the circuit, for after the edges that came before them.
 static std::deque<std::pair<int, int>> flips;
 
 static void receive(const std::string &line) {
-  int a, b, n;
+  int a, b, n, m;
   unsigned count;
   long long end;
+  char word[256];
   if (line[0] != 1) {
     serialIn += line;
     serialIn += '\n';
@@ -698,7 +751,7 @@ static void receive(const std::string &line) {
     p.mv = n;
     p.sensed = true;
     // Schmitt trigger: between the thresholds the old level stands.
-    if (!p.driven() && !p.pwm && !p.echo && (n > 2000 || n < 1000)) flips.push_back({a, n > 2000});
+    if (!p.driven() && !p.pwm && !p.echo && !p.shifted && (n > 2000 || n < 1000)) flips.push_back({a, n > 2000});
   } else if (sscanf(line.c_str() + 1, "K %u", &count) == 1) {
     known = count;
   } else if (sscanf(line.c_str() + 1, "E %d %d %d", &a, &b, &n) == 3 && valid(a) && valid(b)) {
@@ -717,6 +770,8 @@ static void receive(const std::string &line) {
     p.echo = n, p.trigger = b;
     if (n) echoing |= 1ull << a;
     else if (!p.stage) echoing &= ~(1ull << a);
+  } else if (sscanf(line.c_str() + 1, "Q %d %d %d %d %255s", &a, &b, &n, &m, word) == 5 && valid(a)) {
+    setShifter({a, b, n, m, word, word}, rough());
   } else if (line[1] == 'S') {
     watch(line.c_str() + 2);
   } else if (line[1] == 'C') {
@@ -1105,7 +1160,7 @@ static void look(int pin) {
   }
   omit(std::max<int64_t>(0, rough() - before));
   // Not an edge, so no interrupt.
-  if (!p.echo && !p.driven() && (p.mv > 2000 || p.mv < 1000)) p.level = p.mv > 2000;
+  if (!p.echo && !p.shifted && !p.driven() && (p.mv > 2000 || p.mv < 1000)) p.level = p.mv > 2000;
   showLevel(pin, p.read());
 }
 
@@ -1123,6 +1178,7 @@ static void writeLatch(int pin, int value, int64_t now) {
     p.latch = latch, p.pwm = false, p.dac = -1;
     note(pin, at);
     spiMove(pin, latch);
+    if (!shifters.empty()) moveShifters(pin, latch, at);
     p.toggles++;
     p.dirty = true;
     if (latch) p.rose = at;
@@ -1246,7 +1302,6 @@ void tone(int pin, unsigned hz, unsigned long ms) {
   pump();
 }
 void noTone(int pin) { tone(pin, 0, 0); }
-void neopixelWrite(int pin, int r, int g, int b) { Call c; sendf("N %d %d %d %d", pin, r, g, b); pump(); }
 
 // The sketch waits for its answer here, because `mail` is only read between calls.
 static std::mutex answerLock;
@@ -1283,6 +1338,10 @@ int solderBus(int sda, int scl, int address, const std::vector<uint8_t> &data, s
   snprintf(head, sizeof head, "%d %d %d %u ", sda, scl, address, (unsigned)want);
   std::string request = head;
   for (uint8_t b : data) snprintf(byte, sizeof byte, "%02x", b), request += byte;
+  // Parts on the bus may hang on a pin that changed since the last report, such as one that
+  // switches them off.
+  for (int i = 0; i < 64; i++)
+    if (pins[i].dirty && !pins[i].pwm) sendf("Y %d %d", i, pins[i].released() ? -1 : pins[i].output() ? pins[i].latch : -1);
   std::string answer = ask('I', request);
   int result = 5, used = 0;
   sscanf(answer.c_str(), "%d %n", &result, &used);

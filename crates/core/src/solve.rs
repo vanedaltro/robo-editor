@@ -5,6 +5,8 @@ use crate::board::{Board, Led};
 use crate::check::{Pads, pads};
 use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
 use crate::engine::{Engine, Frame, PartState, Pin, Reading, Sensed};
+use crate::logic::Logic;
+use crate::stepper::{Motor, Rotor, coils};
 use std::collections::{BTreeMap, HashMap};
 
 const VT: f64 = 0.02585;
@@ -113,10 +115,18 @@ enum El {
     Fet(usize, usize, usize, f64, f64, f64),
     /// out, supply, ground, [pwm, in1, in2, standby], logic supply. The other output swaps in1 and in2.
     Bridge(usize, usize, usize, [usize; 4], usize),
+    /// in, ground, out, volts, dropout, most amps
+    Regulator(usize, usize, usize, f64, f64, f64),
 }
 
 fn volt(v: &[f64], n: usize) -> f64 {
     if n == NONE { 0. } else { v[n] }
+}
+
+/// A light sensor below a fixed resistor: `out` is at this share of the supply.
+fn divider(els: &mut Vec<El>, supply: usize, out: usize, gnd: usize, ohms: f64, share: f64) {
+    els.push(El::Resistor(supply, out, ohms));
+    els.push(El::Resistor(out, gnd, ohms * share / (1. - share)));
 }
 
 /// Keeps a junction's exponential from exploding between iterations.
@@ -160,6 +170,26 @@ fn half_bridge(v: &[f64], c: [usize; 4], logic: usize, gnd: usize) -> (bool, boo
     }
 }
 
+/// What a linear regulator's output is short of, in volts, and whether its input holds it back.
+fn shortfall(v: &[f64], [input, gnd, out]: [usize; 3], volts: f64, drop: f64) -> (f64, bool) {
+    let (full, starved) = (volts - (volt(v, out) - volt(v, gnd)), volt(v, input) - drop - volt(v, out));
+    if starved < full { (starved, true) } else { (full, false) }
+}
+
+/// The level the sketch puts on a pin, if it drives it.
+fn level(pin: Pin) -> Option<bool> {
+    match pin {
+        Pin::Drive { duty, .. } => Some(duty >= 0.5),
+        Pin::Volts(v) => Some(v > 1.65),
+        Pin::Input | Pin::PullUp | Pin::PullDown => None,
+    }
+}
+
+/// Ohms behind a regulator's output.
+const REGULATOR_OHMS: f64 = 0.05;
+/// Of a relay's contacts.
+const CONTACT_OHMS: f64 = 0.05;
+
 /// Channel current from drain to source of an N (+1) or P (-1) device.
 fn fet_amps(vgs: f64, vds: f64, vth: f64, k: f64, sign: f64) -> f64 {
     let (gs, ds) = (sign * vgs, sign * vds);
@@ -178,6 +208,19 @@ fn collector_amps(els: &[El], v: &[f64], c: usize) -> f64 {
             _ => None,
         })
         .sum()
+}
+
+/// Which way a motor turns on a driver with these outputs, if each of its coils is on one pair.
+pub(crate) fn coil_order(out: [usize; 4], ends: [usize; 4]) -> Option<f64> {
+    let on = |a: usize, b: usize| match (out[..2] == [a, b], out[..2] == [b, a], out[2..] == [a, b], out[2..] == [b, a]) {
+        (true, ..) => Some((0, 1.)),
+        (_, true, ..) => Some((0, -1.)),
+        (_, _, true, _) => Some((1, 1.)),
+        (.., true) => Some((1, -1.)),
+        _ => None,
+    };
+    let ((a, x), (b, y)) = (on(ends[0], ends[1])?, on(ends[2], ends[3])?);
+    (a != b && ends[0] != ends[1] && ends[2] != ends[3]).then(|| if a == 0 { x * y } else { -x * y })
 }
 
 struct Solution {
@@ -246,6 +289,26 @@ fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
                     sys.transfer(d, src, g, src, gm);
                     sys.current(d, src, s * (i - gm * gs - gds * ds));
                 }
+                El::Regulator(input, gnd, out, volts, drop, most) => {
+                    let (wanted, starved) = shortfall(&v, [input, gnd, out], volts, drop);
+                    // Between off and full current is a narrow range. Going half way to its other
+                    // end lands inside it, and from there the next round is exact.
+                    let full = most * REGULATOR_OHMS;
+                    let inside = (0. ..full).contains(&wanted);
+                    let wanted = wanted.clamp(-0.1 * full, 1.1 * full);
+                    let used = if inside { wanted } else { (mem[0] + wanted) / 2. };
+                    hold(wanted, used);
+                    mem[0] = used;
+                    let i = used / REGULATOR_OHMS;
+                    let (i, g) = if i <= 0. { (0., 1e-9) } else if i >= most { (most, 1e-6) } else { (i, 1. / REGULATOR_OHMS) };
+                    if starved {
+                        sys.conductance(input, out, g);
+                        sys.current(input, out, i - g * (used + drop));
+                    } else {
+                        sys.transfer(input, out, gnd, out, g);
+                        sys.current(input, out, i - g * (used - volts));
+                    }
+                }
                 El::Bridge(out, vm, gnd, inputs, logic) => {
                     let (high, low) = half_bridge(&v, inputs, logic, gnd);
                     sys.conductance(out, vm, if high { 4. } else { 1e-7 });
@@ -275,13 +338,69 @@ impl Engine for World {
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
         World::step(self, pins, dt)
     }
+    fn listens(&self) -> u64 {
+        self.steppers.iter().flat_map(|s| s.pins()).fold(self.logic.listens(), |m, g| m | 1 << g)
+    }
+    fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
+        World::follow(self, changes, dt);
+    }
+    fn light(&mut self, gpio: u8, data: &[u8]) -> bool {
+        World::light(self, gpio, data)
+    }
     fn set_probes(&mut self, ends: &[End]) {
         self.probes = ends.to_vec();
-        self.fine = None;
+        (self.fine, self.traced) = (None, None);
     }
     fn trace(&mut self, pins: &BTreeMap<u8, Pin>, changes: &[(f64, u8, Pin)], dt: f64) -> Vec<Reading> {
         World::trace(self, pins, changes, dt)
     }
+}
+
+fn of_strips(c: &Circuit) -> impl Iterator<Item = &Part> {
+    c.parts.iter().filter(|p| p.kind == Kind::LedStrip)
+}
+
+/// Seconds after which opposite coils are a mistake.
+const OPPOSED: f64 = 5e-4;
+
+/// What turns a stepper motor.
+#[derive(Clone, Debug, PartialEq)]
+enum Driven {
+    /// A driver that is told each step, and its direction.
+    Steps { driver: u32, step: Option<u8>, dir: Option<u8> },
+    /// Four switches on pins.
+    Coils([Option<u8>; 4]),
+}
+
+/// A stepper motor with its driver.
+struct Stepping {
+    motor: u32,
+    kind: &'static Motor,
+    driven: Driven,
+    /// -1 if its coils are connected so that it turns the other way.
+    sign: f64,
+    rotor: Rotor,
+    /// Seconds for which opposite coils have pulled against each other.
+    against: f64,
+}
+
+impl Stepping {
+    fn pins(&self) -> impl Iterator<Item = u8> {
+        let all = match self.driven {
+            Driven::Steps { step, dir, .. } => [step, dir, None, None],
+            Driven::Coils(pins) => pins,
+        };
+        all.into_iter().flatten().filter(|g| *g < 64)
+    }
+}
+
+/// What a driver's settings are, from the voltages at its pins.
+#[derive(Clone, Copy, Debug, Default)]
+struct Driver {
+    awake: bool,
+    /// Full steps for each pulse.
+    size: f64,
+    volts: f64,
 }
 
 /// A circuit prepared for repeated solving, with its moving parts.
@@ -304,11 +423,23 @@ pub struct World {
     resistors: Vec<(usize, usize)>,
     escs: Vec<(u32, [usize; 3])>,
     has_motor: bool,
+    steppers: Vec<Stepping>,
+    drivers: HashMap<u32, Driver>,
+    /// The colours that each LED strip has taken.
+    strips: HashMap<u32, Vec<u32>>,
+    /// Pins that steppers listen to, as far as they have been followed.
+    heard: HashMap<u8, bool>,
     pressed: std::collections::HashSet<u32>,
     probes: Vec<End>,
     /// Capacitor volts and winding amps as `trace` left them. It follows every
     /// edge, so between them its values swing around those of `step`.
     fine: Option<(HashMap<u32, f64>, HashMap<u32, f64>)>,
+    logic: Logic,
+    /// The chips before the last edges that they followed, and as `trace` left them.
+    earlier: Option<Logic>,
+    traced: Option<Logic>,
+    /// Seconds for which some gates have kept changing.
+    ringing: f64,
 }
 
 impl World {
@@ -326,9 +457,17 @@ impl World {
             resistors: Vec::new(),
             escs: Vec::new(),
             has_motor: false,
+            steppers: Vec::new(),
+            drivers: HashMap::new(),
+            strips: HashMap::new(),
+            heard: HashMap::new(),
             pressed: Default::default(),
             probes: Vec::new(),
             fine: None,
+            logic: Logic::default(),
+            earlier: None,
+            traced: None,
+            ringing: 0.,
             circuit: Circuit::default(),
             board,
         };
@@ -358,6 +497,115 @@ impl World {
         self.has_motor = of(Kind::DcMotor).chain(of(Kind::EncoderMotor)).next().is_some();
         self.resistors = of(Kind::Resistor).map(|p| (self.n(p, "1"), self.n(p, "2"))).collect();
         self.escs = of(Kind::Esc).map(|p| (p.id, [self.n(p, "U"), self.n(p, "V"), self.n(p, "W")])).collect();
+        self.wire_steppers();
+        let strips: Vec<_> = of_strips(&self.circuit).map(|p| (p.id, p.value.round().clamp(1., 1000.) as usize)).collect();
+        self.strips.retain(|id, _| strips.iter().any(|s| s.0 == *id));
+        strips.into_iter().for_each(|(id, n)| self.strips.entry(id).or_default().resize(n, 0));
+        let chips = self.circuit.parts.iter().filter_map(|p| match p.device() {
+            Device::Logic(chip) => Some((p.id, chip, (0..p.terminal_count(self.board)).map(|t| self.node[self.nets.of(p.id, t)]).collect())),
+            _ => None,
+        }).collect();
+        self.logic.wire(chips, self.pads.gpio.iter().map(|(g, n)| (*g, self.node[*n])).collect(), self.nodes);
+        (self.earlier, self.traced) = (None, None);
+    }
+
+    fn wire_steppers(&mut self) {
+        let mut all: Vec<Stepping> = Vec::new();
+        for p in &self.circuit.parts {
+            let pin = |name: &str| self.gpio_at(self.leg(p, name));
+            let (kind, driven, sign) = match p.kind {
+                Kind::GearedStepper => (&Motor::GEARED, Driven::Coils(["IN1", "IN2", "IN3", "IN4"].map(pin)), 1.),
+                Kind::Stepper => {
+                    let ends = ["A+", "A-", "B+", "B-"].map(|n| self.leg(p, n));
+                    let found = self.circuit.parts.iter().filter(|d| d.kind == Kind::StepperDriver)
+                        .find_map(|d| Some((d, coil_order(["1A", "1B", "2A", "2B"].map(|n| self.leg(d, n)), ends)?)));
+                    let Some((d, sign)) = found else { continue };
+                    let pin = |name: &str| self.gpio_at(self.leg(d, name));
+                    (&Motor::NEMA17, Driven::Steps { driver: d.id, step: pin("STEP"), dir: pin("DIR") }, sign)
+                }
+                _ => continue,
+            };
+            let (rotor, against) = self.steppers.iter().find(|s| s.motor == p.id).map(|s| (s.rotor, s.against)).unwrap_or_default();
+            all.push(Stepping { motor: p.id, kind, driven, sign, rotor, against });
+        }
+        self.steppers = all;
+        self.heard.retain(|g, _| self.steppers.iter().any(|s| s.pins().any(|p| p == *g)));
+        self.drivers.retain(|id, _| self.circuit.part(*id).is_some());
+    }
+
+    /// See [`Engine::follow`].
+    fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
+        // A program that was held for long has nothing to catch up with.
+        let dt = dt.min(0.5);
+        let mut now = 0.;
+        self.earlier = (!self.logic.is_empty() && !self.probes.is_empty()).then(|| self.logic.clone());
+        for (at, gpio, pin) in changes.iter().map(|c| (c.0.min(dt), c.1, c.2)).chain([(dt, u8::MAX, Pin::Input)]) {
+            for s in &mut self.steppers {
+                let volts = match &s.driven {
+                    Driven::Steps { driver, .. } => {
+                        let d = self.drivers.get(driver).copied().unwrap_or_default();
+                        s.rotor.strength = if d.awake { 1. } else { 0. };
+                        d.volts
+                    }
+                    Driven::Coils(pins) => {
+                        let volts = self.states.get(&s.motor).map_or(0., |s| s.volts as f64);
+                        let on = pins.map(|g| g.is_some_and(|g| self.heard.get(&g) == Some(&true)));
+                        let opposed = on[0] && on[2] || on[1] && on[3];
+                        let passed = (at - now).max(0.);
+                        // Once clear, it is remembered through the steps in between.
+                        s.against = if opposed { (s.against + passed).min(0.5) } else if s.against > OPPOSED { s.against - passed / 2. } else { 0. };
+                        let (to, strength) = coils(on).filter(|_| volts > 4.).unwrap_or((s.rotor.field, 0.));
+                        s.rotor.point(to);
+                        s.rotor.strength = strength;
+                        // Its coils are made for 5 V.
+                        volts * 12. / 5.
+                    }
+                };
+                s.rotor.turn(s.kind, volts, (at - now).max(0.));
+            }
+            now = at.max(now);
+            if gpio == u8::MAX {
+                break;
+            }
+            self.logic.hear(gpio, level(pin));
+            // Only the pins of steppers count from here on.
+            if !self.steppers.iter().any(|s| s.pins().any(|p| p == gpio)) {
+                continue;
+            }
+            let high = match pin {
+                Pin::Drive { duty, .. } => duty >= 0.5,
+                Pin::Volts(v) => v > 1.65,
+                Pin::PullUp => true,
+                Pin::Input | Pin::PullDown => false,
+            };
+            if self.heard.insert(gpio, high) != Some(false) || !high {
+                continue;
+            }
+            for s in &mut self.steppers {
+                let Driven::Steps { driver, step: Some(step), dir } = &s.driven else { continue };
+                let Some(d) = self.drivers.get(driver).filter(|d| d.awake && *step == gpio) else { continue };
+                let forward = match dir {
+                    Some(g) => self.heard.get(g) == Some(&true),
+                    None => self.states.get(driver).is_some_and(|s| s.angle > 0.),
+                };
+                s.rotor.field += if forward == (s.sign > 0.) { d.size } else { -d.size };
+            }
+        }
+        for s in &self.steppers {
+            let state = self.states.entry(s.motor).or_default();
+            state.angle = (s.rotor.at / s.kind.steps_per_turn * 360.) as f32;
+            // Smoothed, as it goes from step to step.
+            let rpm = (s.rotor.speed / s.kind.steps_per_turn * 60.) as f32;
+            state.rpm += (rpm - state.rpm) * (dt as f32 / 0.05).min(1.);
+            if s.rotor.speed == 0. && state.rpm.abs() < 0.5 {
+                state.rpm = 0.;
+            }
+        }
+    }
+
+    /// The node of a leg by the name it has in the list of parts, whatever the model calls it.
+    fn leg(&self, p: &Part, name: &str) -> usize {
+        p.kind.spec().terminals.iter().position(|t| t.0 == name).map_or(NONE, |t| self.node[self.nets.of(p.id, t)])
     }
 
     fn n(&self, p: &Part, name: &str) -> usize {
@@ -390,6 +638,7 @@ impl World {
                 els.push(El::Supply(rail(net), NONE, volts, 0.15));
             }
         }
+        els.extend(self.logic.resistors().into_iter().map(|(a, b, ohms)| El::Resistor(a, b, ohms)));
         for p in &self.circuit.parts {
             let n = |name: &str| self.n(p, name);
             let state = self.states.get(&p.id).copied().unwrap_or_default();
@@ -469,6 +718,85 @@ impl World {
                         els.push(El::Resistor(n(t), n("GND"), 200_000.));
                     }
                 }
+                (Kind::Stepper, _) => {
+                    els.push(El::Resistor(n("A+"), n("A-"), 3.));
+                    els.push(El::Resistor(n("B+"), n("B-"), 3.));
+                }
+                (Kind::StepperDriver, _) => {
+                    let l = |name: &str| self.leg(p, name);
+                    let gnd = l("GND");
+                    els.push(El::Resistor(gnd, self.node[self.nets.of(p.id, 15)], 0.01));
+                    // It chops the current, so its supply gives the power the coils need.
+                    let turns = self.steppers.iter().any(|s| matches!(s.driven, Driven::Steps { driver, .. } if driver == p.id));
+                    let watts = if state.level > 0. && turns { 5. } else { 0.05 };
+                    els.push(El::Resistor(l("VMOT"), gnd, (state.volts as f64).max(5.).powi(2) / watts));
+                    ["EN", "MS1", "MS2", "MS3"].iter().for_each(|t| els.push(El::Resistor(l(t), gnd, 100_000.)));
+                    if p.model == 0 {
+                        els.push(El::Resistor(l("VDD"), gnd, 660.));
+                        els.push(El::Resistor(l("VDD"), l("SLP"), 100_000.));
+                        ["RST", "STEP", "DIR"].iter().for_each(|t| els.push(El::Resistor(l(t), gnd, 1e7)));
+                    } else {
+                        els.push(El::Resistor(l("VDD"), l("SLP"), 10_000.));
+                        els.push(El::Resistor(l("SLP"), gnd, 1e6));
+                        ["RST", "STEP", "DIR"].iter().for_each(|t| els.push(El::Resistor(l(t), gnd, 100_000.)));
+                    }
+                }
+                (Kind::GearedStepper, _) => {
+                    let mut on = 0.;
+                    for t in ["IN1", "IN2", "IN3", "IN4"] {
+                        els.push(El::Resistor(n(t), n("GND"), 5000.));
+                        let high = self.gpio_at(n(t)).is_some_and(|g| self.heard.get(&g) == Some(&true));
+                        on += f64::from(u8::from(high));
+                    }
+                    // About 90 mA for each coil.
+                    els.push(El::Resistor(n("VCC"), n("GND"), if on > 0. { 55. / on } else { 10_000. }));
+                }
+                (Kind::LedStrip, _) => {
+                    let amps = self.strips.get(&p.id).map_or(0., |c| crate::strip::amps(c));
+                    els.push(El::Resistor(n("5V"), n("GND"), 5. / amps.max(1e-3)));
+                    els.push(El::Resistor(n("DIN"), n("GND"), 1e6));
+                    els.push(El::Resistor(n("DOUT"), n("GND"), 1e6));
+                }
+                (Kind::Relay, Device::Relay { low }) => {
+                    let on = state.level > 0.;
+                    // The coil, and the lamp that shows the board has power.
+                    els.push(El::Resistor(n("VCC"), n("GND"), if on { 70. } else { 2200. }));
+                    let [closed, open] = if on { ["NO", "NC"] } else { ["NC", "NO"] };
+                    els.push(El::Resistor(n("COM"), n(closed), CONTACT_OHMS));
+                    els.push(El::Resistor(n("COM"), n(open), 1e9));
+                    // A lamp and the light of an optocoupler, behind 1 kΩ.
+                    let (from, to) = if low { (n("VCC"), n("IN")) } else { (n("IN"), n("GND")) };
+                    let middle = nodes;
+                    nodes += 1;
+                    els.push(El::Resistor(from, middle, 1000.));
+                    let (vf, ne) = if low { (2.9, 4.) } else { (1.2, 2.) };
+                    els.push(El::Junction(middle, to, 0.005 / (vf / (ne * VT)).exp(), ne));
+                }
+                (Kind::Regulator, Device::Regulator { volts, drop, amps, .. }) => {
+                    els.push(El::Regulator(n("IN"), n("GND"), n("OUT"), volts, drop, amps));
+                    // What it takes for itself. The second keeps a loose output near ground.
+                    els.push(El::Resistor(n("IN"), n("GND"), 2400.));
+                    els.push(El::Resistor(n("OUT"), n("GND"), 10_000.));
+                }
+                (Kind::LineSensor, _) => {
+                    let [white, threshold] = [0, 1].map(|i| p.dials().get(i).map_or(0., |d| d.1 / 100.));
+                    els.push(El::Resistor(n("VCC"), n("GND"), 220.));
+                    divider(&mut els, n("VCC"), n("AO"), n("GND"), 10_000., 0.97 - 0.94 * white);
+                    // The comparator only pulls down.
+                    els.push(El::Resistor(n("VCC"), n("DO"), 10_000.));
+                    if white > threshold && state.volts > 2.5 {
+                        els.push(El::Resistor(n("DO"), n("GND"), 50.));
+                    }
+                }
+                (Kind::LineArray, _) => {
+                    let lit = state.level > 0.;
+                    els.push(El::Resistor(n("VCC"), n("GND"), if lit { 50. } else { 5000. }));
+                    els.push(El::Resistor(n("VCC"), n("LEDON"), 47_000.));
+                    for (name, dark) in ["1", "2", "3", "4", "5", "6", "7", "8"].into_iter().zip(p.darkness()) {
+                        let share = if lit { 0.05 + 0.9 * dark } else { 0.98 };
+                        divider(&mut els, n("VCC"), n(name), n("GND"), 47_000., share);
+                    }
+                }
                 // Moving a servo takes several times its holding current.
                 (Kind::Servo, _) => els.push(El::Resistor(n("V+"), n("GND"), if state.level > 0.5 { 12. } else { 500. })),
                 (Kind::Esc, _) => {
@@ -494,6 +822,16 @@ impl World {
                         els.push(El::Resistor(n("AD0"), n("GND"), 4700.));
                     }
                 }
+                (Kind::LaserSensor, _) => {
+                    els.push(El::Resistor(n("VIN"), n("GND"), 180.));
+                    // The bus lines go up to the supply itself, and the others to the chip's 2.8 V.
+                    let high = (state.volts as f64).min(5.5);
+                    if high > 1. {
+                        for (leg, volts) in [("SDA", high), ("SCL", high), ("GPIO1", high.min(2.8)), ("XSHUT", high.min(2.8))] {
+                            els.push(El::Supply(n(leg), n("GND"), volts, 10_000.));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -515,11 +853,29 @@ impl World {
         }
     }
 
+    /// Solves the circuit at this point of the PWM period. The outputs of logic chips stand still
+    /// while Newton's method runs, and it runs again when their inputs then say otherwise.
+    fn solve(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64, h: Option<f64>, phase: f64, guess: &[f64]) -> (Vec<El>, Solution) {
+        let (row, most) = self.logic.patience();
+        let (mut round, mut settled, mut guess) = (0, true, guess.to_vec());
+        loop {
+            let (mut els, nodes) = self.elements(dt, h);
+            self.drivers(&mut els, pins, phase);
+            let s = newton(&els, nodes, &guess);
+            settled &= s.settled;
+            let changed = if self.logic.is_empty() { None } else { self.logic.read(&s.v, round >= row) };
+            round += 1;
+            if changed.is_none() || round >= most {
+                self.logic.restless = changed;
+                return (els, Solution { settled, ..s });
+            }
+            guess = s.v;
+        }
+    }
+
     /// Solves the circuit after `dt` seconds, with windings stepped by `h`.
-    fn moment(&self, pins: &BTreeMap<u8, Pin>, dt: f64, h: f64, guess: &[f64]) -> Vec<f64> {
-        let (mut els, nodes) = self.elements(dt, Some(h));
-        self.drivers(&mut els, pins, 0.5);
-        newton(&els, nodes, guess).v
+    fn moment(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64, h: f64, guess: &[f64]) -> Vec<f64> {
+        self.solve(pins, dt, Some(h), 0.5, guess).1.v
     }
 
     /// Volts at each probe, given those at each node.
@@ -554,10 +910,18 @@ impl World {
             self.fine = None;
         }
 
+        // Shift registers begin as they were before these edges, and gates as they stood here last.
+        let mut chips = self.earlier.take().unwrap_or_else(|| self.logic.clone());
+        if let Some(last) = &self.traced {
+            chips.recall(&last.state());
+        }
+        let now = std::mem::replace(&mut self.logic, chips);
+
         let mut pins = pins.clone();
         let mut guess = self.guess.clone();
         // Few combinations of levels come back again and again.
-        let mut known: Vec<(BTreeMap<u8, Pin>, Vec<Option<f64>>)> = Vec::new();
+        type State = Vec<(crate::logic::Register, u32)>;
+        let mut known: Vec<(BTreeMap<u8, Pin>, State, Vec<Option<f64>>, State)> = Vec::new();
         // Within so short a time a coil's current does not change.
         let still = (dt / (edges + 1) as f64).min(5e-6);
         let (mut at, mut next) = (0., 0);
@@ -565,6 +929,7 @@ impl World {
             let first = next;
             while let Some((_, gpio, pin)) = changes.get(next).filter(|c| c.0 <= at || at >= dt) {
                 pins.insert(*gpio, *pin);
+                self.logic.hear(*gpio, level(*pin));
                 next += 1;
             }
             let end = changes.get(next).map_or(dt, |c| c.0.min(dt).max(at));
@@ -587,13 +952,15 @@ impl World {
                     h = (2. * h).min(most);
                 }
             } else if jump || last {
-                let ix = known.iter().position(|(p, _)| *p == pins).unwrap_or_else(|| {
+                let before = self.logic.state();
+                let ix = known.iter().position(|(p, s, ..)| *p == pins && *s == before).unwrap_or_else(|| {
                     guess = self.moment(&pins, 0., still, &guess);
                     known.truncate(63);
-                    known.push((pins.clone(), self.read(&guess)));
+                    known.push((pins.clone(), before, self.read(&guess), self.logic.state()));
                     known.len() - 1
                 });
-                let volts = known[ix].1.clone();
+                self.logic.recall(&known[ix].3);
+                let volts = known[ix].2.clone();
                 if jump {
                     out.push(Reading { at, jump, volts: volts.clone() });
                 }
@@ -606,6 +973,7 @@ impl World {
             }
             at = end;
         }
+        self.traced = Some(std::mem::replace(&mut self.logic, now));
         if let Some((c, w)) = &mut self.fine {
             std::mem::swap(&mut self.capacitors, c);
             std::mem::swap(&mut self.windings, w);
@@ -664,19 +1032,21 @@ impl World {
         let mut amps: HashMap<u32, f64> = HashMap::new();
         let mut pin_amps: BTreeMap<u8, f64> = BTreeMap::new();
         let mut rail_amps = 0.;
-        let mut settled = true;
+        let (mut settled, mut restless) = (true, None);
         // A tick spans many periods, so only the steady one matters. Repeating finds it.
         for _ in 0..if period.is_some() { 3 } else { 1 } {
             let first = self.windings.clone();
             (average, amps, pin_amps, rail_amps) = (Vec::new(), HashMap::new(), BTreeMap::new(), 0.);
+            self.logic.unload();
             for w in cuts.windows(2) {
                 let (span, middle) = (w[1] - w[0], (w[0] + w[1]) / 2.);
                 let h = period.map(|t| t * span);
-                let (mut els, nodes) = self.elements(dt, h);
-                average.resize(nodes, 0.);
-                self.drivers(&mut els, pins, middle);
-                let s = newton(&els, nodes, &self.guess);
+                let guess = std::mem::take(&mut self.guess);
+                let (els, s) = self.solve(pins, dt, h, middle, &guess);
+                average.resize(s.v.len(), 0.);
                 settled &= s.settled;
+                self.logic.weigh(&s.v, span);
+                restless = restless.or(self.logic.restless);
                 for (a, v) in average.iter_mut().zip(&s.v) {
                     *a += v * span;
                 }
@@ -705,8 +1075,17 @@ impl World {
                         (Kind::Resistor, _) => across("1", "2") / p.value.max(0.1),
                         (Kind::Battery, _) => (p.value - across("+", "-")) / 0.1,
                         (Kind::Buzzer, _) => across("+", "-") / 150.,
+                        (Kind::StepperDriver, _) => {
+                            let volts = volt(&s.v, self.leg(p, "VMOT")) - volt(&s.v, self.leg(p, "GND"));
+                            let on = self.states.get(&p.id).is_some_and(|s| s.level > 0.);
+                            if on { 5. / volts.max(5.) } else { 0. }
+                        }
                         (Kind::Diode, Device::Diode { vf }) => {
                             junction(across("A", "K"), 0.1 / (vf / (1.5 * VT)).exp(), 1.5 * VT).0
+                        }
+                        (Kind::Regulator, Device::Regulator { volts, drop, amps, .. }) => {
+                            let (short, _) = shortfall(&s.v, ["IN", "GND", "OUT"].map(|t| self.n(p, t)), volts, drop);
+                            (short / REGULATOR_OHMS).clamp(0., amps)
                         }
                         (Kind::NMosfet | Kind::PMosfet, Device::Mosfet { vth, k }) => {
                             let sign = if p.kind == Kind::NMosfet { 1. } else { -1. };
@@ -762,6 +1141,12 @@ impl World {
             frame.gpio.insert(*g, v);
         }
 
+        self.ringing = if restless.is_some() { self.ringing + dt } else { 0. };
+        if let Some(part) = restless.filter(|_| self.ringing > 0.3) {
+            frame.alerts.push((part, "The outputs of these gates come back to their own inputs so that they never rest. On a real board they change millions of times a second, or stay half way.".into()));
+        }
+        self.logic.rest(|g| matches!(pins.get(&g), Some(Pin::Drive { .. } | Pin::Volts(_))));
+
         let mut sensed = Sensed { gpio: frame.gpio.clone(), ..Default::default() };
         let parts = std::mem::take(&mut self.circuit.parts);
         for p in &parts {
@@ -786,7 +1171,7 @@ impl World {
         s.amps = amps as f32;
         // The pulse length on a signal wire, as servos and ESCs read it.
         let pulse = |w: &Self| {
-            let g = w.gpio_at(w.n(p, "SIG"))?;
+            let g = w.driver_of(w.n(p, "SIG"))?;
             match pins.get(&g) {
                 Some(Pin::Drive { duty, hz }) if (30. ..=500.).contains(hz) => {
                     Some(duty / hz * 1e6).filter(|us| (400. ..=2600.).contains(us))
@@ -896,17 +1281,202 @@ impl World {
                     }
                 }
             }
-            Kind::Oled | Kind::MotionSensor | Kind::Tft => {
+            Kind::Stepper => {
+                self.tell_lost_steps(p.id, frame);
+            }
+            Kind::GearedStepper => {
+                s.volts = across(self, "VCC", "GND") as f32;
+                if s.volts > 13. {
+                    frame.alerts.push((p.id, format!("{:.0} V is too much for this 5 V motor.", s.volts)));
+                }
+                self.tell_lost_steps(p.id, frame);
+            }
+            Kind::StepperDriver => {
+                let Device::Steps { least, most } = p.device() else { return };
+                let level = |name: &str| volt(v, self.leg(p, name)) - volt(v, self.leg(p, "GND"));
+                let high = |name: &str| level(name) > 2.;
+                let volts = level("VMOT");
+                let powered = volts > least && (p.model > 0 || level("VDD") > 2.9);
+                let awake = powered && level("EN") < 0.8 && high("RST") && high("SLP");
+                let size = match (p.model, high("MS1"), high("MS2"), high("MS3")) {
+                    (_, false, false, false) => 1.,
+                    (_, true, false, false) => 1. / 2.,
+                    (_, false, true, false) => 1. / 4.,
+                    (_, true, true, false) => 1. / 8.,
+                    (0, true, true, true) => 1. / 16.,
+                    (0, ..) => 1.,
+                    (_, false, false, true) => 1. / 16.,
+                    _ => 1. / 32.,
+                };
+                s.volts = volts as f32;
+                s.level = if awake { 1. } else { 0. };
+                // The direction, for one whose DIR is wired to a supply.
+                s.angle = if high("DIR") { 1. } else { 0. };
+                self.drivers.insert(p.id, Driver { awake, size, volts });
+                if volts > most {
+                    frame.alerts.push((p.id, format!("{volts:.0} V destroys this driver. It takes {most} V at most.")));
+                } else if volts < -0.5 {
+                    frame.alerts.push((p.id, "VMOT is below GND, which destroys this driver. Its supply is reversed.".into()));
+                }
+            }
+            Kind::Relay => {
+                s.volts = across(self, "VCC", "GND") as f32;
+                let Device::Relay { low } = p.device() else { return };
+                let light = if low { across(self, "VCC", "IN") - 2.9 } else { across(self, "IN", "GND") - 1.2 };
+                // It pulls in at three quarters of its 5 V and holds on with much less.
+                let enough = if s.level > 0. { 1.5 } else { 3.75 };
+                s.level = if light > 0.5 && s.volts > enough { 1. } else { 0. };
+                if light > 0.5 && (1.5..3.75).contains(&s.volts) && s.level == 0. {
+                    frame.alerts.push((p.id, format!("{:.1} V is too little for this relay's coil. Wire VCC to 5V.", s.volts)));
+                }
+                if s.volts > 6.5 {
+                    frame.alerts.push((p.id, format!("{:.1} V is too much for this 5 V relay module.", s.volts)));
+                }
+                if let Some(Pin::Drive { duty, .. }) = self.gpio_at(self.n(p, "IN")).and_then(|g| pins.get(&g))
+                    && (0.002..0.998).contains(duty)
+                {
+                    frame.alerts.push((p.id, "A relay is a mechanical switch and cannot follow PWM. Use a MOSFET or a motor driver.".into()));
+                }
+            }
+            Kind::Regulator => {
+                let Device::Regulator { volts, drop, most, amps: limit } = p.device() else { return };
+                let (input, output) = (across(self, "IN", "GND"), across(self, "OUT", "GND"));
+                s.volts = output as f32;
+                // It warms up within seconds, and a motor's start is over before that.
+                let watts = (s.level as f64 * 2.) + ((input - output) * amps - s.level as f64 * 2.) * (dt / 3.).min(1.);
+                s.level = (watts / 2.).max(0.) as f32;
+                let long = self.fraction.entry(p.id).or_default();
+                *long = if amps > limit * 0.98 { *long + dt } else { 0. };
+                if input > most {
+                    frame.alerts.push((p.id, format!("{input:.0} V destroys this regulator. It takes {most:.0} V at most.")));
+                } else if input < -0.5 {
+                    frame.alerts.push((p.id, "IN is below GND, which destroys this regulator. Its supply is reversed.".into()));
+                } else if *long > 0.5 {
+                    frame.alerts.push((p.id, format!("This regulator gives all it can, {limit} A, and its output drops to {output:.1} V.")));
+                } else if input > 1. && input < volts + drop && output < volts - 0.25 {
+                    frame.alerts.push((p.id, format!("This regulator needs at least {:.1} V at IN for {volts} V, and gets {input:.1} V.", volts + drop)));
+                }
+                if watts > 2. {
+                    frame.alerts.push((p.id, format!(
+                        "This regulator turns {watts:.1} W into heat and would switch itself off. Give it a heat sink, or use a step-down converter.")));
+                }
+            }
+            Kind::LedStrip => {
+                s.volts = across(self, "5V", "GND") as f32;
+                s.amps = 0.;
+                s.level = 0.;
+                if s.volts > 5.6 {
+                    frame.alerts.push((p.id, format!("{:.1} V destroys these LEDs. They take 5 V.", s.volts)));
+                } else if s.volts < -1. {
+                    frame.alerts.push((p.id, "5V and GND are swapped, which destroys these LEDs.".into()));
+                }
+                if let Some(colours) = self.strips.get_mut(&p.id) {
+                    if s.volts < crate::strip::LEAST_VOLTS {
+                        // They start dark when the power comes back.
+                        colours.fill(0);
+                    } else {
+                        s.amps = (crate::strip::amps(colours) * s.volts as f64 / 5.) as f32;
+                        s.level = crate::strip::level(colours);
+                    }
+                    frame.strips.insert(p.id, std::sync::Arc::new(colours.clone()));
+                }
+            }
+            Kind::Oled | Kind::MotionSensor | Kind::Tft | Kind::LineSensor | Kind::LineArray => {
                 s.volts = across(self, "VCC", "GND") as f32;
                 if s.volts > 5.5 {
                     frame.alerts.push((p.id, format!("{:.1} V destroys this part. It takes 3.3 to 5 V.", s.volts)));
                 } else if s.volts < -1. {
                     frame.alerts.push((p.id, "VCC and GND are swapped, which destroys this part.".into()));
                 }
+                // The I2C and SPI buses set it for their own parts.
+                if p.kind == Kind::LineSensor {
+                    s.level = if s.volts > 2.5 && across(self, "DO", "GND") < s.volts as f64 / 2. { 1. } else { 0. };
+                } else if p.kind == Kind::LineArray {
+                    s.level = if s.volts > 2.5 && across(self, "LEDON", "GND") > 1.5 { 1. } else { 0. };
+                }
+            }
+            Kind::Gates | Kind::ShiftRegister => {
+                let Device::Logic(chip) = p.device() else { return };
+                let (ground, supply) = chip.supply();
+                let leg = |leg: usize| volt(v, self.node[self.nets.of(p.id, leg - 1)]);
+                s.volts = (leg(supply) - leg(ground)) as f32;
+                let ((all, one), (most, whole)) = (self.logic.load(p.id), chip.limits());
+                (s.amps, s.angle) = (all as f32, f32::from(self.logic.byte(p.id)));
+                if s.volts > 7. {
+                    frame.alerts.push((p.id, format!("{:.1} V destroys this chip. It takes {} V at most.", s.volts, chip.most())));
+                } else if s.volts < -0.5 {
+                    frame.alerts.push((p.id, "VCC is below GND, which destroys this chip. Its supply is reversed.".into()));
+                } else if one * 1000. > most {
+                    frame.alerts.push((p.id, format!("An output of this chip is overloaded at {:.0} mA. The limit is {most} mA.", one * 1000.)));
+                } else if all * 1000. > whole {
+                    frame.alerts.push((p.id, format!("The outputs of this chip give {:.0} mA together. It takes {whole} mA at most.", all * 1000.)));
+                }
+                let reads = |n: usize| self.gpio_at(n).or_else(|| self.through_resistor(n));
+                sensed.answers.extend(self.logic.answer(p.id, reads, |n| self.driver_of(n)));
+            }
+            Kind::LaserSensor => {
+                // Its pull-ups follow the supply a step later.
+                let fresh = s.volts < 1.;
+                s.volts = across(self, "VIN", "GND") as f32;
+                if s.volts > 5.5 {
+                    frame.alerts.push((p.id, format!("{:.1} V destroys this part. It takes 2.6 to 5.5 V.", s.volts)));
+                } else if s.volts < -1. {
+                    frame.alerts.push((p.id, "VIN and GND are swapped, which destroys this part.".into()));
+                }
+                // The I2C bus goes on from here.
+                s.level = if s.volts > 2.5 && (fresh || across(self, "XSHUT", "GND") > 1.12) { 1. } else { 0. };
             }
             _ => {}
         }
         self.states.insert(p.id, s);
+    }
+
+    /// Hands LED data to the strips on a pin. Each takes what it needs and passes on the rest.
+    pub fn light(&mut self, gpio: u8, data: &[u8]) -> bool {
+        let Some(net) = self.pads.gpio.get(&gpio) else { return false };
+        let mut found = matches!(self.board.led, Led::Rgb(g) if g == gpio);
+        let mut wires = vec![(self.node[*net], data)];
+        let mut seen = Vec::new();
+        while let Some((from, data)) = wires.pop() {
+            for p in of_strips(&self.circuit) {
+                let to = self.n(p, "DIN");
+                if from == NONE || seen.contains(&p.id) || !self.reaches(from, to, 3) {
+                    continue;
+                }
+                found = true;
+                seen.push(p.id);
+                let powered = self.states.get(&p.id).is_some_and(|s| s.volts >= crate::strip::LEAST_VOLTS);
+                if let Some(colours) = self.strips.get_mut(&p.id).filter(|_| powered) {
+                    wires.push((self.node[self.nets.of(p.id, 3)], crate::strip::take(colours, data)));
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether a fast signal gets from one node to another, through resistors and level
+    /// shifters. Many people have both before their LED strip.
+    fn reaches(&self, from: usize, to: usize, most: usize) -> bool {
+        if from == to || most == 0 || to == NONE {
+            return from == to;
+        }
+        let resistors = self.resistors.iter().filter_map(|(a, b)| if *a == to { Some(*b) } else if *b == to { Some(*a) } else { None });
+        resistors.chain(self.logic.before(to)).any(|n| self.reaches(from, n, most - 1))
+    }
+
+    fn tell_lost_steps(&self, motor: u32, frame: &mut Frame) {
+        let Some(s) = self.steppers.iter().find(|s| s.motor == motor) else { return };
+        // While a sketch sets one pin after the other this happens for microseconds.
+        if s.against > OPPOSED {
+            frame.alerts.push((motor, "Opposite coils are on together and pull against each other, so this motor does not turn. The Stepper and AccelStepper libraries want its pins in the order IN1, IN3, IN2, IN4.".into()));
+        } else if s.rotor.lost > 0. {
+            frame.alerts.push((motor, "This motor cannot keep up and loses steps, so it is not where your code thinks. Step slower, or speed up gradually, as the AccelStepper library does. A very busy computer can cause this in the simulation too.".into()));
+        }
+    }
+
+    /// The GPIO whose level this node has, directly or through a level shifter.
+    fn driver_of(&self, node: usize) -> Option<u8> {
+        self.gpio_at(node).or_else(|| self.gpio_at(self.logic.before(node)?))
     }
 
     fn through_resistor(&self, node: usize) -> Option<u8> {
@@ -994,6 +1564,536 @@ mod tests {
         assert!((0.0048..0.0065).contains(&full), "{full}");
         t.duty(4, 0.5);
         assert!((t.run(0.1).parts[&l].amps / full - 0.5).abs() < 0.01);
+    }
+
+    /// A logic chip with its supply from this pin of the board.
+    fn chip(t: &mut Bench, kind: Kind, model: usize, supply: &str) -> u32 {
+        let p = t.add(kind, model, 0.);
+        t.wire((p, "VCC"), (t.esp, supply));
+        t.wire((p, "GND"), (t.esp, "GND"));
+        p
+    }
+    const HIGH: Pin = Pin::Drive { duty: 1., hz: 1000. };
+    const LOW: Pin = Pin::Drive { duty: 0., hz: 1000. };
+
+    #[test]
+    fn gates_drive_leds_and_each_other() {
+        // An AND made of two NANDs, and a lamp at the end.
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Gates, 0, "3V3");
+        let (r, l) = (t.add(Kind::Resistor, 0, 220.), t.add(Kind::Led, 0, 0.));
+        for (a, z) in [((p, "1A"), (t.esp, "GPIO4")), ((p, "1B"), (t.esp, "GPIO5")), ((p, "1Y"), (p, "2A")), ((p, "1Y"), (p, "2B")),
+            ((p, "2Y"), (r, "1")), ((r, "2"), (l, "A")), ((l, "K"), (t.esp, "GND")), ((p, "1Y"), (t.esp, "GPIO16"))] {
+            t.wire(a, z);
+        }
+        for i in 0..4 {
+            t.pins.insert(4, if i & 1 == 1 { HIGH } else { LOW });
+            t.pins.insert(5, if i & 2 == 2 { HIGH } else { LOW });
+            // Both gates within one step.
+            let f = t.run(0.01);
+            assert_eq!(f.parts[&l].amps > 0.003, i == 3, "{i}");
+            assert_eq!(f.gpio[&16] < 0.1, i == 3, "{i}");
+        }
+        // PWM goes through them.
+        t.duty(4, 0.25);
+        let f = t.run(0.05);
+        assert!((f.gpio[&16] - 3.3 * 0.75).abs() < 0.05, "{}", f.gpio[&16]);
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+    }
+
+    #[test]
+    fn a_level_shifter_reaches_five_volts() {
+        let mut t = Bench::new();
+        let (p, s) = (chip(&mut t, Kind::Gates, 7, "5V"), t.add(Kind::Servo, 0, 0.));
+        for (a, z) in [((p, "1A"), (t.esp, "GPIO4")), ((p, "1OE"), (t.esp, "GND")), ((p, "1Y"), (s, "SIG")), ((s, "V+"), (t.esp, "5V")), ((s, "GND"), (t.esp, "GND"))] {
+            t.wire(a, z);
+        }
+        t.pins.insert(4, HIGH);
+        let mut w = World::new(t.c.clone(), t.b);
+        w.step(&t.pins, 0.01);
+        let y = w.n(w.circuit.part(p).unwrap(), "1Y");
+        assert!(w.guess[y] > 4.8, "{}", w.guess[y]);
+        // A servo behind it still knows its pulses.
+        t.pins.insert(4, Pin::Drive { duty: 1500. / 20000., hz: 50. });
+        assert!((t.run(1.).parts[&s].angle - 90.).abs() < 1.);
+    }
+
+    #[test]
+    fn a_latch_of_two_gates_remembers() {
+        // Two NORs. GPIO4 sets it and GPIO5 resets it.
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Gates, 1, "3V3");
+        for (a, z) in [((p, "1A"), (t.esp, "GPIO5")), ((p, "2A"), (t.esp, "GPIO4")), ((p, "1Y"), (p, "2B")), ((p, "2Y"), (p, "1B")), ((p, "1Y"), (t.esp, "GPIO16"))] {
+            t.wire(a, z);
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        for (set, reset, want) in [(true, false, Some(true)), (false, false, Some(true)), (false, true, Some(false)), (false, false, Some(false)),
+            (true, true, Some(false)), (false, false, None), (true, false, Some(true)), (false, false, Some(true))] {
+            let pins = [(4, if set { HIGH } else { LOW }), (5, if reset { HIGH } else { LOW })].into();
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                let (f, _) = w.step(&pins, 0.01);
+                assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+                seen.push(f.gpio[&16] > 2.);
+            }
+            // From the forbidden state it falls to one side and stays there.
+            assert!(seen.iter().all(|s| *s == want.unwrap_or(seen[0])), "{set} {reset}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_ring_of_gates_is_explained_and_does_not_hang() {
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Gates, 2, "3V3");
+        for (a, z) in [("1Y", "2A"), ("2Y", "3A"), ("3Y", "1A")] {
+            t.wire((p, a), (p, z));
+        }
+        let f = t.run(1.);
+        assert!(f.alerts.iter().any(|a| a.0 == p && a.1.contains("never rest")), "{:?}", f.alerts);
+        // An inverter that is joined to itself.
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Gates, 2, "3V3");
+        t.wire((p, "1A"), (p, "1Y"));
+        assert!(t.run(1.).alerts.iter().any(|a| a.0 == p));
+    }
+
+    #[test]
+    fn a_slow_oscillator_swings_between_the_thresholds() {
+        let mut t = Bench::new();
+        let (p, r, c) = (chip(&mut t, Kind::Gates, 4, "3V3"), t.add(Kind::Resistor, 0, 10_000.), t.add(Kind::Capacitor, 0, 100.));
+        for (a, z) in [((p, "1Y"), (r, "1")), ((r, "2"), (p, "1A")), ((c, "+"), (p, "1A")), ((c, "-"), (t.esp, "GND")), ((p, "1Y"), (t.esp, "GPIO16"))] {
+            t.wire(a, z);
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        let mut rises = Vec::new();
+        let mut last = true;
+        for i in 0..1000 {
+            let (f, _) = w.step(&t.pins, 0.01);
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            let high = f.gpio[&16] > 1.65;
+            if high && !last {
+                rises.push(i as f64 * 0.01);
+            }
+            last = high;
+        }
+        // RC is one second, and the thresholds are at 0.55 and 0.36 of the supply.
+        let want = (0.55f64 / 0.36).ln() + ((1. - 0.36) / (1. - 0.55f64)).ln();
+        let period = (rises.last().unwrap() - rises[0]) / (rises.len() - 1) as f64;
+        assert!((period - want).abs() < 0.03, "{period} instead of {want}");
+    }
+
+    /// The edges of `shiftOut` and a latch, from `start` seconds on.
+    fn shifted(bytes: &[u8], start: f64) -> Vec<(f64, u8, Pin)> {
+        let mut out = vec![(5, LOW)];
+        for bit in bytes.iter().flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 == 1)) {
+            out.extend([(23, if bit { HIGH } else { LOW }), (18, HIGH), (18, LOW)]);
+        }
+        out.push((5, HIGH));
+        out.into_iter().enumerate().map(|(i, (g, p))| (start + i as f64 * 1e-6, g, p)).collect()
+    }
+
+    fn register(model: usize, supply: &str) -> (Bench, u32) {
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::ShiftRegister, model, supply);
+        for (a, z) in [("SRCLR", supply), ("SER", "GPIO23"), ("SRCLK", "GPIO18"), ("RCLK", "GPIO5")] {
+            t.wire((p, a), (t.esp, z));
+        }
+        t.pins = [(23, LOW), (18, LOW), (5, HIGH)].into();
+        (t, p)
+    }
+
+    #[test]
+    fn two_shift_registers_light_sixteen_leds() {
+        let (mut t, first) = register(0, "3V3");
+        let second = chip(&mut t, Kind::ShiftRegister, 0, "3V3");
+        for (a, z) in [("SRCLR", "3V3"), ("SRCLK", "GPIO18"), ("RCLK", "GPIO5"), ("OE", "GPIO4")] {
+            t.wire((second, a), (t.esp, z));
+        }
+        t.wire((first, "OE"), (t.esp, "GND"));
+        t.wire((first, "QH'"), (second, "SER"));
+        let mut leds = Vec::new();
+        for p in [first, second] {
+            for q in ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"] {
+                let (r, l) = (t.add(Kind::Resistor, 0, 220.), t.add(Kind::Led, 0, 0.));
+                t.wire((p, q), (r, "1"));
+                t.wire((r, "2"), (l, "A"));
+                t.wire((l, "K"), (t.esp, "GND"));
+                leds.push(l);
+            }
+        }
+        t.duty(4, 0.25);
+        let mut w = World::new(t.c.clone(), t.b);
+        assert_eq!(w.listens(), 1 << 23 | 1 << 18 | 1 << 5 | 1 << 4);
+        w.step(&t.pins, 0.01);
+        w.follow(&shifted(&[0b1100_0101, 0b0011_0110], 0.), 0.01);
+        let f = w.step(&t.pins, 0.01).0;
+        let lit: String = leds.iter().map(|l| if f.parts[l].amps > 1e-3 { '1' } else { '0' }).collect();
+        // The first byte is in the second chip, and QA has the lowest bit.
+        assert_eq!(lit, "0110110010100011");
+        assert_eq!(f.parts[&first].reading(Kind::ShiftRegister).unwrap(), "A to H: 01101100");
+        // OE of the second one has PWM: high for a quarter of the time, so a quarter is missing.
+        let share = f.parts[&leds[8]].amps / f.parts[&leds[1]].amps;
+        assert!((share - 0.75).abs() < 0.03, "{share}");
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+        // Without the latch nothing changes.
+        let mut edges = shifted(&[0xff, 0xff], 0.);
+        edges.pop();
+        w.follow(&edges, 0.01);
+        assert_eq!(w.logic.byte(first), 0b0011_0110);
+    }
+
+    #[test]
+    fn an_output_without_a_resistor_is_overloaded() {
+        let (mut t, p) = register(1, "5V");
+        t.wire((p, "OE"), (t.esp, "GND"));
+        for q in ["QA", "QB"] {
+            let l = t.add(Kind::Led, 0, 0.);
+            t.wire((p, q), (l, "A"));
+            t.wire((l, "K"), (t.esp, "GND"));
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        w.step(&t.pins, 0.01);
+        w.follow(&shifted(&[1], 0.), 0.01);
+        let f = w.step(&t.pins, 0.01).0;
+        assert!(f.alerts.iter().any(|a| a.0 == p && a.1.contains("overloaded")), "{:?}", f.alerts);
+    }
+
+    /// The scope sees the outputs change at the edge that changes them, and follows a latch.
+    #[test]
+    fn the_scope_sees_every_output_of_a_register() {
+        let (mut t, p) = register(0, "3V3");
+        t.wire((p, "OE"), (t.esp, "GND"));
+        let mut w = World::new(t.c.clone(), t.b);
+        let q = End { part: p, terminal: t.c.part(p).unwrap().terminal("QA", t.b).unwrap() };
+        w.set_probes(&[q]);
+        w.step(&t.pins, 0.01);
+        let mut high = Vec::new();
+        for round in 0..3 {
+            let edges: Vec<_> = [shifted(&[1], 0.001), shifted(&[2], 0.004)].concat();
+            let start = t.pins.clone();
+            w.follow(&edges, 0.01);
+            for r in w.trace(&start, &edges, 0.01) {
+                let v = r.volts[0].unwrap();
+                if r.jump && high.last().map_or(v > 1.65, |h: &(f64, bool)| h.1 != (v > 1.65)) {
+                    high.push((round as f64 * 0.01 + r.at, v > 1.65));
+                }
+            }
+            w.step(&t.pins, 0.01);
+        }
+        // 26 edges after the beginning comes the latch.
+        let want: Vec<_> = (0..3).flat_map(|i| [(i as f64 * 0.01 + 0.001025, true), (i as f64 * 0.01 + 0.004025, false)]).collect();
+        assert_eq!(high.len(), 6, "{high:?}");
+        assert!(high.iter().zip(&want).all(|(a, b)| (a.0 - b.0).abs() < 1e-7 && a.1 == b.1), "{high:?}");
+    }
+
+    fn stepper(model: usize, more: &[(&str, &str)]) -> (Bench, u32, u32) {
+        let mut t = Bench::new();
+        let (d, m, b) = (t.add(Kind::StepperDriver, model, 0.), t.add(Kind::Stepper, 0, 0.), t.add(Kind::Battery, 0, 12.));
+        t.wire((b, "+"), (d, "VMOT"));
+        t.wire((b, "-"), (t.esp, "GND"));
+        for (a, z) in [("GND", "GND"), ("RST", "3V3"), ("SLP", "3V3"), ("STEP", "GPIO4"), ("DIR", "GPIO5")].iter().chain(more) {
+            t.wire((d, a), (t.esp, z));
+        }
+        let outputs = if model == 0 { t.wire((d, "VDD"), (t.esp, "3V3")); ["1A", "1B", "2A", "2B"] } else { ["A1", "A2", "B1", "B2"] };
+        for (o, e) in outputs.into_iter().zip(["A+", "A-", "B+", "B-"]) {
+            t.wire((d, o), (m, e));
+        }
+        (t, d, m)
+    }
+
+    /// Gives this many pulses at a rate, and returns the motor's degrees and what was complained about.
+    fn pulse(w: &mut World, pins: &BTreeMap<u8, Pin>, motor: u32, count: usize, hz: f64) -> (f32, String) {
+        let level = |high: bool| Pin::Drive { duty: if high { 1. } else { 0. }, hz: 1000. };
+        let (mut made, mut said, mut f) = (0, String::new(), Frame::default());
+        for _ in 0..(count as f64 / hz * 100.) as usize + 30 {
+            f = w.step(pins, 0.01).0;
+            f.alerts.iter().for_each(|a| said += &a.1);
+            let due = (made..count).take((hz / 100.) as usize);
+            let edges: Vec<_> = due.enumerate().flat_map(|(i, _)| [(i as f64 / hz, 4, level(true)), ((i as f64 + 0.5) / hz, 4, level(false))]).collect();
+            made += edges.len() / 2;
+            w.follow(&edges, 0.01);
+        }
+        (f.parts[&motor].angle, said)
+    }
+
+    #[test]
+    fn a_stepper_turns_by_its_steps() {
+        let low = Pin::Drive { duty: 0., hz: 1000. };
+        let high = Pin::Drive { duty: 1., hz: 1000. };
+        for (model, legs, size) in [(0, &[][..], 1.), (0, &["MS1"], 2.), (0, &["MS1", "MS2", "MS3"], 16.), (1, &["M0", "M2"], 32.), (1, &["M1"], 4.)] {
+            let wires: Vec<_> = legs.iter().map(|l| (*l, "3V3")).collect();
+            let (t, d, m) = stepper(model, &wires);
+            let mut w = World::new(t.c.clone(), t.b);
+            assert_eq!(w.listens(), 1 << 4 | 1 << 5);
+            for (forward, want) in [(true, 90.), (false, 0.)] {
+                w.follow(&[(0., 4, low), (0., 5, if forward { high } else { low })], 0.);
+                let (angle, said) = pulse(&mut w, &BTreeMap::from([(4, low), (5, low)]), m, 50 * size as usize, 400.);
+                assert!((angle - want).abs() < 0.2 && said.is_empty(), "{model} {legs:?} {forward}: {angle} {said}");
+            }
+            let f = w.step(&BTreeMap::new(), 0.01).0;
+            assert!((0.4..0.43).contains(&f.parts[&d].amps), "{}", f.parts[&d].amps);
+        }
+    }
+
+    #[test]
+    fn a_stepper_that_is_rushed_loses_steps_and_one_asleep_stays() {
+        let low = Pin::Drive { duty: 0., hz: 1000. };
+        let (t, _, m) = stepper(0, &[("EN", "GPIO18")]);
+        let mut w = World::new(t.c.clone(), t.b);
+        let pins = |disabled| BTreeMap::from([(18, Pin::Drive { duty: disabled, hz: 1000. })]);
+        w.follow(&[(0., 4, low), (0., 5, low)], 0.);
+        let (angle, said) = pulse(&mut w, &pins(0.), m, 400, 4000.);
+        assert!(angle.abs() < 700. && said.contains("loses steps"), "{angle} {said}");
+        let mut w = World::new(t.c.clone(), t.b);
+        w.follow(&[(0., 4, low), (0., 5, low)], 0.);
+        assert_eq!(pulse(&mut w, &pins(1.), m, 100, 400.), (0., String::new()), "EN is high");
+    }
+
+    #[test]
+    fn a_geared_stepper_tells_when_its_pins_are_in_the_wrong_order() {
+        let mut t = Bench::new();
+        let m = t.add(Kind::GearedStepper, 0, 0.);
+        for (a, b) in [("IN1", "GPIO16"), ("IN2", "GPIO17"), ("IN3", "GPIO18"), ("IN4", "GPIO19"), ("VCC", "5V"), ("GND", "GND")] {
+            t.wire((m, a), (t.esp, b));
+        }
+        // What both libraries do with their four pins, in the order they are given.
+        let run = |order: [u8; 4]| {
+            let (mut w, mut said, mut f) = (World::new(t.c.clone(), t.b), String::new(), Frame::default());
+            for i in 0..200 {
+                f = w.step(&BTreeMap::new(), 0.01).0;
+                f.alerts.iter().for_each(|a| said += &a.1);
+                let on = [[0, 2], [1, 2], [1, 3], [0, 3]][i % 4];
+                let pins: Vec<_> = (0..4).map(|k| (0., order[k], Pin::Drive { duty: if on.contains(&k) { 1. } else { 0. }, hz: 1000. })).collect();
+                w.follow(&pins, 0.01);
+            }
+            (f.parts[&m].angle, said)
+        };
+        let (angle, said) = run([16, 18, 17, 19]);
+        assert!((angle.abs() - 199. / 2048. * 360.).abs() < 0.5 && said.is_empty(), "{angle} {said}");
+        let (angle, said) = run([16, 17, 18, 19]);
+        assert!(angle.abs() < 5. && said.contains("IN1, IN3, IN2, IN4") && !said.contains("loses steps"), "{angle} {said}");
+    }
+
+    #[test]
+    fn led_strips_take_their_colours_and_pass_on_the_rest() {
+        let mut t = Bench::new();
+        let (a, b) = (t.add(Kind::LedStrip, 0, 2.), t.add(Kind::LedStrip, 0, 60.));
+        let r = t.add(Kind::Resistor, 0, 330.);
+        for (x, y) in [((r, "1"), (t.esp, "GPIO5")), ((r, "2"), (a, "DIN")), ((a, "DOUT"), (b, "DIN")), ((a, "5V"), (t.esp, "5V")),
+            ((a, "GND"), (t.esp, "GND")), ((b, "GND"), (t.esp, "GND"))] {
+            t.wire(x, y);
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        let run = |w: &mut World| (0..3).map(|_| w.step(&BTreeMap::new(), 0.01).0).last().unwrap();
+        run(&mut w);
+        assert!(!w.light(4, &[255; 9]), "nothing is on that pin");
+        assert!(w.light(5, &[0, 255, 0, 255, 0, 0, 0, 0, 255]));
+        let f = run(&mut w);
+        assert_eq!(*f.strips[&a], [0xff0000, 0x00ff00]);
+        assert!((f.parts[&a].amps - 0.042).abs() < 0.002, "{}", f.parts[&a].amps);
+        assert_eq!(f.strips[&b][0], 0, "the second has no power");
+        // With power, and all white: more than USB gives.
+        let find = |c: &Circuit, p, n| End { part: p, terminal: c.part(p).unwrap().terminal(n, t.b).unwrap() };
+        let (x, y) = (find(&t.c, b, "5V"), find(&t.c, t.esp, "5V"));
+        t.c.connect(x, y, 0);
+        w.set_circuit(t.c.clone());
+        let f = run(&mut w);
+        assert_eq!(*f.strips[&a], [0xff0000, 0x00ff00], "an edit keeps the colours");
+        w.light(5, &[0, 0, 0, 0, 0, 0, 0, 0, 255]);
+        assert_eq!(run(&mut w).strips[&b][..2], [0x0000ff, 0]);
+        w.light(5, &[255; 62 * 3]);
+        let f = run(&mut w);
+        assert!(f.parts[&b].amps > 3. && f.alerts.iter().any(|a| a.1.contains("USB")), "{:?}", f.alerts);
+    }
+
+    #[test]
+    fn led_data_goes_through_a_level_shifter_and_a_resistor() {
+        let mut t = Bench::new();
+        let (s, g, r) = (t.add(Kind::LedStrip, 0, 2.), t.add(Kind::Gates, 0, 0.), t.add(Kind::Resistor, 0, 330.));
+        t.c.part_mut(g).unwrap().model = Kind::Gates.spec().models.iter().position(|m| m.name.starts_with("74AHCT125")).unwrap();
+        let names: Vec<_> = t.c.part(g).unwrap().model().unwrap().legs.to_vec();
+        for (x, y) in [((g, "VCC"), (t.esp, "5V")), ((g, "GND"), (t.esp, "GND")), ((g, names[1]), (t.esp, "GPIO5")), ((g, names[2]), (r, "1")),
+            ((r, "2"), (s, "DIN")), ((s, "5V"), (t.esp, "5V")), ((s, "GND"), (t.esp, "GND"))] {
+            t.wire(x, y);
+        }
+        for (enable, lit) in [("GND", true), ("5V", false)] {
+            let mut c = t.c.clone();
+            let end = |part, name| End { part, terminal: c.part(part).unwrap().terminal(name, t.b).unwrap() };
+            let (a, b) = (end(g, names[0]), end(t.esp, enable));
+            c.connect(a, b, 0);
+            let mut w = World::new(c, t.b);
+            (0..5).for_each(|_| drop(w.step(&BTreeMap::new(), 0.01)));
+            assert_eq!(w.light(5, &[0, 255, 0]), lit, "enable at {enable}");
+            assert_eq!(w.step(&BTreeMap::new(), 0.01).0.strips[&s][0] != 0, lit);
+        }
+    }
+
+    #[test]
+    fn swapping_the_ends_of_a_coil_turns_a_stepper_around() {
+        assert_eq!(coil_order([1, 2, 3, 4], [1, 2, 3, 4]), Some(1.));
+        assert_eq!(coil_order([1, 2, 3, 4], [2, 1, 3, 4]), Some(-1.));
+        assert_eq!(coil_order([1, 2, 3, 4], [2, 1, 4, 3]), Some(1.));
+        assert_eq!(coil_order([1, 2, 3, 4], [3, 4, 1, 2]), Some(-1.));
+        assert_eq!(coil_order([1, 2, 3, 4], [1, 3, 2, 4]), None);
+        assert_eq!(coil_order([1, 2, 3, 4], [1, 2, 3, 9]), None);
+    }
+
+    /// A relay, the lamp on its NO contact, and a battery for the lamp.
+    fn relay(model: usize) -> (Bench, u32, u32) {
+        let mut t = Bench::new();
+        let (k, b, r, l) = (t.add(Kind::Relay, model, 0.), t.add(Kind::Battery, 0, 9.), t.add(Kind::Resistor, 0, 470.), t.add(Kind::Led, 0, 0.));
+        t.wire((k, "VCC"), (t.esp, "5V"));
+        t.wire((k, "GND"), (t.esp, "GND"));
+        t.wire((k, "IN"), (t.esp, "GPIO4"));
+        t.wire((b, "+"), (k, "COM"));
+        t.wire((k, "NO"), (r, "1"));
+        t.wire((r, "2"), (l, "A"));
+        t.wire((l, "K"), (b, "-"));
+        // The lamp's circuit is apart from the board's, as it may be with a relay.
+        (t, k, l)
+    }
+
+    #[test]
+    fn relays_switch_a_circuit_of_their_own() {
+        for (model, on, off) in [(0, 0., 1.), (1, 1., 0.)] {
+            let (mut t, k, l) = relay(model);
+            t.duty(4, on);
+            let f = t.run(0.1);
+            assert_eq!(f.parts[&k].level, 1., "model {model}");
+            assert!((0.013..0.017).contains(&f.parts[&l].amps), "{}", f.parts[&l].amps);
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            t.duty(4, off);
+            let f = t.run(0.1);
+            assert!(f.parts[&k].level == 0. && f.parts[&l].amps < 1e-6, "model {model}");
+            // Without a signal it is off, and its input does not put 5 V on the pin.
+            t.pins.insert(4, Pin::Input);
+            let f = t.run(0.1);
+            assert_eq!(f.parts[&k].level, 0., "model {model}");
+            assert!(f.gpio[&4] < 3.6, "{}", f.gpio[&4]);
+            t.duty(4, 0.5);
+            assert!(t.run(0.1).alerts.iter().any(|a| a.1.contains("PWM")));
+        }
+    }
+
+    #[test]
+    fn a_relay_needs_its_five_volts() {
+        let (mut t, k, _) = relay(1);
+        let five = t.c.wires[0].id;
+        t.c.remove(five);
+        t.wire((k, "VCC"), (t.esp, "3V3"));
+        t.duty(4, 1.);
+        let f = t.run(0.1);
+        assert_eq!(f.parts[&k].level, 0.);
+        assert!(f.alerts.iter().any(|a| a.1.contains("too little for this relay")), "{:?}", f.alerts);
+    }
+
+    fn regulator(model: usize, volts: f64, ohms: f64, seconds: f64) -> (PartState, Vec<String>) {
+        let mut t = Bench::new();
+        let (u, b, r) = (t.add(Kind::Regulator, model, 0.), t.add(Kind::Battery, 0, volts), t.add(Kind::Resistor, 0, ohms));
+        t.wire((b, "+"), (u, "IN"));
+        t.wire((b, "-"), (t.esp, "GND"));
+        t.wire((u, "GND"), (t.esp, "GND"));
+        t.wire((u, "OUT"), (r, "1"));
+        t.wire((r, "2"), (t.esp, "GND"));
+        let f = t.run(seconds);
+        (f.parts[&u], f.alerts.iter().filter(|a| a.0 == u).map(|a| a.1.clone()).collect())
+    }
+
+    #[test]
+    fn regulators_hold_their_voltage_within_their_limits() {
+        for (model, volts, out) in [(0, 7.4, 5.), (0, 24., 5.), (1, 9., 6.), (2, 5., 3.3), (3, 7.4, 5.)] {
+            for ohms in [100., 1000., 1e6] {
+                let (s, alerts) = regulator(model, volts, ohms, 0.05);
+                assert!((s.volts as f64 - out).abs() < 0.06, "{model} {volts} {ohms}: {}", s.volts);
+                assert!((s.amps as f64 - out / ohms).abs() < 0.002, "{model} {volts} {ohms}: {}", s.amps);
+                assert!(alerts.is_empty(), "{model} {volts} {ohms}: {alerts:?}");
+            }
+        }
+        // Too little at the input: the output follows below it.
+        let (s, alerts) = regulator(0, 5., 100., 0.05);
+        assert!((2.9..3.05).contains(&s.volts), "{}", s.volts);
+        assert!(alerts[0].contains("at least 7.0 V"), "{alerts:?}");
+        // More than it can give, down to a dead short.
+        for ohms in [2., 0.1] {
+            let (s, alerts) = regulator(0, 9., ohms, 3.);
+            assert!((s.amps - 1.5).abs() < 0.01 && (s.volts as f64 - 1.5 * ohms).abs() < 0.02, "{} {}", s.amps, s.volts);
+            assert!(alerts.iter().any(|a| a.contains("all it can")) && alerts.iter().any(|a| a.contains("heat")), "{alerts:?}");
+        }
+        // As long as a motor's start takes, that is fine.
+        assert!(regulator(0, 9., 2., 0.2).1.is_empty());
+        assert!(regulator(2, 24., 1000., 0.05).1[0].contains("destroys"));
+    }
+
+    #[test]
+    fn a_motor_runs_on_a_regulator_as_on_a_battery_of_its_voltage() {
+        let run = |regulated: bool, duty: f64| {
+            let mut t = Bench::new();
+            let (b, m) = (t.add(Kind::Battery, 0, if regulated { 9. } else { 6. }), t.add(Kind::DcMotor, 0, 0.));
+            let (q, d) = (t.add(Kind::NMosfet, 0, 0.), t.add(Kind::Diode, 0, 0.));
+            for (x, y) in [((b, "-"), (t.esp, "GND")), ((m, "-"), (q, "D")), ((q, "S"), (t.esp, "GND")), ((q, "G"), (t.esp, "GPIO4")),
+                ((d, "K"), (m, "+")), ((d, "A"), (m, "-"))] {
+                t.wire(x, y);
+            }
+            if regulated {
+                let u = t.add(Kind::Regulator, 1, 0.);
+                t.wire((b, "+"), (u, "IN"));
+                t.wire((u, "GND"), (t.esp, "GND"));
+                t.wire((u, "OUT"), (m, "+"));
+            } else {
+                t.wire((b, "+"), (m, "+"));
+            }
+            t.duty(4, duty);
+            t.run(1.).parts[&m].rpm
+        };
+        for duty in [0.3, 0.5, 1.] {
+            let (direct, regulated) = (run(false, duty), run(true, duty));
+            assert!(direct > 30. && (regulated / direct - 1.).abs() < 0.03, "{duty}: {direct} and {regulated}");
+        }
+    }
+
+    #[test]
+    fn line_sensors_see_dark_and_light() {
+        let mut t = Bench::new();
+        let l = t.add(Kind::LineSensor, 0, 0.);
+        for (a, b) in [("VCC", "3V3"), ("GND", "GND"), ("DO", "GPIO4"), ("AO", "GPIO34")] {
+            t.wire((l, a), (t.esp, b));
+        }
+        let mut see = |reflection: f64, threshold: f64| {
+            let p = t.c.part_mut(l).unwrap();
+            p.set_dial(0, reflection);
+            p.set_dial(1, threshold);
+            let f = t.run(0.05);
+            (f.gpio[&4], f.gpio[&34], f.parts[&l].level)
+        };
+        let (white, black) = (see(100., 50.), see(0., 50.));
+        assert!(white.0 < 0.2 && white.1 < 0.2 && white.2 == 1., "{white:?}");
+        assert!(black.0 > 3. && black.1 > 3. && black.2 == 0., "{black:?}");
+        assert!(see(40., 50.).0 > 3. && see(40., 30.).0 < 0.2, "the screw moves the switching point");
+    }
+
+    #[test]
+    fn a_line_sensor_array_follows_the_line_and_its_lights() {
+        let mut t = Bench::new();
+        let l = t.add(Kind::LineArray, 0, 0.);
+        for (a, b) in [("VCC", "3V3"), ("GND", "GND"), ("LEDON", "GPIO4"), ("1", "GPIO32"), ("4", "GPIO33"), ("5", "GPIO34"), ("8", "GPIO35")] {
+            t.wire((l, a), (t.esp, b));
+        }
+        let see = |t: &mut Bench, at: f64, width: f64| {
+            let p = t.c.part_mut(l).unwrap();
+            p.set_dial(0, at);
+            p.set_dial(1, width);
+            let f = t.run(0.05);
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            [32, 33, 34, 35].map(|g| if f.gpio[&g] > 2.8 { 'b' } else if f.gpio[&g] < 0.4 { 'w' } else { '?' }).iter().collect::<String>()
+        };
+        assert_eq!(see(&mut t, 0., 19.), "wbbw");
+        assert_eq!(see(&mut t, -33.3, 19.), "bwww");
+        assert_eq!(see(&mut t, 33.3, 19.), "wwwb");
+        assert_eq!(see(&mut t, 0., 0.), "wwww", "no line");
+        assert_eq!(see(&mut t, 0., 90.), "bbbb", "a crossing");
+        // Without its lights everything looks dark.
+        t.duty(4, 0.);
+        assert_eq!(see(&mut t, 0., 0.), "bbbb");
     }
 
     #[test]

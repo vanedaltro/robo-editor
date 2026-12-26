@@ -82,13 +82,15 @@ pub fn scan(text: &str) -> Vec<Include> {
     // None is for "maybe".
     let mut open: Vec<(Option<bool>, Option<bool>)> = Vec::new();
     let mut own: std::collections::HashMap<String, Option<i64>> = Default::default();
+    // Names that were defined or not under a condition that nobody here can judge.
+    let mut maybe: std::collections::HashSet<String> = Default::default();
     let mut out = Vec::new();
     for d in directives(text) {
         let d = d[1..].trim_start();
         let (word, rest) = d.split_at(d.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(d.len()));
         let rest = rest.trim();
         let live = open.iter().try_fold(true, |sure, o| match o.0 { Some(false) => None, Some(true) => Some(sure), None => Some(false) });
-        let defined = |name: &str| if own.contains_key(name) { Some(true) } else { known(name).map(|v| v != 0) };
+        let defined = |name: &str| if maybe.contains(name) { None } else if own.contains_key(name) { Some(true) } else { known(name).map(|v| v != 0) };
         let judge = |text: &str| Judge { rest: text, defined: &defined, own: &own }.whole().map(|v| v != 0);
         match word {
             "if" => open.push((judge(rest), Some(false))),
@@ -111,9 +113,22 @@ pub fn scan(text: &str) -> Vec<Include> {
             "define" if live.is_some() => {
                 let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
                 let value = rest[name.len()..].trim().parse().ok();
-                own.insert(name, value);
+                if live == Some(true) {
+                    maybe.remove(&name);
+                    own.insert(name, value);
+                } else if !own.contains_key(&name) || value.is_none_or(|v| own[&name] != Some(v)) {
+                    maybe.insert(name.clone());
+                    own.insert(name, None);
+                }
             }
-            "undef" if live.is_some() => drop(own.remove(rest)),
+            "undef" if live == Some(true) => {
+                maybe.remove(rest);
+                own.remove(rest);
+            }
+            "undef" if live.is_some() && own.contains_key(rest) => {
+                maybe.insert(rest.to_string());
+                own.insert(rest.to_string(), None);
+            }
             "include" | "include_next" => {
                 let Some(sure) = live else { continue };
                 let close = match rest.as_bytes().first() { Some(b'"') => '"', Some(b'<') => '>', _ => continue };
@@ -249,6 +264,12 @@ mod tests {
             #define MINE 2\n#if MINE == 2\n#include <mine.h>\n#endif\n#if __has_include(<x.h>)\n#include <x.h>\n#endif\n#endif\n#include <last.h>\n";
         let want = [("always.h", true), ("esp.h", true), ("maybe.h", false), ("maybe2.h", false), ("new.h", true), ("mine.h", true), ("x.h", false), ("last.h", true)];
         assert_eq!(names(text), want.map(|(n, s)| (n.to_string(), s)));
+    }
+
+    #[test]
+    fn a_name_defined_under_a_doubtful_condition_is_doubtful() {
+        assert_eq!(names("#if defined(K210)\n#define KENDRYTE 1\n#endif\n#ifdef KENDRYTE\n#include \"sysctl.h\"\n#endif"), [("sysctl.h".into(), false)]);
+        assert_eq!(names("#ifdef ESP32\n#define OURS\n#endif\n#ifdef OURS\n#include <a.h>\n#endif"), [("a.h".into(), true)]);
     }
 
     #[test]

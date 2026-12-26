@@ -1,6 +1,7 @@
 //! Breadboard circuits: parts on a 0.1 inch grid, joined by wires and breadboard strips.
 
 use crate::board::{Board, Led, Pad};
+use crate::logic::{Chip, Function};
 use crate::project::Template;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -37,6 +38,17 @@ pub enum Kind {
     Oled,
     MotionSensor,
     Tft,
+    Relay,
+    Regulator,
+    LineSensor,
+    LineArray,
+    Stepper,
+    StepperDriver,
+    GearedStepper,
+    LedStrip,
+    Gates,
+    ShiftRegister,
+    LaserSensor,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -54,6 +66,13 @@ pub enum Device {
     /// A colour display. The memory of its chip is this much larger than the glass on each
     /// side, and the order of its colours differs between makers.
     Panel { margin: (u8, u8), bgr: bool },
+    /// A relay board that switches on with a low or a high signal.
+    Relay { low: bool },
+    /// A driver for steppers: the least and the most volts of its motor supply.
+    Steps { least: f64, most: f64 },
+    /// Volts out, how much more it needs at its input, the most it takes there, and its most amps.
+    Regulator { volts: f64, drop: f64, most: f64, amps: f64 },
+    Logic(Chip),
 }
 
 #[derive(Debug)]
@@ -100,6 +119,12 @@ const MOVES: &[Value] = &[
     Value { label: "Turning", unit: "°/s", min: -360., max: 360., default: 0., live: true },
     Value { label: "Shaking", unit: "%", min: 0., max: 100., default: 0., live: true },
 ];
+/// Where the single line sensor's comparator switches. A screw on the real one.
+const THRESHOLD: &[Value] = &[Value { label: "Threshold", unit: "%", min: 5., max: 95., default: 50., live: true }];
+/// No width means no line, and a wide one is a crossing.
+const LINE_WIDTH: &[Value] = &[Value { label: "Line width", unit: "mm", min: 0., max: 90., default: 19., live: true }];
+/// White paper, unless it is changed.
+const REFLECTION: &[Value] = &[Value { label: "Reflection", unit: "%", min: 3., max: 100., default: 88., live: true }];
 const TWO: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 4, 0)];
 const THREE: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 1, 0), ("3", 2, 0)];
 const LEGGED: (f32, f32, f32, f32) = (-0.6, -2.6, 2.6, -0.5);
@@ -131,6 +156,8 @@ pub static SPECS: &[Spec] = &[
         m("White", &[], Device::Led { vf: 3.0, rgb: 0xf4f6ff }),
     ], None),
     spec!(Buzzer, "Buzzer", "Lights and sound", &[("+", 0, 0), ("-", 2, 0)], (-0.6, -3.2, 2.6, -0.4), &[], None),
+    spec!(LedStrip, "LED strip WS2812B", "Lights and sound", &[("GND", 0, 0), ("DIN", 1, 0), ("5V", 2, 0), ("DOUT", 3, 0)],
+        (-7., -7.4, 10., -0.5), &[], v("LEDs", "", 1., 144., 8., false)),
     spec!(Oled, "OLED display SSD1306", "Lights and sound", &[("GND", 0, 0), ("VCC", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0)],
         (-3.9, -9.4, 6.9, -0.5), &[
         m("Address 0x3C", &[], Device::I2c { address: 0x3c }),
@@ -149,9 +176,18 @@ pub static SPECS: &[Spec] = &[
         v("Light", "%", 0., 100., 50., true)),
     spec!(Ultrasonic, "Ultrasonic HC-SR04", "Inputs", &[("VCC", 0, 0), ("TRIG", 1, 0), ("ECHO", 2, 0), ("GND", 3, 0)],
         (-3.5, -6., 6.5, -0.5), &[], v("Distance", "cm", 2., 400., 60., true)),
+    spec!(LaserSensor, "Laser distance sensor VL53L0X", "Inputs",
+        &[("VIN", 0, 0), ("GND", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0), ("GPIO1", 4, 0), ("XSHUT", 5, 0)],
+        (-0.7, -5.4, 5.7, -0.5), &[], v("Distance", "mm", 20., 2500., 300., true)),
     spec!(MotionSensor, "Motion sensor MPU-6050", "Inputs",
         &[("VCC", 0, 0), ("GND", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0), ("XDA", 4, 0), ("XCL", 5, 0), ("AD0", 6, 0), ("INT", 7, 0)],
         (-0.7, -6.4, 7.7, -0.5), &[], v("Pitch", "°", -90., 90., 0., true)),
+    spec!(LineSensor, "Line sensor TCRT5000", "Inputs", &[("VCC", 0, 0), ("GND", 1, 0), ("DO", 2, 0), ("AO", 3, 0)],
+        (-0.6, -10., 3.6, -0.5), &[], v("Reflection", "%", 0., 100., 90., true)),
+    spec!(LineArray, "Line sensor array QTR-8A", "Inputs", &[
+        ("VCC", 0, 0), ("GND", 1, 0), ("LEDON", 2, 0), ("1", 3, 0), ("2", 4, 0), ("3", 5, 0), ("4", 6, 0), ("5", 7, 0), ("6", 8, 0),
+        ("7", 9, 0), ("8", 10, 0),
+    ], (-9.7, -5.6, 19.7, -0.5), &[], v("Line position", "mm", -45., 45., 0., true)),
     spec!(Npn, "NPN transistor", "Transistors", THREE, LEGGED, &[
         m("2N2222", &["E", "B", "C"], Device::Bjt { beta: 150., darlington: false }),
         m("BC547", &["C", "B", "E"], Device::Bjt { beta: 300., darlington: false }),
@@ -177,6 +213,18 @@ pub static SPECS: &[Spec] = &[
     spec!(PJfet, "P-channel JFET", "Transistors", THREE, LEGGED, &[
         m("2N5460", &["D", "S", "G"], Device::Jfet { idss: 0.003, vp: 2.0 }),
     ], None),
+    spec!(Regulator, "Voltage regulator", "Power", THREE, LEGGED, &[
+        m("L7805 5 V", &["IN", "GND", "OUT"], Device::Regulator { volts: 5., drop: 2., most: 35., amps: 1.5 }),
+        m("L7806 6 V", &["IN", "GND", "OUT"], Device::Regulator { volts: 6., drop: 2., most: 35., amps: 1.5 }),
+        m("LD1117V33 3.3 V", &["GND", "OUT", "IN"], Device::Regulator { volts: 3.3, drop: 1.1, most: 15., amps: 0.8 }),
+        m("LD1117V50 5 V", &["GND", "OUT", "IN"], Device::Regulator { volts: 5., drop: 1.1, most: 15., amps: 0.8 }),
+    ], None),
+    spec!(Relay, "Relay module", "Power",
+        &[("VCC", 0, 0), ("GND", 1, 0), ("IN", 2, 0), ("NC", -1, -10), ("COM", 1, -10), ("NO", 3, -10)],
+        (-2., -9.4, 4., -0.5), &[
+        m("On when IN is low", &[], Device::Relay { low: true }),
+        m("On when IN is high", &[], Device::Relay { low: false }),
+    ], None),
     spec!(DcMotor, "DC motor", "Motors", &[("+", 0, 0), ("-", 2, 0)], (-2., -6., 4., -0.6), &[], None),
     spec!(EncoderMotor, "DC motor with encoder", "Motors",
         &[("M+", 0, 0), ("M-", 1, 0), ("VCC", 2, 0), ("GND", 3, 0), ("A", 4, 0), ("B", 5, 0)], (-1., -7., 6., -0.6), &[], None),
@@ -184,13 +232,51 @@ pub static SPECS: &[Spec] = &[
         ("PWMA", 0, 0), ("AIN2", 1, 0), ("AIN1", 2, 0), ("STBY", 3, 0), ("BIN1", 4, 0), ("BIN2", 5, 0), ("PWMB", 6, 0), ("GND", 7, 0),
         ("VM", 0, 6), ("VCC", 1, 6), ("GND", 2, 6), ("AO1", 3, 6), ("AO2", 4, 6), ("BO2", 5, 6), ("BO1", 6, 6), ("GND", 7, 6),
     ], (-0.6, -0.6, 7.6, 6.6), &[], None),
+    spec!(Stepper, "Stepper motor NEMA 17", "Motors", &[("A+", 0, 0), ("A-", 1, 0), ("B+", 2, 0), ("B-", 3, 0)],
+        (-2.6, -9., 5.6, -0.6), &[], None),
+    spec!(StepperDriver, "Stepper driver", "Motors", &[
+        ("EN", 0, 0), ("MS1", 1, 0), ("MS2", 2, 0), ("MS3", 3, 0), ("RST", 4, 0), ("SLP", 5, 0), ("STEP", 6, 0), ("DIR", 7, 0),
+        ("VMOT", 0, 5), ("GND", 1, 5), ("2B", 2, 5), ("2A", 3, 5), ("1A", 4, 5), ("1B", 5, 5), ("VDD", 6, 5), ("GND", 7, 5),
+    ], (-0.6, -0.6, 7.6, 5.6), &[
+        m("A4988", &[], Device::Steps { least: 8., most: 35. }),
+        m("DRV8825", &["EN", "M0", "M1", "M2", "RST", "SLP", "STEP", "DIR", "VMOT", "GND", "B2", "B1", "A1", "A2", "FLT", "GND"],
+            Device::Steps { least: 8.2, most: 45. }),
+    ], None),
+    spec!(GearedStepper, "Stepper 28BYJ-48 with driver", "Motors",
+        &[("IN1", 0, 0), ("IN2", 1, 0), ("IN3", 2, 0), ("IN4", 3, 0), ("GND", 4, 0), ("VCC", 5, 0)], (-1., -11., 6., -0.6), &[], None),
     spec!(Servo, "Servo", "Motors", &[("GND", 0, 0), ("V+", 1, 0), ("SIG", 2, 0)], (-2., -7., 4., -0.8), &[], None),
     spec!(Esc, "ESC for brushless motor", "Motors",
         &[("BAT+", 0, 0), ("BAT-", 0, 2), ("U", 8, 0), ("V", 8, 1), ("W", 8, 2), ("SIG", 3, 5), ("GND", 4, 5)],
         (0.8, -1., 7.2, 3.6), &[], None),
     spec!(Brushless, "Brushless motor", "Motors", &[("U", 0, 0), ("V", 0, 1), ("W", 0, 2)], (1.2, -2.5, 8.2, 4.5), &[],
         v("Speed constant", "KV", 100., 3000., 1000., false)),
+    // Leg 1 is at the lower left, and they are numbered against the clock.
+    spec!(Gates, "Logic gates", "Logic", &[
+        ("1A", 0, 0), ("1B", 1, 0), ("1Y", 2, 0), ("2A", 3, 0), ("2B", 4, 0), ("2Y", 5, 0), ("GND", 6, 0),
+        ("3Y", 6, -3), ("3A", 5, -3), ("3B", 4, -3), ("4Y", 3, -3), ("4A", 2, -3), ("4B", 1, -3), ("VCC", 0, -3),
+    ], (-0.6, -3.3, 6.6, 0.3), &[
+        m("74HC00 NAND", &[], Device::Logic(Chip::hc(Function::Nand))),
+        m("74HC02 NOR", &["1Y", "1A", "1B", "2Y", "2A", "2B", "GND", "3A", "3B", "3Y", "4A", "4B", "4Y", "VCC"], Device::Logic(Chip::hc(Function::Nor))),
+        m("74HC04 NOT", INVERTER, Device::Logic(Chip::hc(Function::Not))),
+        m("74HC08 AND", &[], Device::Logic(Chip::hc(Function::And))),
+        m("74HC14 NOT, Schmitt trigger", INVERTER, Device::Logic(Chip { function: Function::Not, ttl: false, schmitt: true })),
+        m("74HC32 OR", &[], Device::Logic(Chip::hc(Function::Or))),
+        m("74HC86 XOR", &[], Device::Logic(Chip::hc(Function::Xor))),
+        m("74AHCT125 level shifter", &["1OE", "1A", "1Y", "2OE", "2A", "2Y", "GND", "3Y", "3A", "3OE", "4Y", "4A", "4OE", "VCC"],
+            Device::Logic(Chip { function: Function::Buffer, ttl: true, schmitt: false })),
+    ], None),
+    spec!(ShiftRegister, "Shift register", "Logic", &[
+        ("QB", 0, 0), ("QC", 1, 0), ("QD", 2, 0), ("QE", 3, 0), ("QF", 4, 0), ("QG", 5, 0), ("QH", 6, 0), ("GND", 7, 0),
+        ("QH'", 7, -3), ("SRCLR", 6, -3), ("SRCLK", 5, -3), ("RCLK", 4, -3), ("OE", 3, -3), ("SER", 2, -3), ("QA", 1, -3), ("VCC", 0, -3),
+    ], (-0.6, -3.3, 7.6, 0.3), &[
+        m("74HC595 with 8 outputs", &[], Device::Logic(Chip::hc(Function::ShiftOut))),
+        m("74HCT595 with 8 outputs, 5 V", &[], Device::Logic(Chip { function: Function::ShiftOut, ttl: true, schmitt: false })),
+        m("74HC165 with 8 inputs", &["SH/LD", "CLK", "E", "F", "G", "H", "QH'", "GND", "QH", "SER", "A", "B", "C", "D", "INH", "VCC"],
+            Device::Logic(Chip::hc(Function::ShiftIn))),
+    ], None),
 ];
+
+const INVERTER: &[&str] = &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A", "5Y", "5A", "6Y", "6A", "VCC"];
 
 impl Kind {
     pub fn spec(self) -> &'static Spec {
@@ -199,7 +285,13 @@ impl Kind {
 
     /// Live values beyond `Spec::value`, for parts with several.
     pub fn more(self) -> &'static [Value] {
-        if self == Kind::MotionSensor { MOVES } else { &[] }
+        match self {
+            Kind::MotionSensor => MOVES,
+            Kind::LineSensor => THRESHOLD,
+            Kind::LineArray => LINE_WIDTH,
+            Kind::LaserSensor => REFLECTION,
+            _ => &[],
+        }
     }
 
     pub fn columns(self) -> Option<i32> {
@@ -286,6 +378,17 @@ impl Part {
         let more = self.kind.more().iter().enumerate().map(|(i, v)| (*v, self.more.get(i).copied().unwrap_or(v.default)));
         let first = self.kind.spec().value.filter(|v| v.live).map(|v| (v, self.value));
         first.into_iter().chain(more).map(|(v, x)| (v, x.clamp(v.min, v.max))).collect()
+    }
+
+    /// How dark the ground is under each sensor of a line sensor array, 0 to 1.
+    /// They are 9.525 mm apart, and each sees a spot of about 6 mm.
+    pub fn darkness(&self) -> [f64; 8] {
+        let dial = |i: usize| self.dials().get(i).map_or(0., |d| d.1);
+        let (at, width) = (dial(0), dial(1));
+        std::array::from_fn(|i| {
+            let away = ((i as f64 - 3.5) * 9.525 - at).abs();
+            ((width / 2. - away) / 6. + 0.5).clamp(0., (width / 6.).min(1.))
+        })
     }
 
     /// Sets a dial by its position in `dials`, within its range.
@@ -712,6 +815,25 @@ mod tests {
                 let old = seen.entry(n.of(p.id, t)).or_insert(name.clone());
                 assert_eq!(*old, name, "{} shorts pads", b.id);
             }
+        }
+    }
+
+    #[test]
+    fn chips_sit_across_the_gap_of_a_breadboard() {
+        let b = &BOARDS[0];
+        for (kind, legs) in [(Kind::Gates, 14), (Kind::ShiftRegister, 16)] {
+            let mut c = Circuit::new(b);
+            c.parts.retain(|p| p.kind == Kind::Board);
+            let board = c.add(Kind::Breadboard, 0, 0);
+            let p = c.add(kind, 5, 10);
+            assert_eq!(c.part(p).unwrap().terminal_count(b), legs);
+            let n = c.nets(b);
+            let mut nets: Vec<usize> = (0..legs).map(|t| n.of(p, t)).collect();
+            let rows = |t: usize| (0..c.part(board).unwrap().terminal_count(b)).filter(|h| n.of(board, *h) == n.of(p, t)).count();
+            assert!((0..legs).all(|t| rows(t) == 5), "{kind:?}: a leg is in no hole");
+            nets.sort();
+            nets.dedup();
+            assert_eq!(nets.len(), legs, "{kind:?}: legs are joined");
         }
     }
 

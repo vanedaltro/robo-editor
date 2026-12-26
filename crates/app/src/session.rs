@@ -811,7 +811,11 @@ impl Workspace {
         match event {
             sim::Event::Line(line) => self.on_line(at, line),
             sim::Event::Started => {}
-            sim::Event::Pixel(gpio, rgb) => self.bench.pixel = Some((gpio, rgb)),
+            sim::Event::Pixel(gpio, rgb) => {
+                if self.project.as_ref().is_some_and(|p| matches!(p.board.led, solder_core::board::Led::Rgb(g) if g == gpio)) {
+                    self.bench.pixel = Some((gpio, rgb));
+                }
+            }
             sim::Event::Frame(frame) => {
                 self.live.take(Origin::Simulation, live::from_simulation(&frame), if crate::DEMO { Instant::now() } else { at });
                 for (part, message) in self.bench.show(at, frame) {

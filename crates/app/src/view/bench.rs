@@ -144,6 +144,8 @@ struct Live {
     /// What a display shows.
     screen: Option<Screen>,
     picture: Option<Arc<Picture>>,
+    /// The colours of an LED strip.
+    strip: Option<Arc<Vec<u32>>>,
 }
 
 const LEAD: u32 = 0xaab2b5;
@@ -160,7 +162,7 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
     match part.kind {
         Kind::Led | Kind::Capacitor | Kind::Button | Kind::Potentiometer | Kind::LightSensor | Kind::Buzzer
         | Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Ultrasonic
-        | Kind::Oled | Kind::MotionSensor | Kind::Tft => {
+        | Kind::Oled | Kind::MotionSensor | Kind::LaserSensor | Kind::Tft | Kind::Regulator | Kind::LineSensor | Kind::LineArray | Kind::LedStrip => {
             for (_, x, y) in part.kind.spec().terminals {
                 pen.line(&[(*x as f32, *y as f32), (*x as f32, *y as f32 - 0.9)], 0.16, lead);
             }
@@ -256,8 +258,8 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 }
             }
         }
-        Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet => {
-            if ["IRL", "IRF", "TIP", "NDP"].iter().any(|p| short.starts_with(p)) {
+        Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Regulator => {
+            if ["IRL", "IRF", "TIP", "NDP", "L78", "LD1"].iter().any(|p| short.starts_with(p)) {
                 pen.rect(-0.55, -3.9, 2.55, -2.4, 0.15, hex(0xb4bcc0));
                 pen.dot((1., -3.3), 0.4, hex(0x4a5257));
                 pen.rect(-0.6, -2.7, 2.6, -0.6, 0.1, hex(INK));
@@ -388,6 +390,35 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 }
             }
         }
+        Kind::LedStrip => {
+            let (l, t, r, b) = part.kind.spec().body;
+            let leds = part.value.round().max(1.) as usize;
+            let columns = solder_core::strip::columns(leds);
+            let rows = leds.div_ceil(columns);
+            pen.rect(l, t, r, b, 0.3, hex(INK));
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), *name);
+            }
+            let (x0, y0, wide, high) = (l + 0.4, t + 0.4, r - l - 0.8, b - t - 1.7);
+            let cell = (wide / columns as f32).min(high / rows as f32);
+            let (x0, y0) = (x0 + (wide - cell * columns as f32) / 2., y0 + (high - cell * rows as f32) / 2.);
+            for i in 0..leds {
+                let c = (x0 + ((i % columns) as f32 + 0.5) * cell, y0 + ((i / columns) as f32 + 0.5) * cell);
+                let half = cell * 0.36;
+                pen.rect(c.0 - half, c.1 - half, c.0 + half, c.1 + half, half * 0.3, hex(0xe4e6e3));
+                let rgb = live.strip.as_ref().and_then(|s| s.get(i)).copied().unwrap_or(0);
+                let most = [16, 8, 0].map(|s| (rgb >> s & 255) as f32).into_iter().fold(0., f32::max);
+                if most == 0. {
+                    pen.dot(c, half * 0.7, hex(0x8b9296));
+                } else {
+                    // A dim LED still looks lit to the eye, and its colour stays the same.
+                    let pure = [16, 8, 0].iter().fold(0, |all, s| all << 8 | ((rgb >> s & 255) as f32 * 255. / most) as u32);
+                    let light = (most / 255.).powf(0.45);
+                    pen.dot(c, half * 1.35, hex(pure).opacity(0.35 * light));
+                    pen.dot(c, half * 0.85, hex(pure).opacity(0.25 + 0.75 * light));
+                }
+            }
+        }
         Kind::Tft => {
             let (l, t, r, b) = part.kind.spec().body;
             pen.rect(l, t, r, b, 0.3, hex(0x23408f));
@@ -406,6 +437,159 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                     pen.rect(x1, y1, x2, y2, 0., hex(color).opacity(picture.brightness));
                 }
             }
+        }
+        Kind::Stepper | Kind::GearedStepper => {
+            let geared = part.kind == Kind::GearedStepper;
+            let (cx, cy, r) = if geared { (2.5, -8., 2.7) } else { (1.5, -5., 3.9) };
+            for (i, (name, x, _)) in part.kind.spec().terminals.iter().enumerate() {
+                let c = if geared { [0x4aa8ff, 0xb98cf0, 0xe8b93c, 0xe88a3c, 0x15181a, 0xe5534b][i] } else { [0x15181a, 0x58c27d, 0xe5534b, 0x4aa8ff][i] };
+                pen.line(&[(*x as f32, 0.), (*x as f32, -1.2)], 0.28, hex(c));
+                if !geared {
+                    pen.text((*x as f32 + 0.05, -0.85), 0.42, white(), *name);
+                }
+            }
+            if geared {
+                pen.rect(-1., -5.2, 6., -0.6, 0.2, hex(0x1f6b45));
+                pen.rect(0.4, -3.6, 4.6, -2.2, 0.1, hex(INK));
+                pen.text((2.5, -2.9), 0.5, hex(0xc7d3d9), "ULN2003");
+                for (name, x, _) in part.kind.spec().terminals {
+                    pen.text((*x as f32, -1.05), 0.42, white(), *name);
+                }
+                pen.rect(1.3, -5.4, 3.7, -4.2, 0.1, white());
+                pen.rect(-1., -8.7, 6., -7.3, 0.6, hex(0x9aa4a9));
+            } else {
+                pen.rect(cx - 4.1, cy - 4., cx + 4.1, cy + 3.9, 0.7, hex(INK));
+                for (x, y) in [(-3.2, -3.1), (3.2, -3.1), (-3.2, 3.), (3.2, 3.)] {
+                    pen.dot((cx + x, cy + y), 0.35, hex(0x8d979c));
+                }
+            }
+            pen.dot((cx, cy), if geared { r } else { 2.7 }, hex(0x9aa4a9));
+            pen.dot((cx, cy), if geared { r - 0.3 } else { 2.4 }, hex(0xc3cbcf));
+            // A pointer on the shaft, since single steps matter.
+            let a = (s.angle % 360. - 90.).to_radians();
+            pen.line(&[(cx, cy), (cx + a.cos() * 2.1, cy + a.sin() * 2.1)], 0.45, hex(0xe88a3c));
+            pen.dot((cx, cy), 0.6, hex(0x59636a));
+        }
+        Kind::StepperDriver => {
+            pen.rect(-0.6, -0.6, 7.6, 5.6, 0.25, hex(if part.model == 0 { 0xa8322d } else { 0x5b3a91 }));
+            pen.rect(2.2, 1.5, 4.8, 3.5, 0.1, hex(INK));
+            pen.text((3.5, 2.5), 0.5, white(), model.to_string());
+            pen.dot((6.2, 2.5), 0.55, hex(0xc3cbcf));
+            pen.dot((1., 2.5), 0.25, hex(0x4dff6a).opacity(if level > 0. { 1. } else { 0.25 }));
+            for (t, (_, x, y)) in part.kind.spec().terminals.iter().enumerate() {
+                let (x, y) = (*x as f32, *y as f32);
+                pen.dot((x, y), 0.28, pcb::gold());
+                pen.dot((x, y), 0.14, hex(INK));
+                pen.text((x, if y < 3. { 0.7 } else { 4.3 }), 0.36, white(), part.terminal_name(t, board));
+            }
+        }
+        Kind::Gates | Kind::ShiftRegister => {
+            let legs = part.kind.spec().terminals;
+            let right = legs.iter().map(|l| l.1).max().unwrap_or(0) as f32;
+            for (_, x, y) in legs {
+                let (x, y) = (*x as f32, *y as f32);
+                pen.line(&[(x, y), (x, if y < 0. { -2.6 } else { -0.4 })], 0.3, hex(LEAD));
+            }
+            pen.rect(-0.5, -2.75, right + 0.5, -0.25, 0.1, hex(INK));
+            // Leg 1 is to the lower left of the notch.
+            pen.dot((-0.25, -1.5), 0.22, hex(0x4a5257));
+            pen.dot((-0.25, -1.), 0.09, hex(0x8d979c));
+            pen.text((right / 2., -1.5), 0.6, white(), short);
+            for (t, (_, x, y)) in legs.iter().enumerate() {
+                pen.text((*x as f32, if *y < 0 { -2.4 } else { -0.6 }), 0.3, hex(0xe8b93c), part.terminal_name(t, board));
+            }
+            if part.kind == Kind::ShiftRegister && live.running && s.volts > 1.8 {
+                // Its byte, from A at the left.
+                for i in 0..8 {
+                    let lit = s.angle as u8 >> i & 1 == 1;
+                    pen.dot((right / 2. - 1.4 + i as f32 * 0.4, -1.02), 0.13, hex(0xff4a3d).opacity(if lit { 1. } else { 0.25 }));
+                }
+            }
+        }
+        Kind::Relay => {
+            let on = level > 0.;
+            for (i, x) in [-1., 1., 3.].into_iter().enumerate() {
+                pen.line(&[(x, -10.), (x, -9.)], 0.3, hex([0x4a5257, 0xe5534b, 0xe88a3c][i]));
+            }
+            for (i, c) in [0xe5534b, 0x15181a, 0x4aa8ff].into_iter().enumerate() {
+                pen.line(&[(i as f32, 0.), (i as f32, -0.9)], 0.28, hex(c));
+            }
+            pen.rect(-2., -9.4, 4., -0.6, 0.2, hex(0x16624a));
+            pen.rect(-1.9, -9.3, 3.9, -7.9, 0.1, hex(0x2f6fd6));
+            for (name, x, y) in part.kind.spec().terminals {
+                let (x, up) = (*x as f32, *y < 0);
+                if up {
+                    pen.dot((x, -8.6), 0.45, hex(0xc3cbcf));
+                    pen.line(&[(x - 0.3, -8.6), (x + 0.3, -8.6)], 0.12, hex(INK));
+                }
+                pen.text((x, if up { -7.45 } else { -1.05 }), 0.5, white(), *name);
+            }
+            pen.rect(-1.5, -7., 3.5, -2.8, 0.15, hex(0x2456a8));
+            pen.text((1., -3.4), 0.5, hex(0xc7d3d9), "10 A  5 V");
+            // Its contacts, as they are now.
+            let ink = white().opacity(0.9);
+            for x in [-0.6, 2.6] {
+                pen.dot((x, -6.1), 0.22, ink);
+            }
+            pen.dot((1., -4.5), 0.22, ink);
+            pen.line(&[(1., -4.5), (if on { 2.6 } else { -0.6 }, -6.1)], 0.18, ink);
+            for (x, lit, c) in [(-1.2, live.running && s.volts > 2., 0xff4a3d), (3.2, on, 0x4dff6a)] {
+                pen.dot((x, -1.9), 0.32, hex(c).opacity(if lit { 1. } else { 0.25 }));
+            }
+        }
+        Kind::LineSensor => {
+            let white_share = (part.value as f32 / 100.).clamp(0., 1.);
+            let shade = 0.08 + 0.84 * white_share;
+            // The ground it looks at, beyond its end.
+            pen.rect(-0.6, -10., 3.6, -8.6, 0.1, gpui::hsla(0., 0., shade, 1.));
+            pen.rect(-0.3, -8.9, 3.3, -0.6, 0.2, hex(0x1f63a8));
+            pen.rect(0.2, -8.8, 2.8, -7.2, 0.1, hex(INK));
+            pen.dot((0.9, -8.), 0.45, hex(0x8fb8ff));
+            pen.dot((2.1, -8.), 0.45, hex(0x3a4146));
+            pen.rect(0.4, -5.9, 2.6, -4.1, 0.1, hex(0x2f6fd6));
+            let a = (part.dials().get(1).map_or(50., |d| d.1) as f32 / 100. * 270. - 225.).to_radians();
+            pen.dot((1.5, -5.), 0.7, hex(0xd7dde0));
+            pen.line(&[(1.5 - a.cos() * 0.55, -5. - a.sin() * 0.55), (1.5 + a.cos() * 0.55, -5. + a.sin() * 0.55)], 0.18, hex(INK));
+            for (x, lit, c) in [(0.6, live.running && s.volts > 2.5, 0xff4a3d), (2.4, level > 0., 0x4dff6a)] {
+                pen.dot((x, -2.6), 0.3, hex(c).opacity(if lit { 1. } else { 0.25 }));
+            }
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), *name);
+            }
+        }
+        Kind::LineArray => {
+            let (l, t, r, b) = part.kind.spec().body;
+            // Light ground with the line on it, seen past the board's edge.
+            let dial = |i: usize| part.dials().get(i).map_or(0., |d| d.1 as f32 / 2.54);
+            let (at, half) = (5. + dial(0), dial(1) / 2.);
+            pen.rect(l, t, r, t + 1.4, 0.1, hex(0xe9e6dc));
+            let (x0, x1) = ((at - half).max(l), (at + half).min(r));
+            if x1 > x0 {
+                pen.rect(x0, t, x1, t + 1.4, 0., hex(INK));
+            }
+            pen.rect(l, t + 1.1, r, b, 0.2, hex(0x1d5c3f));
+            for (i, dark) in part.darkness().into_iter().enumerate() {
+                let x = 5. + (i as f32 - 3.5) * 3.75;
+                pen.rect(x - 0.9, t + 1.4, x + 0.9, t + 2.7, 0.1, hex(INK));
+                pen.dot((x - 0.4, t + 2.05), 0.3, if level > 0. { hex(0xd98bff) } else { hex(0x4a5257) });
+                pen.dot((x + 0.4, t + 2.05), 0.3, gpui::hsla(0., 0., 0.85 - 0.75 * dark as f32, 1.));
+                pen.text((x, t + 3.2), 0.5, white(), (i + 1).to_string());
+            }
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), if *name == "LEDON" { "LED" } else { *name });
+            }
+        }
+        Kind::LaserSensor => {
+            pen.rect(-0.7, -5.4, 5.7, -0.5, 0.2, hex(0x2b3f7a));
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), match *name { "GPIO1" => "INT", "XSHUT" => "XSH", n => n });
+            }
+            // The two windows of the chip, one for the light that leaves and one for the echo.
+            pen.rect(1.1, -4.6, 3.9, -3.2, 0.1, hex(INK));
+            pen.dot((1.7, -3.9), 0.28, if level >= 1. { hex(0xd98bff) } else { hex(0x4a5257) });
+            pen.dot((3.2, -3.9), 0.42, hex(0x4a5257));
+            let distance = part.dials().first().map_or(0., |d| d.1);
+            pen.text((2.5, -2.3), 0.6, white(), format!("{distance:.0} mm"));
         }
         Kind::MotionSensor => {
             pen.rect(-0.7, -6.4, 7.7, -0.5, 0.2, hex(0x1f4f9a));
@@ -497,6 +681,7 @@ fn live_of(b: &Bench, p: &Part) -> Live {
         running: b.frame.is_some(),
         screen: b.frame.as_ref().and_then(|f| f.screens.get(&p.id)).cloned(),
         picture: b.frame.as_ref().and_then(|f| f.pictures.get(&p.id)).cloned(),
+        strip: b.frame.as_ref().and_then(|f| f.strips.get(&p.id)).cloned(),
     }
 }
 

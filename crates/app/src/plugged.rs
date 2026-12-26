@@ -258,7 +258,8 @@ fn add_part(c: &mut Circuit, kind: Kind, address: u8, pins: Option<(u8, u8)>, bo
         c.part_mut(id).unwrap().model = ix;
     }
     let Some((sda, scl)) = pins else { return id };
-    let mut wires = vec![("VCC", "3V3".to_string()), ("GND", "GND".into()), ("SDA", format!("GPIO{sda}")), ("SCL", format!("GPIO{scl}"))];
+    let supply = if kind == Kind::LaserSensor { "VIN" } else { "VCC" };
+    let mut wires = vec![(supply, "3V3".to_string()), ("GND", "GND".into()), ("SDA", format!("GPIO{sda}")), ("SCL", format!("GPIO{scl}"))];
     if kind == Kind::MotionSensor && address == 0x69 {
         wires.push(("AD0", "3V3".into()));
     }
@@ -714,7 +715,7 @@ mod tests {
     #[test]
     fn a_found_part_lands_in_the_circuit_wired_as_it_answered() {
         for board in BOARDS {
-            for (kind, address) in [(Kind::Oled, 0x3C), (Kind::Oled, 0x3D), (Kind::MotionSensor, 0x68), (Kind::MotionSensor, 0x69)] {
+            for (kind, address) in [(Kind::Oled, 0x3C), (Kind::Oled, 0x3D), (Kind::MotionSensor, 0x68), (Kind::MotionSensor, 0x69), (Kind::LaserSensor, 0x29)] {
                 let (mut c, pins) = (Circuit::new(board), board.default_i2c());
                 assert_eq!(in_circuit(&c, kind, address, board), None);
                 let id = add_part(&mut c, kind, address, Some(pins), board);
@@ -724,7 +725,7 @@ mod tests {
                 let pads = check::pads(&c, &nets, board);
                 let leg = |name| nets.of(id, new.terminal(name, board).unwrap());
                 assert_eq!((Some(leg("SDA")), Some(leg("SCL"))), (pads.gpio.get(&pins.0).copied(), pads.gpio.get(&pins.1).copied()));
-                assert_eq!((Some(leg("VCC")), Some(leg("GND"))), (pads.v3, pads.gnd));
+                assert_eq!((Some(leg(if kind == Kind::LaserSensor { "VIN" } else { "VCC" })), Some(leg("GND"))), (pads.v3, pads.gnd));
                 let b = new.bounds(board);
                 assert!(c.parts.iter().filter(|p| p.id != id).all(|p| p.bounds(board).2 < b.0), "nothing lies under it");
             }

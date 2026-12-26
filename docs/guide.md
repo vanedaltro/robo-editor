@@ -169,7 +169,7 @@ It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on ma
 - `Preferences` and `EEPROM` keep their values in the project's `.solder/sim` folder, so they outlast a restart. Delete `sketch.flash` there to start empty.
 - Not simulated: suspending tasks, sleep, Bluetooth, SD cards and file systems. Sketches that use them do not compile in the simulator.
 - Keep times in `unsigned long`, as Arduino's examples do. In the simulator, a sketch that keeps `micros()` in a `uint32_t` goes wrong after 71 minutes, and `millis()` after 49 days. On a board both are right.
-- `Wire` and `SPI` reach the displays and motion sensors in the circuit.
+- `Wire` and `SPI` reach the displays, motion sensors and laser distance sensors in the circuit.
 - WiFi always connects.
 - Most ordinary Arduino libraries work, see below.
 - Memory limits, exact timing, brownouts and electrical noise are not modelled. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
@@ -186,12 +186,60 @@ The simulator compiles the real source of the libraries that your sketch include
 
 The first run takes longer, up to a minute with a big library. After that only what you change is compiled again.
 
-These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. VL53L0X compiles, but there is no such sensor for the circuit yet. FastLED does not compile, because it talks to parts of the chip that Solder does not simulate.
+These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, FastLED, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. So were the VL53L0X libraries of Pololu and Adafruit, with the sensor in the circuit.
 
 - A library that writes to the pins' registers works, but the circuit only sees the result at its next call of an Arduino function. Very short pulses made that way are lost, and Solder says so once.
-- LED strips are not in the circuit yet. NeoPixel shows its first LED if the pin is the board's own colour LED.
 - `build_flags` in `platformio.ini` are not used.
 - A library runs on your computer with your rights, just like your sketch.
+
+### Relays, voltage regulators and line sensors
+
+- **Relay module:** on with a low or a high signal, chosen as its model. Its contacts switch a circuit of their own. The coil needs 5 V. Solder warns when a 5 V module that is on with a low signal gets 3.3 V, because some of them then never switch off.
+- **Voltage regulator:** L7805, L7806 and LD1117V33 and V50. It needs a higher voltage at its input, gives only so much current, and turns the rest into heat. Solder tells you when one of these is too much. It keeps working in the simulation where a hot one would switch itself off.
+- **Line sensor TCRT5000:** DO is low over a light surface and high over a dark one, and AO rises with darkness. "Reflection" is the ground below it, and "Threshold" the screw on the board.
+- **Line sensor array QTR-8A:** eight analog outputs that rise with darkness. Move the line with "Line position", or change its width: 0 for no line, 90 mm for a crossing. LEDON low switches its lights off.
+
+Power line sensors from 3V3, since their outputs reach as high as their supply.
+
+### Stepper motors
+
+- **NEMA 17** needs a stepper driver, an A4988 or DRV8825, with its own supply at VMOT. One coil goes to 1A and 1B, the other to 2A and 2B. MS1 to MS3 choose smaller steps, as on the real boards. Solder tells you what a driver is missing: RST left open, a sleeping DRV8825, too little voltage or no capacitor.
+- **28BYJ-48** comes with its ULN2003 driver on IN1 to IN4. A turn of its shaft is 2048 full steps. The Stepper and AccelStepper libraries want its pins in the order IN1, IN3, IN2, IN4.
+
+The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too. Wire STEP, DIR and IN1 to IN4 straight to pins of the ESP32: the simulator does not follow them through other parts.
+
+### LED strips
+
+**LED strip WS2812B** ("NeoPixel") has 1 to 144 LEDs. Wire DIN to any output pin, 5V to 5 V and GND to GND. To make a chain, join DOUT of one strip to DIN of the next, which then shows the colours that are left over, as real strips do.
+
+- The NeoPixel and FastLED libraries work, and so does `rgbLedWrite`. The demo on the web page has NeoPixel only.
+- Each LED takes up to 60 mA when it is white. Solder counts this from the colours and warns when the USB supply is too weak.
+- Real strips officially want a signal of 3.5 V, and the ESP32 gives 3.3 V. That works with most strips. If yours flickers, use the level shifter 74AHCT125, which is under Logic.
+- Not simulated: other kinds, such as SK6812 with white LEDs or APA102 with a clock line, and the voltage that long strips lose on the way.
+
+### Logic chips
+
+Chips in DIP cases sit across the middle gap of the breadboard. Leg 1 is at the lower left, next to the notch, and the legs have the names of the datasheet.
+
+- **Shift register 74HC595** gives eight outputs for three pins. Wire SER, SRCLK and RCLK to your sketch, OE to GND and SRCLR to VCC. `shiftOut` works, and so does the SPI hardware. For more outputs, wire QH' to SER of the next one and join their clocks. PWM on OE dims all outputs.
+- **Shift register 74HC165** reads eight inputs with three pins: QH, CLK and SH/LD. Take SH/LD low and high again, then read. INH belongs on GND. For more inputs, wire QH of one to SER of the next. H comes out first, and it is there before the first clock. `shiftIn` makes a clock first and reads then, so it misses H, on a real board too: take CLK high before SH/LD goes high, or read the bits yourself.
+- **Logic gates:** 74HC00 (NAND), 02 (NOR), 08 (AND), 32 (OR), 86 (XOR), 04 and 14 (NOT). The 74HC14 has a Schmitt trigger, for slow signals such as that of a button with a capacitor.
+- **Level shifter 74AHCT125:** lifts four 3.3 V signals to 5 V. Each channel is on while its OE is low.
+
+Power HC chips from 3V3. At 5 V they want 3.5 V for a high level, which an ESP32 does not promise; use the 74HCT595 or 74AHCT125 there, and never let a 5 V output reach a pin of the ESP32. Solder warns about both, about inputs that nothing holds at a level, and about outputs that give too much current.
+
+Shift registers follow every edge of the sketch. Everything else follows in steps of a hundredth of a second, so you see no delay of a gate, and an RC oscillator only if it is slow. Gates that feed back into themselves without rest get a warning instead. A shift register hears a pin that is wired to it directly or through gates, not through a resistor. After power-on a real 74HC595 shows anything; here it starts with zeros.
+
+### Laser distance sensors
+
+The VL53L0X measures how far away something is, in millimetres. "Distance" and "Reflection" are what stands in front of it, and you change both while the sketch runs: 88 % is white paper, 17 % a dark grey.
+
+- **Wiring:** VIN to 3V3, GND to GND, and SDA and SCL as for any I2C part. The board pulls both lines up to VIN, so do not power it from 5 V.
+- **Reach:** about 1.2 m, or 0.8 m for the dark grey. The long range settings of the libraries reach 2.2 m. Beyond that the sensor says 8190.
+- **Time:** a measurement takes as long as the timing budget that the sketch sets, 33 ms at first. Single, continuous and timed measurements work.
+- **Several sensors on one bus:** all start at address 0x29. Wire XSHUT of each to its own GPIO. Hold them off with LOW, then let one after the other go on and give it its address with `setAddress`. A sensor that goes off forgets its address. Solder tells you when two answer at once.
+
+Readings are exact: the simulated sensor has no noise, does not see sunlight or a window in front of it, and measures well below 3 cm where a real one does not. The strength of the signal is only a rough guide. Its interrupt pin, GPIO1, is not simulated. Adafruit's `readRange` and `rangingTest` only look 200 times for a result, so with a long timing budget, as in the library's high accuracy setting, they give up with an error. In the simulator that is after about 130 ms, or 35 ms with the bus at 400 kHz. `startRange` and `isRangeComplete` wait as long as it takes.
 
 ### Displays and motion sensors
 

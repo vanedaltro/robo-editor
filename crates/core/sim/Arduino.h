@@ -27,9 +27,11 @@
 #include "pgmspace.h"
 
 // Some computers have these only in std, and <cmath> takes away the ones of C.
+#ifdef __cplusplus
 using std::isfinite;
 using std::isinf;
 using std::isnan;
+#endif
 
 typedef uint8_t byte;
 typedef bool boolean;
@@ -506,6 +508,8 @@ unsigned long pulseIn(int pin, int state, unsigned long timeout = 1000000);
 void tone(int pin, unsigned hz, unsigned long ms = 0);
 void noTone(int pin);
 void neopixelWrite(int pin, int r, int g, int b);
+// Sends bytes to a chain of addressable LEDs.
+void solderShow(int pin, const uint8_t *data, int n);
 inline void rgbLedWrite(int pin, int r, int g, int b) { neopixelWrite(pin, r, g, b); }
 
 // Core 3 addresses PWM by pin, core 2 by channel. Both work here.
@@ -599,6 +603,20 @@ struct SolderRegisters {
   } out_w1ts{0}, out_w1tc{1}, in{2}, out1_w1ts{4}, out1_w1tc{5}, in1{6};
 };
 extern SolderRegisters GPIO;
+// Their addresses, which libraries name even when they send their pulses another way.
+#define GPIO_OUT_REG 0x3FF44004
+#define GPIO_OUT_W1TS_REG 0x3FF44008
+#define GPIO_OUT_W1TC_REG 0x3FF4400C
+#define GPIO_OUT1_REG 0x3FF44010
+#define GPIO_OUT1_W1TS_REG 0x3FF44014
+#define GPIO_OUT1_W1TC_REG 0x3FF44018
+#if CONFIG_IDF_TARGET_ESP32S3
+#define SOC_GPIO_VALID_OUTPUT_GPIO_MASK 0x1FFFFFC3FFFFFULL
+#elif CONFIG_IDF_TARGET_ESP32C3
+#define SOC_GPIO_VALID_OUTPUT_GPIO_MASK 0x3FFFFFULL
+#else
+#define SOC_GPIO_VALID_OUTPUT_GPIO_MASK 0x30EFFFFFFULL
+#endif
 
 struct EspClass {
   [[noreturn]] void restart();

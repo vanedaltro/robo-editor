@@ -112,6 +112,9 @@ pub(super) struct Recorder {
     /// What the pins do at `now`, for the engine.
     pins: BTreeMap<u8, Pin>,
     now: Option<Ns>,
+    /// The pins of which the engine needs every edge, and how they have been played for it.
+    listened: u64,
+    motors: (BTreeMap<u8, Line>, Option<Ns>),
     /// The last voltage of each analog channel.
     volts: Vec<Option<(Ns, f64)>>,
 }
@@ -122,14 +125,15 @@ const fn drive(high: bool) -> Pin {
 
 impl Recorder {
     pub fn new(shown: Arc<Shown>) -> Self {
-        Self { shown, reports: Arc::default(), number: 0, points: Vec::new(), lines: BTreeMap::new(), pins: BTreeMap::new(), now: None, volts: Vec::new() }
+        Self { shown, reports: Arc::default(), number: 0, points: Vec::new(), lines: BTreeMap::new(), pins: BTreeMap::new(), now: None, listened: 0, motors: Default::default(), volts: Vec::new() }
     }
 
     /// Takes over the user's choice of points. Returns whether it changed.
     pub fn choose(&mut self, world: &mut dyn Engine) -> bool {
+        let heard = std::mem::replace(&mut self.listened, world.listens());
         let points = self.shown.points.lock().unwrap();
         if points.0 == self.number {
-            return false;
+            return self.listened != heard;
         }
         (self.number, self.points) = points.clone();
         drop(points);
@@ -145,12 +149,13 @@ impl Recorder {
             Point::Level(gpio) => 1u64.checked_shl(*gpio as u32).unwrap_or(0),
             Point::Volts(_) => u64::MAX,
         });
-        format!("{} {mask:x}", self.number)
+        format!("{} {:x} {:x}", self.number, mask | self.listened, self.listened)
     }
 
     /// The sketch starts over, and its clock with it.
     pub fn restart(&mut self) {
         self.forget();
+        self.motors = Default::default();
         self.reports.lock().unwrap().clear();
         if let Some(mut c) = self.shown.capture(self.number) {
             c.clear();
@@ -174,6 +179,7 @@ impl Recorder {
     /// Records what the sketch reported since the last call.
     pub fn feed(&mut self, world: &mut dyn Engine) {
         let reports = std::mem::take(&mut *self.reports.lock().unwrap());
+        self.follow(&reports, world);
         if self.points.is_empty() {
             return;
         }
@@ -191,7 +197,7 @@ impl Recorder {
                 continue;
             }
             for (at, gpio, state) in r.changes {
-                self.change(at, gpio, state, &mut edges, &mut changes);
+                change(&mut self.lines, at, gpio, state, &mut edges, &mut changes);
             }
             for (gpio, line) in &mut self.lines {
                 line.play(*gpio, r.until, &mut edges, &mut changes);
@@ -243,9 +249,37 @@ impl Recorder {
         capture.commit(until);
     }
 
-    fn change(&mut self, at: Ns, gpio: u8, state: State, edges: &mut Vec<Edge>, out: &mut Vec<Change>) {
-        let known = self.lines.contains_key(&gpio);
-        let line = self.lines.entry(gpio).or_insert(Line { level: false, pwm: None });
+    /// Tells the engine every edge it needs. The order they answer does not matter here.
+    fn follow(&mut self, reports: &[Report], world: &mut dyn Engine) {
+        if self.listened == 0 {
+            self.motors = Default::default();
+            return;
+        }
+        let (lines, now) = &mut self.motors;
+        let (mut changes, mut edges) = (Vec::new(), Vec::new());
+        let start = *now;
+        for r in reports {
+            for (at, gpio, state) in r.changes.iter().filter(|c| self.listened >> c.1 & 1 == 1) {
+                change(lines, *at, *gpio, *state, &mut edges, &mut changes);
+            }
+            for (gpio, line) in lines.iter_mut() {
+                line.play(*gpio, r.until, &mut edges, &mut changes);
+            }
+            *now = Some(r.until);
+        }
+        let Some(until) = *now else { return };
+        let start = start.or(changes.first().map(|c| c.at)).unwrap_or(until);
+        changes.sort_by_key(|c| c.at);
+        let seconds = |at: Ns| (at - start).max(0) as f64 * 1e-9;
+        let list: Vec<_> = changes.iter().map(|c| (seconds(c.at), c.gpio, c.pin)).collect();
+        world.follow(&list, seconds(until));
+    }
+}
+
+fn change(lines: &mut BTreeMap<u8, Line>, at: Ns, gpio: u8, state: State, edges: &mut Vec<Edge>, out: &mut Vec<Change>) {
+    {
+        let known = lines.contains_key(&gpio);
+        let line = lines.entry(gpio).or_insert(Line { level: false, pwm: None });
         line.play(gpio, at, edges, out);
         let (level, pin) = match state {
             State::Pwm { duty, hz } => {

@@ -4,6 +4,7 @@
 //! All times are in nanoseconds since the start.
 
 use crate::engine::{Pin, Sensed};
+use crate::logic::Answer;
 use std::collections::{BTreeMap, VecDeque};
 
 /// More changes in one step than any scope can show.
@@ -55,7 +56,7 @@ impl PinState {
     pub fn read(&self) -> bool {
         if self.driven() { self.latch } else { self.level }
     }
-    fn show(&self) -> Pin {
+    pub fn show(&self) -> Pin {
         if self.pwm {
             return Pin::Drive { duty: (f64::from(self.duty) / (1u64 << self.bits.clamp(0, 31)) as f64).min(1.), hz: self.hz };
         }
@@ -126,6 +127,14 @@ struct Echo {
     pulse: Option<(i64, i64, bool)>,
 }
 
+/// A shift register with inputs: what it is told by the engine, what it has taken from its
+/// inputs, and how many bits of that are out.
+struct Shifter {
+    answer: Answer,
+    taken: String,
+    out: usize,
+}
+
 struct Tone {
     pin: u8,
     hz: u32,
@@ -141,6 +150,7 @@ pub struct Hardware {
     pub pwm_hz: i32,
     encoders: Vec<Encoder>,
     echoes: Vec<Echo>,
+    shifters: Vec<Shifter>,
     tones: VecDeque<Tone>,
     /// The pin that plays until then, if the tone has an end.
     playing: Option<u8>,
@@ -152,7 +162,7 @@ pub struct Hardware {
     from: i64,
     to: i64,
     pub changes: Vec<(f64, u8, Pin)>,
-    pub pixels: Vec<(u8, [u8; 3])>,
+    pub pixels: Vec<(u8, Vec<u8>)>,
 }
 
 pub fn valid(pin: i64) -> Option<usize> {
@@ -167,7 +177,7 @@ impl Hardware {
         };
         Self {
             pins: vec![pin; 64], channels: vec![Channel { hz: 5000., bits: 8, ..Channel::default() }; 16], analog_bits: 12, pwm_bits: 8, pwm_hz: 1000, encoders: Vec::new(),
-            echoes: Vec::new(), tones: VecDeque::new(), playing: None, tone_end: 0, raised: 0, next: i64::MAX, from: 0, to: 0, changes: Vec::new(), pixels: Vec::new(),
+            echoes: Vec::new(), shifters: Vec::new(), tones: VecDeque::new(), playing: None, tone_end: 0, raised: 0, next: i64::MAX, from: 0, to: 0, changes: Vec::new(), pixels: Vec::new(),
         }
     }
 
@@ -179,7 +189,7 @@ impl Hardware {
     pub fn reset(&mut self, now: i64) {
         let old = std::mem::replace(self, Self::new());
         (self.from, self.to, self.changes, self.pixels, self.encoders) = (old.from, old.to, old.changes, old.pixels, old.encoders);
-        self.echoes = old.echoes;
+        (self.echoes, self.shifters) = (old.echoes, old.shifters);
         for (i, (p, o)) in self.pins.iter_mut().zip(old.pins).enumerate() {
             (p.level, p.mv, p.sensed, p.moved) = (o.level, o.mv, o.sensed, o.moved);
             if o.shown.is_some_and(|s| s != Pin::Input) {
@@ -203,7 +213,8 @@ impl Hardware {
                 continue;
             }
             (p.mv, p.sensed, p.fresh) = (mv, true, false);
-            let held = p.driven() || p.pwm || self.echoes.iter().any(|e| e.pin == *pin) || self.encoders.iter().any(|e| e.a == *pin || e.b == *pin);
+            let held = p.driven() || p.pwm || self.echoes.iter().any(|e| e.pin == *pin) || self.encoders.iter().any(|e| e.a == *pin || e.b == *pin)
+                || sensed.answers.iter().any(|a| a.data == *pin);
             // Schmitt trigger: between the thresholds the old level stands.
             if !held && !(1000..=2000).contains(&mv) {
                 self.edge(*pin, mv > 2000, from);
@@ -237,6 +248,16 @@ impl Hardware {
                 e.length = 0;
             }
         }
+        let mut old = std::mem::take(&mut self.shifters);
+        for a in &sensed.answers {
+            let kept = old.iter().position(|s| s.answer.data == a.data).map(|i| old.swap_remove(i));
+            let (mut taken, mut out) = kept.map_or((a.bits.clone(), 0), |s| (s.taken, s.out));
+            if !self.high(Some(a.load)) {
+                (taken, out) = (a.bits.clone(), 0);
+            }
+            self.shifters.push(Shifter { answer: a.clone(), taken, out });
+        }
+        self.show_shifters(from);
         self.plan();
     }
 
@@ -274,6 +295,29 @@ impl Hardware {
                 self.music(at);
             }
             self.plan();
+        }
+    }
+
+    fn high(&self, pin: Option<u8>) -> bool {
+        pin.and_then(|p| self.pins.get(p as usize)).is_some_and(PinState::read)
+    }
+    /// The sketch moves a pin.
+    fn move_shifters(&mut self, pin: u8, rose: bool, at: i64) {
+        let mut all = std::mem::take(&mut self.shifters);
+        for Shifter { answer: a, taken, out } in &mut all {
+            if a.load == pin && !rose {
+                (*taken, *out) = (a.bits.clone(), 0);
+            } else if rose && self.high(Some(a.load)) && [(a.clock, a.inhibit), (a.inhibit, a.clock)].iter().any(|(moved, other)| *moved == Some(pin) && !self.high(*other)) {
+                *out += 1;
+            }
+        }
+        self.shifters = all;
+        self.show_shifters(at);
+    }
+    fn show_shifters(&mut self, at: i64) {
+        let levels: Vec<(u8, bool)> = self.shifters.iter().map(|s| (s.answer.data, s.taken.as_bytes().get(s.out.min(s.taken.len() - 1)) == Some(&b'1'))).collect();
+        for (pin, level) in levels.into_iter().filter(|l| l.0 < 64) {
+            self.edge(pin, level, at);
         }
     }
 
@@ -352,6 +396,9 @@ impl Hardware {
             }
         }
         self.note(pin, now);
+        if !self.shifters.is_empty() {
+            self.move_shifters(pin as u8, high, now);
+        }
     }
 
     pub fn drive(&mut self, pin: usize, duty: u32, hz: f64, bits: i32, now: i64) {
