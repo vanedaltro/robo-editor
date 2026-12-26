@@ -156,8 +156,11 @@ footer p:last-child a + a { margin-left: 1.25rem; }
   .terminal img { order: 2; }
   .bench { top: 3.6rem; z-index: 1; order: -1; background: #0a100d; padding-block: .6rem; }
 }
-@media (max-width: 38rem) {
+nav a { white-space: nowrap; }
+@media (max-width: 64rem) {
   nav:not(.langs) a:not(:last-child) { display: none; }
+}
+@media (max-width: 38rem) {
   .pairs, .facts { grid-template-columns: minmax(0, 1fr); }
   .code label { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
   .code code { font-size: .85rem; }
