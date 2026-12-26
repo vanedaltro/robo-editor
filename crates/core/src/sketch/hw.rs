@@ -152,7 +152,7 @@ pub struct Hardware {
     from: i64,
     to: i64,
     pub changes: Vec<(f64, u8, Pin)>,
-    pub pixels: Vec<(u8, [u8; 3])>,
+    pub pixels: Vec<(u8, Vec<u8>)>,
 }
 
 pub fn valid(pin: i64) -> Option<usize> {

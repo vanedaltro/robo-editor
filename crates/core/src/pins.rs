@@ -124,6 +124,9 @@ re!(ARRAY, r"\b(?:int|u?int8_t|byte|gpio_num_t)\s+\w+\s*\[\w*\]\s*=\s*\{([^{}]*)
 // Stepper libraries take their pins when they are made: the first number is the kind of
 // connection, or the steps of a turn.
 re!(STEPPER, r"\b(?:AccelStepper|Stepper)\s+\w+\s*[({]");
+// The number of LEDs, then the pin. FastLED names the kind of LED first.
+re!(NEOPIXEL, r"\bAdafruit_NeoPixel\s+\w+\s*[({]");
+re!(FASTLED, r"\baddLeds\s*<\s*\w+\s*,\s*(\w+)");
 // A bus under a name of its own.
 re!(BUS, r"\bTwoWire\s+(\w+)");
 re!(WIRELESS, r"\b(?:WiFi|esp_now_\w+|esp_wifi_\w+|esp_radio|esp_wifi)\b|<(?:WiFi|esp_now|esp_wifi)\w*\.h>");
@@ -226,15 +229,15 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
     }
     for ((path, src, m), names) in masked.iter().zip(&local) {
         let index = LineIndex::new(src);
-        for c in STEPPER.find_iter(m) {
-            for range in arguments(m, c.end()).into_iter().skip(1).take(4) {
-                let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
-                let named = names.get(text).or_else(|| global.get(text)).copied();
-                let Some(gpio) = text.parse().ok().or(named) else { continue };
-                let ((line, start), (_, end)) = (index.position(range.start), index.position(range.end));
-                let name = named.map(|_| text.to_string());
-                report.uses.push(PinUse { gpio, name, role: Role::Output, span: Span { path: path.to_path_buf(), line, start, end } });
-            }
+        let after = |re: &Regex, n| re.find_iter(m).flat_map(|c| arguments(m, c.end()).into_iter().skip(1).take(n)).collect::<Vec<_>>();
+        let fast = FASTLED.captures_iter(m).map(|c| c.get(1).unwrap().range());
+        for range in after(&STEPPER, 4).into_iter().chain(after(&NEOPIXEL, 1)).chain(fast) {
+            let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
+            let named = names.get(text).or_else(|| global.get(text)).copied();
+            let Some(gpio) = text.parse().ok().or(named) else { continue };
+            let ((line, start), (_, end)) = (index.position(range.start), index.position(range.end));
+            let name = named.map(|_| text.to_string());
+            report.uses.push(PinUse { gpio, name, role: Role::Output, span: Span { path: path.to_path_buf(), line, start, end } });
         }
     }
     // Without pins of its own, `Wire` gets the board's usual ones.
@@ -469,6 +472,8 @@ mod tests {
 
     #[test]
     fn stepper_libraries_name_their_pins() {
+        let r = run("esp32-devkit-v1", "#define N 8\nconst int LEDS = 5; Adafruit_NeoPixel strip(N, LEDS, NEO_GRB); void setup() { FastLED.addLeds<WS2812B, 18, GRB>(leds, 60); }");
+        assert_eq!(r.uses.iter().map(|u| u.gpio).collect::<Vec<_>>(), [5, 18]);
         let r = run("esp32-devkit-v1", "const int STEP = 26, DIR = 27; AccelStepper a(AccelStepper::DRIVER, STEP, DIR); Stepper b(2048, 16, 17, 5, 18);");
         let found: Vec<_> = r.uses.iter().map(|u| (u.gpio, u.role)).collect();
         assert_eq!(found, [26, 27, 16, 17, 5, 18].map(|g| (g, Role::Output)));

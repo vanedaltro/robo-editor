@@ -349,6 +349,37 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     }
                 }
             }
+            Kind::LedStrip => {
+                let (v, g, i, o) = (net(p, "5V"), net(p, "GND"), net(p, "DIN"), net(p, "DOUT"));
+                if ![v, g, i, o].iter().any(|n| wired(*n)) {
+                    continue;
+                }
+                if Some(v) == pads.gnd && supply(g) {
+                    say(p.id, Error, "5V and GND are swapped, which destroys these LEDs.".into());
+                    continue;
+                }
+                if !wired(v) || !wired(g) {
+                    say(p.id, Error, "This LED strip has no power. Wire 5V to 5V and GND to GND.".into());
+                } else if pads.gnd != Some(g) {
+                    say(p.id, Error, "This strip's GND is not joined to the board's GND, so the signal at DIN has no reference.".into());
+                }
+                if let Some(pin) = gpio_on(o) {
+                    say(p.id, Error, format!("GPIO{pin} is wired to DOUT, where the colours leave the strip. Wire it to DIN."));
+                } else if !wired(i) {
+                    say(p.id, Error, "DIN is not connected, so this strip gets no colours.".into());
+                }
+                let most = p.value * 0.06;
+                let volts = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == v).map(|q| q.value).or(regulated(v));
+                if let Some(pin) = gpio_on(v) {
+                    say(p.id, Error, format!("GPIO{pin} powers these LEDs. A pin gives 40 mA at most, as much as one of them can take. Use 5V."));
+                } else if Some(v) == pads.v3 || volts.is_some_and(|v| v < 3.5) {
+                    say(p.id, Error, "3.3 V is too little for these LEDs. Wire 5V to the 5V pin or a 5 V supply.".into());
+                } else if let Some(v) = volts.filter(|v| *v > 5.5) {
+                    say(p.id, Error, format!("{v} V destroys these LEDs. They take 5 V."));
+                } else if Some(v) == pads.v5 && most > 0.5 && !has(v, Kind::Regulator) && !has(v, Kind::Battery) {
+                    say(p.id, Warning, format!("All white, these LEDs take up to {most:.1} A, and USB gives about 0.5 A. Keep them dim, or give them a 5 V supply of their own."));
+                }
+            }
             Kind::LineSensor | Kind::LineArray => {
                 let (v, g) = (net(p, "VCC"), net(p, "GND"));
                 let outputs: &[&str] = if p.kind == Kind::LineSensor { &["DO", "AO"] } else { &["1", "2", "3", "4", "5", "6", "7", "8"] };
@@ -500,6 +531,32 @@ mod tests {
         ] {
             let got = with(kind, model, wires);
             assert!(got.contains(want), "{kind:?} {wires:?}: {got}");
+        }
+    }
+
+    #[test]
+    fn led_strips() {
+        let with = |leds: f64, wires: &[(&str, &str)]| {
+            let (mut c, b, id) = setup();
+            let s = c.add(Kind::LedStrip, 40, 40);
+            c.part_mut(s).unwrap().value = leds;
+            for (x, y) in wires {
+                wire(&mut c, b, (s, x), (id, y));
+            }
+            text(&c, b)
+        };
+        let good = [("5V", "5V"), ("GND", "GND"), ("DIN", "GPIO5")];
+        assert_eq!(with(8., &good), "");
+        assert!(with(60., &good).contains("up to 3.6 A"));
+        for (wires, what) in [
+            (&[("DIN", "GPIO5")][..], "no power"),
+            (&[("5V", "5V"), ("GND", "GND")], "DIN is not connected"),
+            (&[("5V", "5V"), ("GND", "GND"), ("DOUT", "GPIO5")], "Wire it to DIN"),
+            (&[("5V", "3V3"), ("GND", "GND"), ("DIN", "GPIO5")], "too little"),
+            (&[("5V", "GPIO4"), ("GND", "GND"), ("DIN", "GPIO5")], "GPIO4 powers"),
+            (&[("5V", "GND"), ("GND", "5V"), ("DIN", "GPIO5")], "swapped"),
+        ] {
+            assert!(with(8., wires).contains(what), "{what}: {}", with(8., wires));
         }
     }
 

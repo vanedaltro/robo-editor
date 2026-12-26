@@ -34,7 +34,7 @@ natives! {
     string_starts string_ends string_equals string_compare string_equals_loose string_lower string_upper string_remove string_trim string_replace_char
     string_replace string_add string_add_text string_add_char string_equals_text string_set string_join
     millis micros clock delay delay_us idle handling serial_write serial_available serial_peek serial_read serial_wait
-    pin_mode digital_write digital_read analog_read analog_volts analog_bits analog_write pwm_bits pwm_hz dac_write touch_read pulse_in tone pixel
+    pin_mode digital_write digital_read analog_read analog_volts analog_bits analog_write pwm_bits pwm_hz dac_write touch_read pulse_in tone strip
     ledc_attach ledc_setup ledc_attach_pin ledc_detach ledc_write ledc_read ledc_tone attach attach_arg detach
     task_start task_delete task_current restart bus letter inset paint
 }
@@ -554,15 +554,16 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
                 v.hw.dac(pin, (a[1] as i64).clamp(0, 255) as f64 * 3.3 / 255., now);
             }
         }
-        Native::pixel => {
-            if let Some(pin) = pin {
-                let colour = [a[1] as u8, a[2] as u8, a[3] as u8];
-                match v.hw.pixels.iter_mut().find(|x| x.0 as usize == pin) {
-                    Some(x) => x.1 = colour,
-                    None => v.hw.pixels.push((pin as u8, colour)),
-                }
+        Native::strip => {
+            let n = p(2).min(30_000);
+            if let Some(pin) = pin
+                && n > 0
+            {
+                let data = v.mem.read(p(1), n)?.to_vec();
+                crate::strip::keep(&mut v.hw.pixels, pin as u8, data);
             }
-            v.debt += 50_000;
+            // 1.25 µs for each bit.
+            v.debt += 10_000 * i64::from(n);
         }
         Native::tone => {
             if let Some(pin) = pin

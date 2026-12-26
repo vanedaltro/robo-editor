@@ -334,6 +334,9 @@ impl Engine for World {
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
         World::follow(self, changes, dt);
     }
+    fn light(&mut self, gpio: u8, data: &[u8]) -> bool {
+        World::light(self, gpio, data)
+    }
     fn set_probes(&mut self, ends: &[End]) {
         self.probes = ends.to_vec();
         self.fine = None;
@@ -341,6 +344,10 @@ impl Engine for World {
     fn trace(&mut self, pins: &BTreeMap<u8, Pin>, changes: &[(f64, u8, Pin)], dt: f64) -> Vec<Reading> {
         World::trace(self, pins, changes, dt)
     }
+}
+
+fn of_strips(c: &Circuit) -> impl Iterator<Item = &Part> {
+    c.parts.iter().filter(|p| p.kind == Kind::LedStrip)
 }
 
 /// Seconds after which opposite coils are a mistake.
@@ -408,6 +415,8 @@ pub struct World {
     has_motor: bool,
     steppers: Vec<Stepping>,
     drivers: HashMap<u32, Driver>,
+    /// The colours that each LED strip has taken.
+    strips: HashMap<u32, Vec<u32>>,
     /// Pins that steppers listen to, as far as they have been followed.
     heard: HashMap<u8, bool>,
     pressed: std::collections::HashSet<u32>,
@@ -434,6 +443,7 @@ impl World {
             has_motor: false,
             steppers: Vec::new(),
             drivers: HashMap::new(),
+            strips: HashMap::new(),
             heard: HashMap::new(),
             pressed: Default::default(),
             probes: Vec::new(),
@@ -468,6 +478,9 @@ impl World {
         self.resistors = of(Kind::Resistor).map(|p| (self.n(p, "1"), self.n(p, "2"))).collect();
         self.escs = of(Kind::Esc).map(|p| (p.id, [self.n(p, "U"), self.n(p, "V"), self.n(p, "W")])).collect();
         self.wire_steppers();
+        let strips: Vec<_> = of_strips(&self.circuit).map(|p| (p.id, p.value.round().clamp(1., 1000.) as usize)).collect();
+        self.strips.retain(|id, _| strips.iter().any(|s| s.0 == *id));
+        strips.into_iter().for_each(|(id, n)| self.strips.entry(id).or_default().resize(n, 0));
     }
 
     fn wire_steppers(&mut self) {
@@ -704,6 +717,12 @@ impl World {
                     }
                     // About 90 mA for each coil.
                     els.push(El::Resistor(n("VCC"), n("GND"), if on > 0. { 55. / on } else { 10_000. }));
+                }
+                (Kind::LedStrip, _) => {
+                    let amps = self.strips.get(&p.id).map_or(0., |c| crate::strip::amps(c));
+                    els.push(El::Resistor(n("5V"), n("GND"), 5. / amps.max(1e-3)));
+                    els.push(El::Resistor(n("DIN"), n("GND"), 1e6));
+                    els.push(El::Resistor(n("DOUT"), n("GND"), 1e6));
                 }
                 (Kind::Relay, Device::Relay { low }) => {
                     let on = state.level > 0.;
@@ -1261,6 +1280,26 @@ impl World {
                         "This regulator turns {watts:.1} W into heat and would switch itself off. Give it a heat sink, or use a step-down converter.")));
                 }
             }
+            Kind::LedStrip => {
+                s.volts = across(self, "5V", "GND") as f32;
+                s.amps = 0.;
+                s.level = 0.;
+                if s.volts > 5.6 {
+                    frame.alerts.push((p.id, format!("{:.1} V destroys these LEDs. They take 5 V.", s.volts)));
+                } else if s.volts < -1. {
+                    frame.alerts.push((p.id, "5V and GND are swapped, which destroys these LEDs.".into()));
+                }
+                if let Some(colours) = self.strips.get_mut(&p.id) {
+                    if s.volts < crate::strip::LEAST_VOLTS {
+                        // They start dark when the power comes back.
+                        colours.fill(0);
+                    } else {
+                        s.amps = (crate::strip::amps(colours) * s.volts as f64 / 5.) as f32;
+                        s.level = crate::strip::level(colours);
+                    }
+                    frame.strips.insert(p.id, std::sync::Arc::new(colours.clone()));
+                }
+            }
             Kind::Oled | Kind::MotionSensor | Kind::Tft | Kind::LineSensor | Kind::LineArray => {
                 s.volts = across(self, "VCC", "GND") as f32;
                 if s.volts > 5.5 {
@@ -1278,6 +1317,31 @@ impl World {
             _ => {}
         }
         self.states.insert(p.id, s);
+    }
+
+    /// Hands LED data to the strips on a pin. Each takes what it needs and passes on the rest.
+    pub fn light(&mut self, gpio: u8, data: &[u8]) -> bool {
+        let Some(net) = self.pads.gpio.get(&gpio) else { return false };
+        let mut found = matches!(self.board.led, Led::Rgb(g) if g == gpio);
+        let mut wires = vec![(self.node[*net], data)];
+        let mut seen = Vec::new();
+        while let Some((from, data)) = wires.pop() {
+            for p in of_strips(&self.circuit) {
+                let to = self.n(p, "DIN");
+                // Most people put a small resistor into this line.
+                let joined = to == from || self.resistors.iter().any(|r| *r == (from, to) || *r == (to, from));
+                if from == NONE || !joined || seen.contains(&p.id) {
+                    continue;
+                }
+                found = true;
+                seen.push(p.id);
+                let powered = self.states.get(&p.id).is_some_and(|s| s.volts >= crate::strip::LEAST_VOLTS);
+                if let Some(colours) = self.strips.get_mut(&p.id).filter(|_| powered) {
+                    wires.push((self.node[self.nets.of(p.id, 3)], crate::strip::take(colours, data)));
+                }
+            }
+        }
+        found
     }
 
     fn tell_lost_steps(&self, motor: u32, frame: &mut Frame) {
@@ -1463,6 +1527,38 @@ mod tests {
         assert!((angle.abs() - 199. / 2048. * 360.).abs() < 0.5 && said.is_empty(), "{angle} {said}");
         let (angle, said) = run([16, 17, 18, 19]);
         assert!(angle.abs() < 5. && said.contains("IN1, IN3, IN2, IN4") && !said.contains("loses steps"), "{angle} {said}");
+    }
+
+    #[test]
+    fn led_strips_take_their_colours_and_pass_on_the_rest() {
+        let mut t = Bench::new();
+        let (a, b) = (t.add(Kind::LedStrip, 0, 2.), t.add(Kind::LedStrip, 0, 60.));
+        let r = t.add(Kind::Resistor, 0, 330.);
+        for (x, y) in [((r, "1"), (t.esp, "GPIO5")), ((r, "2"), (a, "DIN")), ((a, "DOUT"), (b, "DIN")), ((a, "5V"), (t.esp, "5V")),
+            ((a, "GND"), (t.esp, "GND")), ((b, "GND"), (t.esp, "GND"))] {
+            t.wire(x, y);
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        let run = |w: &mut World| (0..3).map(|_| w.step(&BTreeMap::new(), 0.01).0).last().unwrap();
+        run(&mut w);
+        assert!(!w.light(4, &[255; 9]), "nothing is on that pin");
+        assert!(w.light(5, &[0, 255, 0, 255, 0, 0, 0, 0, 255]));
+        let f = run(&mut w);
+        assert_eq!(*f.strips[&a], [0xff0000, 0x00ff00]);
+        assert!((f.parts[&a].amps - 0.042).abs() < 0.002, "{}", f.parts[&a].amps);
+        assert_eq!(f.strips[&b][0], 0, "the second has no power");
+        // With power, and all white: more than USB gives.
+        let find = |c: &Circuit, p, n| End { part: p, terminal: c.part(p).unwrap().terminal(n, t.b).unwrap() };
+        let (x, y) = (find(&t.c, b, "5V"), find(&t.c, t.esp, "5V"));
+        t.c.connect(x, y, 0);
+        w.set_circuit(t.c.clone());
+        let f = run(&mut w);
+        assert_eq!(*f.strips[&a], [0xff0000, 0x00ff00], "an edit keeps the colours");
+        w.light(5, &[0, 0, 0, 0, 0, 0, 0, 0, 255]);
+        assert_eq!(run(&mut w).strips[&b][..2], [0x0000ff, 0]);
+        w.light(5, &[255; 62 * 3]);
+        let f = run(&mut w);
+        assert!(f.parts[&b].amps > 3. && f.alerts.iter().any(|a| a.1.contains("USB")), "{:?}", f.alerts);
     }
 
     #[test]

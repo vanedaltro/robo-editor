@@ -394,7 +394,7 @@ fn a_simulated_sketch_is_measured_from_the_command_line() {
                   void loop() { digitalWrite(4, HIGH); delay(20); digitalWrite(4, LOW); delay(60); }\n";
     std::fs::write(p.main_file().unwrap(), sketch).unwrap();
     let vcd = dir.path().join("out.vcd");
-    let mut o = options("--pins 4,5 --trigger 4:rising --time 400ms");
+    let mut o = options("--pins 4,5 --trigger 4:rising --time 900ms");
     (o.folder, o.vcd) = (p.root.clone(), Some(vcd.clone()));
     assert!(scope::run(&o).unwrap());
     let text = std::fs::read_to_string(&vcd).unwrap();

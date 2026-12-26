@@ -144,6 +144,8 @@ struct Live {
     /// What a display shows.
     screen: Option<Screen>,
     picture: Option<Arc<Picture>>,
+    /// The colours of an LED strip.
+    strip: Option<Arc<Vec<u32>>>,
 }
 
 const LEAD: u32 = 0xaab2b5;
@@ -160,7 +162,7 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
     match part.kind {
         Kind::Led | Kind::Capacitor | Kind::Button | Kind::Potentiometer | Kind::LightSensor | Kind::Buzzer
         | Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Ultrasonic
-        | Kind::Oled | Kind::MotionSensor | Kind::Tft | Kind::Regulator | Kind::LineSensor | Kind::LineArray => {
+        | Kind::Oled | Kind::MotionSensor | Kind::Tft | Kind::Regulator | Kind::LineSensor | Kind::LineArray | Kind::LedStrip => {
             for (_, x, y) in part.kind.spec().terminals {
                 pen.line(&[(*x as f32, *y as f32), (*x as f32, *y as f32 - 0.9)], 0.16, lead);
             }
@@ -385,6 +387,35 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                     for (a, z) in screen.runs(y) {
                         pen.rect(x0 + a as f32 * DOT, y1, x0 + z as f32 * DOT, y1 + DOT, 0., glow);
                     }
+                }
+            }
+        }
+        Kind::LedStrip => {
+            let (l, t, r, b) = part.kind.spec().body;
+            let leds = part.value.round().max(1.) as usize;
+            let columns = solder_core::strip::columns(leds);
+            let rows = leds.div_ceil(columns);
+            pen.rect(l, t, r, b, 0.3, hex(INK));
+            for (name, x, _) in part.kind.spec().terminals {
+                pen.text((*x as f32, -1.05), 0.42, white(), *name);
+            }
+            let (x0, y0, wide, high) = (l + 0.4, t + 0.4, r - l - 0.8, b - t - 1.7);
+            let cell = (wide / columns as f32).min(high / rows as f32);
+            let (x0, y0) = (x0 + (wide - cell * columns as f32) / 2., y0 + (high - cell * rows as f32) / 2.);
+            for i in 0..leds {
+                let c = (x0 + ((i % columns) as f32 + 0.5) * cell, y0 + ((i / columns) as f32 + 0.5) * cell);
+                let half = cell * 0.36;
+                pen.rect(c.0 - half, c.1 - half, c.0 + half, c.1 + half, half * 0.3, hex(0xe4e6e3));
+                let rgb = live.strip.as_ref().and_then(|s| s.get(i)).copied().unwrap_or(0);
+                let most = [16, 8, 0].map(|s| (rgb >> s & 255) as f32).into_iter().fold(0., f32::max);
+                if most == 0. {
+                    pen.dot(c, half * 0.7, hex(0x8b9296));
+                } else {
+                    // A dim LED still looks lit to the eye, and its colour stays the same.
+                    let pure = [16, 8, 0].iter().fold(0, |all, s| all << 8 | ((rgb >> s & 255) as f32 * 255. / most) as u32);
+                    let light = (most / 255.).powf(0.45);
+                    pen.dot(c, half * 1.35, hex(pure).opacity(0.35 * light));
+                    pen.dot(c, half * 0.85, hex(pure).opacity(0.25 + 0.75 * light));
                 }
             }
         }
@@ -615,6 +646,7 @@ fn live_of(b: &Bench, p: &Part) -> Live {
         running: b.frame.is_some(),
         screen: b.frame.as_ref().and_then(|f| f.screens.get(&p.id)).cloned(),
         picture: b.frame.as_ref().and_then(|f| f.pictures.get(&p.id)).cloned(),
+        strip: b.frame.as_ref().and_then(|f| f.strips.get(&p.id)).cloned(),
     }
 }
 

@@ -54,7 +54,7 @@ pub struct Step {
     /// Why the sketch stopped, if it did.
     pub ended: Option<String>,
     /// Colours given to addressable LEDs, as red, green and blue.
-    pub pixels: Vec<(u8, [u8; 3])>,
+    pub pixels: Vec<(u8, Vec<u8>)>,
 }
 
 impl Step {
@@ -121,6 +121,7 @@ const LIBRARY: &[(&str, &str)] = &[
     ("Adafruit_MPU6050.h", include_str!("sketch/lib/Adafruit_MPU6050.h")),
     ("Adafruit_GFX.h", include_str!("sketch/lib/Adafruit_GFX.h")),
     ("Adafruit_SSD1306.h", include_str!("sketch/lib/Adafruit_SSD1306.h")),
+    ("Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
 ];
 
 fn defines(board: &Board) -> String {

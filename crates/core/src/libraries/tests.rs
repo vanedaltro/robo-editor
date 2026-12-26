@@ -60,7 +60,7 @@ fn gauge(dir: &Path) {
         ("Gauge/src/Gauge.h", "#pragma once\n#include <Lines.h>\nstruct Gauge { int read(); };\n"),
         ("Gauge/src/Gauge.cpp", "#include \"Gauge.h\"\n#include \"inner/scale.h\"\n#ifdef __AVR__\n#include <avr/io.h>\n#endif\nint Gauge::read() { return scale(lines()); }\n"),
         ("Gauge/src/inner/scale.h", "#pragma once\n#ifdef __cplusplus\nextern \"C\"\n#endif\nint scale(int);\n"),
-        ("Gauge/src/inner/scale.c", "#include \"scale.h\"\nint scale(int class) { return class * 2; }\n"),
+        ("Gauge/src/inner/scale.c", "#include <Arduino.h>\n#include \"scale.h\"\nint scale(int class) { return class * 2; }\n"),
         ("Gauge/examples/Show/Show.cpp", "#error an example\n"),
         ("Gauge/test/test.cpp", "#error a test\n"),
         ("Lines/library.properties", "name=Lines\narchitectures=avr,esp32\n"),

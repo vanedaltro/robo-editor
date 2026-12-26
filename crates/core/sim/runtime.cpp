@@ -78,6 +78,7 @@
 #include "WiFi.h"
 #include "Wire.h"
 #include "esp32-hal-rmt.h"
+#include "driver/rmt_tx.h"
 #include "esp_timer.h"
 
 using Clock = std::chrono::steady_clock;
@@ -1250,7 +1251,6 @@ void tone(int pin, unsigned hz, unsigned long ms) {
   pump();
 }
 void noTone(int pin) { tone(pin, 0, 0); }
-void neopixelWrite(int pin, int r, int g, int b) { Call c; sendf("N %d %d %d %d", pin, r, g, b); pump(); }
 
 // The sketch waits for its answer here, because `mail` is only read between calls.
 static std::mutex answerLock;

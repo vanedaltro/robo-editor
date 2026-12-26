@@ -363,7 +363,12 @@ inline void analogSetPinAttenuation(int, int) {}
 inline unsigned long pulseInLong(int pin, int state, unsigned long timeout = 1000000) { return pulseIn(pin, state, timeout); }
 [[tone]] void tone(int pin, unsigned hz, unsigned long ms = 0);
 inline void noTone(int pin) { tone(pin, 0, 0); }
-[[pixel]] void neopixelWrite(int pin, int r, int g, int b);
+// Sends bytes to a chain of addressable LEDs.
+[[strip]] void solderShow(int pin, const uint8_t *data, int n);
+inline void neopixelWrite(int pin, int r, int g, int b) {
+  uint8_t grb[] = {(uint8_t)g, (uint8_t)r, (uint8_t)b};
+  solderShow(pin, grb, 3);
+}
 inline void rgbLedWrite(int pin, int r, int g, int b) { neopixelWrite(pin, r, g, b); }
 
 [[ledc_attach]] bool ledcAttach(int pin, uint32_t hz, int bits);

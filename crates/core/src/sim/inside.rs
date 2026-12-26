@@ -139,6 +139,15 @@ impl Runner {
         self.pins.levels = now.into_iter().filter_map(level).collect();
         step.lines.into_iter().for_each(|l| self.say(Event::Line(l)));
 
+        for (gpio, data) in std::mem::take(&mut step.pixels) {
+            if let [g, r, b, ..] = data[..] {
+                self.say(Event::Pixel(gpio, [r, g, b]));
+            }
+            crate::strip::keep(&mut self.pins.lights, gpio, data);
+        }
+        if let Some(why) = self.pins.shine(&mut *self.world) {
+            self.say(Event::Line(why));
+        }
         let (mut frame, sensed) = self.world.step(&self.pins.held, dt);
         self.bus.follow(&mut frame, dt);
         self.recorder.feed(&mut *self.world);
@@ -272,6 +281,31 @@ mod tests {
             assert!(!seen.iter().any(|e| matches!(e.1, Event::Ended(_))), "{t:?} ended");
             assert!(seen.iter().any(|e| matches!(&e.1, Event::Frame(f) if f.pins.values().any(|p| p.driven || p.high))), "{t:?} did nothing");
         }
+    }
+
+    #[test]
+    fn the_neopixel_library_lights_a_strip() {
+        let (dir, board) = (tempfile::tempdir().unwrap(), by_id("esp32-devkit-v1").unwrap());
+        let p = create(dir.path(), "sketch", Template::Blink, board).unwrap();
+        std::fs::write(p.main_file().unwrap(), "#include <Adafruit_NeoPixel.h>\nAdafruit_NeoPixel strip(12, 5, NEO_GRB + NEO_KHZ800);\n\
+            void setup() { strip.begin(); strip.setBrightness(100); strip.rainbow(0); strip.show(); }\n\
+            void loop() { delay(1000); strip.clear(); strip.fill(strip.Color(255, 0, 0), 2, 3); strip.show(); }\n").unwrap();
+        let mut c = Circuit::load(&p.root, board).unwrap();
+        let (esp, s) = (c.board_part().unwrap().id, c.add(crate::circuit::Kind::LedStrip, 30, 30));
+        c.part_mut(s).unwrap().value = 12.;
+        for (a, b) in [("DIN", "GPIO5"), ("5V", "5V"), ("GND", "GND")] {
+            let end = |part, name| crate::circuit::End { part, terminal: c.part(part).unwrap().terminal(name, board).unwrap() };
+            let (a, b) = (end(s, a), end(esp, b));
+            c.connect(a, b, 0);
+        }
+        let seen = Seen::default();
+        let sim = Simulation::inside(compile(&p).unwrap_or_else(|f| panic!("{f:?}")), c, board, { let seen = seen.clone(); move |t, e| seen.lock().unwrap().push((t, e)) });
+        let colours = || seen.lock().unwrap().iter().rev().find_map(|(_, e)| if let Event::Frame(f) = e { Some(crate::strip::words(&f.strips[&s])) } else { None }).unwrap();
+        run(&sim, 0.5);
+        // What the real library sends for the same sketch.
+        assert_eq!(colours(), "1 #640000, 1 #641000, 1 #646400, 1 #106400, 1 #006400, 1 #006410, 1 #006464, 1 #001064, 1 #000064, 1 #100064, 1 #640064, 1 #640010");
+        run(&sim, 1.);
+        assert_eq!(colours(), "2 off, 3 #640000, 7 off");
     }
 
     #[test]

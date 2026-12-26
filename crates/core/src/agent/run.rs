@@ -385,6 +385,9 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
             parts.push("  Its picture, 2x4 pixels in each character:".into());
             parts.extend(screen.braille().into_iter().map(|l| format!("  {l}")));
         }
+        if let Some(colours) = last.strips.get(&p.id) {
+            parts.push(format!("  Its LEDs from the first on: {}.", crate::strip::words(colours)));
+        }
         if let Some(picture) = last.pictures.get(&p.id) {
             parts.push(format!("  Its colours: {}. Its picture, 2x4 pixels in each character, without the most common colour:", picture.palette()));
             parts.extend(picture.braille().into_iter().map(|l| format!("  {l}")));

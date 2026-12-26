@@ -27,6 +27,10 @@ pub trait Engine: Send {
     /// what it became, in order. `Drive` is always fully on or off. It may come later than the
     /// `step` of the same time.
     fn follow(&mut self, _changes: &[(f64, u8, Pin)], _dt: f64) {}
+    /// Bytes for addressable LEDs that the sketch sent on a pin. False if no LED is there to take them.
+    fn light(&mut self, _gpio: u8, _data: &[u8]) -> bool {
+        false
+    }
     /// Chooses the terminals that `trace` measures. They stay through `set_circuit`.
     fn set_probes(&mut self, _ends: &[End]) {}
     /// The voltages at the probes over `dt` seconds, for the oscilloscope. Unlike
@@ -96,6 +100,8 @@ impl PartState {
             },
             Kind::StepperDriver => if self.level > 0. { "awake" } else if self.volts < 1. { "no power" } else { "asleep" }.into(),
             Kind::Servo => format!("{:.0}°", self.angle),
+            Kind::LedStrip if self.volts < crate::strip::LEAST_VOLTS => "no power".into(),
+            Kind::LedStrip => format!("{}, {}", if self.level > 0. { "lit" } else { "dark" }, current(self.amps)),
             Kind::Relay if self.volts < 1. => "no power".into(),
             Kind::Relay => if self.level > 0. { "on" } else { "off" }.into(),
             Kind::Regulator => format!("{:.1} V, {}", self.volts, current(self.amps)),
@@ -136,6 +142,8 @@ pub struct Frame {
     pub screens: HashMap<u32, Screen>,
     /// The same for colour displays, from the SPI bus.
     pub pictures: HashMap<u32, Arc<Picture>>,
+    /// The colours of each LED strip, as 0xRRGGBB from its first LED on.
+    pub strips: HashMap<u32, Arc<Vec<u32>>>,
     /// What the sketch does with each GPIO. The simulator fills this in, so engines leave it empty.
     pub pins: BTreeMap<u8, Activity>,
 }

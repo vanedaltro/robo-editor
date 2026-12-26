@@ -323,6 +323,9 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
         for line in last.screens.get(&p.id).filter(|s| s.share_lit() > 0.).map(|s| s.braille()).unwrap_or_default() {
             println!("  {line}");
         }
+        if let Some(colours) = last.strips.get(&p.id) {
+            println!("  Its colours: {}", solder_core::strip::words(colours));
+        }
         if let Some(picture) = last.pictures.get(&p.id) {
             println!("  Its colours: {}", picture.palette());
             for line in picture.braille() {

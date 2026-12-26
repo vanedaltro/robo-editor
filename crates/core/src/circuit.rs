@@ -44,6 +44,7 @@ pub enum Kind {
     Stepper,
     StepperDriver,
     GearedStepper,
+    LedStrip,
 }
 
 /// Electrical data of a real part, for kinds that come in several.
@@ -148,6 +149,8 @@ pub static SPECS: &[Spec] = &[
         m("White", &[], Device::Led { vf: 3.0, rgb: 0xf4f6ff }),
     ], None),
     spec!(Buzzer, "Buzzer", "Lights and sound", &[("+", 0, 0), ("-", 2, 0)], (-0.6, -3.2, 2.6, -0.4), &[], None),
+    spec!(LedStrip, "LED strip WS2812B", "Lights and sound", &[("GND", 0, 0), ("DIN", 1, 0), ("5V", 2, 0), ("DOUT", 3, 0)],
+        (-7., -7.4, 10., -0.5), &[], v("LEDs", "", 1., 144., 8., false)),
     spec!(Oled, "OLED display SSD1306", "Lights and sound", &[("GND", 0, 0), ("VCC", 1, 0), ("SCL", 2, 0), ("SDA", 3, 0)],
         (-3.9, -9.4, 6.9, -0.5), &[
         m("Address 0x3C", &[], Device::I2c { address: 0x3c }),

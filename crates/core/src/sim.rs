@@ -49,6 +49,11 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("esp_timer.h", include_str!("../sim/esp_timer.h")),
     ("esp32-hal-rmt.h", include_str!("../sim/esp32-hal-rmt.h")),
     ("driver/gpio.h", include_str!("../sim/driver/gpio.h")),
+    ("driver/rmt_tx.h", include_str!("../sim/driver/rmt_tx.h")),
+    ("driver/rmt_encoder.h", "#pragma once\n#include \"rmt_tx.h\"\n"), ("driver/rmt_common.h", "#pragma once\n#include \"rmt_tx.h\"\n"), ("driver/rmt_types.h", "#pragma once\n#include \"rmt_tx.h\"\n"),
+    ("driver/spi_master.h", include_str!("../sim/driver/spi_master.h")),
+    ("soc/spi_periph.h", "#pragma once\n#include \"../driver/spi_master.h\"\n"), ("esp_rom_gpio.h", "#pragma once\n#include \"driver/spi_master.h\"\n"),
+    ("esp_check.h", include_str!("../sim/esp_check.h")),
     // What Arduino.h has already. Libraries also ask for the parts by name.
     ("Print.h", ARDUINO), ("Printable.h", ARDUINO), ("Stream.h", ARDUINO), ("WString.h", ARDUINO), ("HardwareSerial.h", ARDUINO), ("Esp.h", ARDUINO),
     ("pins_arduino.h", ARDUINO), ("wiring_private.h", ARDUINO), ("esp32-hal.h", ARDUINO), ("esp32-hal-adc.h", ARDUINO), ("esp32-hal-cpu.h", ARDUINO), ("esp32-hal-gpio.h", ARDUINO),
@@ -63,6 +68,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("libraries/Adafruit_SSD1306.h", include_str!("../sim/libraries/Adafruit_SSD1306.h")),
     ("libraries/Adafruit_Sensor.h", include_str!("../sim/libraries/Adafruit_Sensor.h")),
     ("libraries/Adafruit_MPU6050.h", include_str!("../sim/libraries/Adafruit_MPU6050.h")),
+    ("libraries/Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
     ("spi.inc", include_str!("../sim/spi.inc")),
     ("timers.inc", include_str!("../sim/timers.inc")),
     ("more.inc", include_str!("../sim/more.inc")),
@@ -237,7 +243,7 @@ pub enum Event {
     Line(String),
     /// The program itself begins. Loading it can take seconds on a busy computer.
     Started,
-    /// Colour of the addressable LED on a pin.
+    /// Colour of the first addressable LED on a pin, for the one on the board.
     Pixel(u8, [u8; 3]),
     Frame(Frame),
     /// The sketch ended by itself, with the reason.
@@ -420,9 +426,24 @@ struct Pins {
     asked: BTreeSet<u8>,
     /// Time that the sketch has left out and the physics have yet to pause.
     owed: Duration,
+    /// Colours sent to LEDs that the circuit has not taken yet.
+    lights: Vec<(u8, Vec<u8>)>,
+    /// Pins of which the user knows that no LED is there.
+    unlit: BTreeSet<u8>,
 }
 
 impl Pins {
+    /// Gives the circuit what was sent to LEDs. Returns what the user should know.
+    fn shine(&mut self, world: &mut dyn Engine) -> Option<String> {
+        let mut lost = None;
+        for (g, data) in self.lights.drain(..) {
+            if !world.light(g, &data) && self.unlit.insert(g) {
+                lost = Some(format!("Solder: the sketch sends colours to GPIO{g}, but no LED strip is there. Add one and wire its DIN to that pin."));
+            }
+        }
+        lost
+    }
+
     fn activity(&self, gpio: u8, read: bool) -> Activity {
         let (high, pwm, driven) = match self.held.get(&gpio) {
             Some(&Pin::Drive { duty, hz }) => match self.levels.get(&gpio) {
@@ -541,6 +562,9 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             if std::mem::replace(&mut known, pins.modes) != pins.modes {
                 out += &format!("\x01K {known}\n");
             }
+            if let Some(why) = pins.shine(world) {
+                on_event(Event::Line(why));
+            }
             pins.held.clone()
         };
         let (mut frame, sensed) = world.step(&held, TICK.as_secs_f64());
@@ -612,7 +636,8 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
                 continue;
             }
             // Shows what the last lines did to the pins, though no time passes: a microsecond.
-            let pins = shared_pins.lock().unwrap();
+            let mut pins = shared_pins.lock().unwrap();
+            pins.shine(world);
             let (mut frame, sensed) = world.step(&pins.held, 1e-6);
             bus.lock().unwrap().follow(&mut frame, 1e-6);
             late.extend(sensed.encoders);
@@ -656,6 +681,8 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
     let mut reason = None;
     let mut reader = BufReader::new(output);
     let mut raw = Vec::new();
+    // The first LED on each pin, to tell only of changes.
+    let mut shown = BTreeMap::new();
     while matches!(reader.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut raw), Ok(n) if n > 0) {
         let line = String::from_utf8_lossy(&raw).trim_end_matches(['\n', '\r']).to_string();
         raw.clear();
@@ -710,7 +737,17 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
             "B" => on_event(Event::Started),
             "L" => pins.owed += Duration::from_micros(number(1).max(0.) as u64),
             "V" => drop(pins.held.insert(gpio, Pin::Volts(number(2)))),
-            "N" => on_event(Event::Pixel(gpio, [number(2) as u8, number(3) as u8, number(4) as u8])),
+            "N" => {
+                let hex = w.get(2).map_or(&[][..], |x| x.as_bytes());
+                let byte = |b: &[u8]| std::str::from_utf8(b).ok().and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(0);
+                let data: Vec<u8> = hex.chunks_exact(2).map(byte).collect();
+                if let [g, r, b, ..] = data[..]
+                    && shown.insert(gpio, [r, g, b]) != Some([r, g, b])
+                {
+                    on_event(Event::Pixel(gpio, [r, g, b]));
+                }
+                crate::strip::keep(&mut pins.lights, gpio, data);
+            }
             _ => {}
         }
     }
@@ -800,7 +837,7 @@ pub(crate) mod tests {
 
     impl Rig {
         /// Waits up to thirty seconds for `pick` to accept an event.
-        pub(crate) fn until<T>(&self, what: &str, pick: impl Fn(&Event) -> Option<T>) -> T {
+        pub(crate) fn until<T>(&self, what: &str, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
             let end = Instant::now() + Duration::from_secs(30);
             let mut recent = Vec::new();
             while let Ok(e) = self.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
@@ -879,6 +916,25 @@ pub(crate) mod tests {
             assert!((there - 255. / 2048. * 360.).abs() < 0.1, "{there}");
             assert!((there - back - 127. / 2048. * 360.).abs() < 0.1, "{there} {back}");
         });
+    }
+
+    #[test]
+    fn a_strip_shows_what_the_library_sends() {
+        let (r, ids) = wired("#include <Adafruit_NeoPixel.h>\nAdafruit_NeoPixel strip(8, 5, NEO_GRB + NEO_KHZ800);\n\
+            void setup() { strip.begin(); strip.setBrightness(127); strip.setPixelColor(0, 255, 0, 0); strip.setPixelColor(7, strip.Color(0, 0, 200)); strip.show();\n\
+              rgbLedWrite(4, 9, 9, 9); }\nvoid loop() { delay(10); }\n",
+            &[(crate::circuit::Kind::LedStrip, 8.)], &[(1, "DIN", 0, "GPIO5"), (1, "5V", 0, "5V"), (1, "GND", 0, "GND")]);
+        let mut lines = String::new();
+        let shown = r.until("lights up", |e| match e {
+            Event::Line(l) => { lines += l; None }
+            Event::Frame(f) if f.strips[&ids[1]][0] != 0 => Some((f.strips[&ids[1]].clone(), f.parts[&ids[1]].amps)),
+            _ => None,
+        });
+        assert_eq!(*shown.0, [0x7f0000, 0, 0, 0, 0, 0, 0, 0x000064]);
+        assert!((shown.1 - 0.0258).abs() < 0.001, "{}", shown.1);
+        if !lines.contains("GPIO4") {
+            r.line("the lost colours", |l| l.contains("GPIO4, but no LED strip"));
+        }
     }
 
     /// Every pulse counts, also while the user looks at one pin after the other with the scope.

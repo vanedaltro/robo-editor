@@ -186,10 +186,9 @@ The simulator compiles the real source of the libraries that your sketch include
 
 The first run takes longer, up to a minute with a big library. After that only what you change is compiled again.
 
-These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. VL53L0X compiles, but there is no such sensor for the circuit yet. FastLED does not compile, because it talks to parts of the chip that Solder does not simulate.
+These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, FastLED, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. VL53L0X compiles, but there is no such sensor for the circuit yet. FastLED does not compile, because it talks to parts of the chip that Solder does not simulate.
 
 - A library that writes to the pins' registers works, but the circuit only sees the result at its next call of an Arduino function. Very short pulses made that way are lost, and Solder says so once.
-- LED strips are not in the circuit yet. NeoPixel shows its first LED if the pin is the board's own colour LED.
 - `build_flags` in `platformio.ini` are not used.
 - A library runs on your computer with your rights, just like your sketch.
 
@@ -208,6 +207,15 @@ Power line sensors from 3V3, since their outputs reach as high as their supply.
 - **28BYJ-48** comes with its ULN2003 driver on IN1 to IN4. A turn of its shaft is 2048 full steps. The Stepper and AccelStepper libraries want its pins in the order IN1, IN3, IN2, IN4.
 
 The simulator follows every single step. A motor that is started too fast slips and loses steps, as a real one does, and Solder tells you. How fast is too fast depends on the motor and its load, so take the simulated limit as a rough guide. A very busy computer can disturb the timing of a sketch and cause lost steps too.
+
+### LED strips
+
+**LED strip WS2812B** ("NeoPixel") has 1 to 144 LEDs. Wire DIN to any output pin, 5V to 5 V and GND to GND. To make a chain, join DOUT of one strip to DIN of the next, which then shows the colours that are left over, as real strips do.
+
+- The NeoPixel and FastLED libraries work, and so does `rgbLedWrite`. The demo on the web page has NeoPixel only.
+- Each LED takes up to 60 mA when it is white. Solder counts this from the colours and warns when the USB supply is too weak.
+- Real strips officially want a signal of 3.5 V, and the ESP32 gives 3.3 V. That works with most strips. If yours flickers, use a level shifter such as the 74AHCT125.
+- Not simulated: other kinds, such as SK6812 with white LEDs or APA102 with a clock line, and the voltage that long strips lose on the way.
 
 ### Displays and motion sensors
 
