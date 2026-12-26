@@ -77,8 +77,9 @@ pub fn run(o: &Options) -> Result<bool> {
         return show(&rx, &names, &format!("Pins of the board at {port}"), Some(NO_HELPER), o.seconds);
     }
     let circuit = Circuit::load(&project.root, project.board)?;
+    let scene = crate::world::of(&project, &circuit)?;
     let Some(program) = batch::prepare(&project)? else { return Ok(false) };
-    let _simulation = Simulation::start(program, circuit, project.board, move |e| {
+    let simulation = Simulation::start(program, circuit, project.board, move |e| {
         drop(match e {
             sim::Event::Frame(f) => tx.send(Update::Pins(live::from_simulation(&f))),
             sim::Event::Line(l) => tx.send(Update::Line(l)),
@@ -86,6 +87,7 @@ pub fn run(o: &Options) -> Result<bool> {
             _ => Ok(()),
         });
     });
+    crate::world::enter(&simulation, &scene);
     show(&rx, &names, "Simulated pins. PWM shows as its average voltage", None, o.seconds)
 }
 

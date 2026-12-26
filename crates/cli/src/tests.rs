@@ -1213,3 +1213,63 @@ fn sliders_reach_every_step_and_go_back_to_the_code_exactly() {
     let all: Vec<String> = b.app.knobs.iter().map(|k| k.param.command(k.live)).collect();
     assert_eq!(all, ["a=1.25", "b=1.5", "c=1.234", "d=0.0004", "e=12.5"]);
 }
+
+#[test]
+fn the_world_is_built_with_keys_and_the_mouse_and_saved() {
+    use solder_core::world::{Scene, edit::Item};
+    let mut b = Bench::sized(Template::Blink, 100, 36);
+    b.alt('w');
+    assert!(b.app.view == View::World && b.screen().contains("no world yet"), "{}", b.screen());
+    b.keys("n");
+    assert!(b.app.world_dirty() && b.screen().contains("▀▀▀▀"), "{}", b.screen());
+    let things = b.app.world_scene().unwrap().things.len();
+    b.keys("ab");
+    let scene = |b: &Bench| b.app.world_scene().unwrap();
+    assert_eq!(scene(&b).things.len(), things + 1);
+    let at = scene(&b).things.last().unwrap().at;
+    b.key(KeySymbol::Right);
+    b.key(KeySymbol::Up);
+    assert_eq!(scene(&b).things.last().unwrap().at, [at[0] + 10., at[1] + 10.]);
+    b.keys(".");
+    assert_eq!(scene(&b).things.last().unwrap().turn, -15.);
+    b.keys("eheight 9999");
+    b.key(KeySymbol::Enter);
+    assert!(b.screen().contains("Height goes from 1 to 5000"), "it is asked again: {}", b.screen());
+    b.keys("height=70 length 80");
+    b.key(KeySymbol::Enter);
+    assert!(b.screen().contains("height 70mm"), "{}", b.screen());
+    b.control('s');
+    assert!(!b.app.world_dirty());
+    assert_eq!(Scene::load(&b.app.project.root).unwrap().unwrap(), scene(&b));
+
+    b.keys("d");
+    assert_eq!(scene(&b).things.len(), things);
+    b.keys("u");
+    assert_eq!(scene(&b).things.len(), things + 1);
+    assert!(!b.app.world_dirty());
+
+    // The other view, all keys, and the robot under the pointer.
+    b.keys("v");
+    assert!(b.app.arena.plan);
+    b.keys("?");
+    assert!(b.screen().contains("take it away"));
+    b.key(KeySymbol::Escape);
+    b.keys("]");
+    assert_eq!(b.app.arena.editor.as_ref().unwrap().selected, Some(Item::Robot));
+    b.alt('w');
+    assert!(b.app.view == View::Code);
+}
+
+#[test]
+fn the_simulated_robot_drives_through_its_world() {
+    let mut b = Bench::sized(Template::LineFollower, 100, 36);
+    b.alt('w');
+    b.key(KeySymbol::Function(5));
+    let start = b.app.world_scene().unwrap().robot.at.map(|v| v / 1000.);
+    let away = move |a: &App| a.frame.as_ref().and_then(|f| f.place.as_ref()).map_or(0., |p| (p.motion.robot.at.x - start[0]).hypot(p.motion.robot.at.y - start[1]));
+    b.wait(90, |a| away(a) > 0.2);
+    b.app.show(&mut b.session).unwrap();
+    assert!(b.screen().contains("m/s"), "{}", b.screen());
+    b.keys("s");
+    b.wait(10, |a| away(a) < 0.15);
+}

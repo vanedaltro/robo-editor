@@ -19,6 +19,7 @@ use crate::bus::Buses;
 use crate::libraries;
 use crate::scope::Point;
 use crate::toolchain::{Missing, Step, find};
+use crate::world::Scene;
 use anyhow::{Context, Result, bail};
 #[cfg(any(target_family = "wasm", test))]
 pub use inside::{Program, compile};
@@ -280,8 +281,22 @@ pub enum Event {
 struct Shared {
     circuit: Option<Circuit>,
     pressed: Option<std::collections::HashSet<u32>>,
+    /// The robot's world, or that there is none any more.
+    scene: Option<Option<Scene>>,
+    put: Option<(f64, f64, f64)>,
     input: Vec<String>,
     restart: bool,
+}
+
+impl Shared {
+    fn arrange(&mut self, world: &mut dyn Engine) {
+        if let Some(s) = self.scene.take() {
+            world.set_scene(s);
+        }
+        if let Some((x, y, heading)) = self.put.take() {
+            world.put_robot(x, y, heading);
+        }
+    }
 }
 
 /// A running simulation. Dropping it stops the sketch.
@@ -357,6 +372,17 @@ impl Simulation {
         if let Some(r) = &self.runner {
             r.lock().unwrap().advance(real, &self.shared);
         }
+    }
+
+    /// Puts the circuit on a robot in this world, or takes it off. An edit leaves the robot where
+    /// it is, unless its start has moved.
+    pub fn set_scene(&self, scene: Option<Scene>) {
+        self.shared.lock().unwrap().scene = Some(scene);
+    }
+
+    /// Puts the robot somewhere: metres, and radians to the left.
+    pub fn put_robot(&self, x: f64, y: f64, heading: f64) {
+        self.shared.lock().unwrap().put = Some((x, y, heading));
     }
 
     pub fn set_circuit(&self, c: Circuit) {
@@ -567,6 +593,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             if let Some(p) = s.pressed.take() {
                 world.set_pressed(p);
             }
+            s.arrange(world);
             for l in s.input.drain(..) {
                 out += &format!("{l}\n");
             }

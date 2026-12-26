@@ -1,5 +1,6 @@
 //! Rendering. State lives in `workspace` and `session`.
 
+mod arena;
 #[cfg(not(target_family = "wasm"))]
 mod assistant;
 mod bench;
@@ -73,7 +74,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &StepOver, _, cx| this.step(Command::StepOver, cx)))
             .on_action(cx.listener(|this, _: &StepInto, _, cx| this.step(Command::StepInto, cx)))
             .on_action(cx.listener(|this, _: &StepOut, _, cx| this.step(Command::StepOut, cx)))
-            .when(self.show_circuit && self.project.is_some(), |d| {
+            .when(self.show_circuit && !self.show_world && self.project.is_some(), |d| {
                 d.on_action(cx.listener(Self::remove_selected))
                     .on_action(cx.listener(Self::undo))
                     .on_action(cx.listener(Self::redo))
@@ -369,7 +370,9 @@ impl Workspace {
     }
 
     fn render_project(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (files, editor) = if self.show_circuit {
+        let (files, editor) = if self.show_circuit && self.show_world {
+            (self.render_world_side(cx), self.arena.clone().into_any_element())
+        } else if self.show_circuit {
             (self.render_palette(cx).into_any_element(), self.render_bench(cx).into_any_element())
         } else {
             (self.render_files(cx).into_any_element(), self.render_editor(cx))
@@ -477,22 +480,25 @@ impl Workspace {
 
     fn render_tabs(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let circuit = h_flex()
-            .id("circuit-tab")
+        let fixed = |id: &'static str, name: &'static str, icon: IconName, on: bool| h_flex()
+            .id(id)
             .h_full()
             .flex_none()
             .px_3()
             .gap_1p5()
             .border_r_1()
             .border_color(theme.border)
-            .map(|d| if self.show_circuit {
+            .map(|d| if on {
                 d.bg(theme.background).text_color(theme.foreground)
             } else {
                 d.text_color(theme.muted_foreground).hover(|d| d.text_color(theme.foreground))
             })
-            .child(Icon::new(IconName::Cable).small())
-            .child("Circuit")
+            .child(Icon::new(icon).small())
+            .child(name);
+        let circuit = fixed("circuit-tab", "Circuit", IconName::Cable, self.show_circuit && !self.show_world)
             .on_click(cx.listener(|this, _, window, cx| this.open_circuit(window, cx)));
+        let world = fixed("world-tab", "World", IconName::Box, self.show_circuit && self.show_world)
+            .on_click(cx.listener(|this, _, window, cx| this.open_world(window, cx)));
         let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let selected = ix == self.active && !self.show_circuit;
             h_flex()
@@ -537,7 +543,7 @@ impl Workspace {
             .bg(theme.tab_bar)
             .border_b_1()
             .border_color(theme.border)
-            .when(self.project.is_some(), |d| d.child(circuit))
+            .when(self.project.is_some(), |d| d.child(circuit).child(world))
             .children(tabs)
     }
 
@@ -614,7 +620,7 @@ fn plural(n: usize, noun: &str) -> String {
 }
 
 /// The title row of a side panel.
-fn panel_header(title: impl Into<SharedString>, cx: &Context<Workspace>) -> gpui::Div {
+fn panel_header<T>(title: impl Into<SharedString>, cx: &Context<T>) -> gpui::Div {
     h_flex()
         .h(px(34.))
         .flex_none()

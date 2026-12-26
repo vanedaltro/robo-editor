@@ -2,6 +2,7 @@
 
 use crate::board::{self, Board, Led};
 use crate::circuit::Circuit;
+use crate::world::Scene;
 use crate::disk as fs;
 use crate::syntax::Language;
 use anyhow::{Context, Result, bail};
@@ -319,6 +320,7 @@ fn retarget_ini(ini: &str, board: &Board) -> Result<String> {
 pub enum Template {
     Blink,
     MotorPid,
+    LineFollower,
     Rover,
     Sensor,
     Web,
@@ -327,9 +329,10 @@ pub enum Template {
 }
 
 impl Template {
-    pub const ALL: [Template; 7] = [
+    pub const ALL: [Template; 8] = [
         Template::Blink,
         Template::MotorPid,
+        Template::LineFollower,
         Template::Rover,
         Template::Sensor,
         Template::Web,
@@ -341,6 +344,7 @@ impl Template {
         match self {
             Template::Blink => "Blink",
             Template::MotorPid => "Motor speed control",
+            Template::LineFollower => "Line follower",
             Template::Rover => "Rover head",
             Template::Sensor => "Analog sensor",
             Template::Web => "WiFi switch",
@@ -353,6 +357,7 @@ impl Template {
         match self {
             Template::Blink => "Checks that your board, cable and tools work.",
             Template::MotorPid => "DC motor with encoder and a PID loop you tune live.",
+            Template::LineFollower => "A robot that drives around a track in its own 3D world.",
             Template::Rover => "Ultrasonic sensor on a servo that finds a clear path.",
             Template::Sensor => "Reads, smooths and plots a voltage.",
             Template::Web => "Switches an LED from your phone.",
@@ -369,6 +374,7 @@ impl Template {
         match self {
             Template::Blink => "blink",
             Template::MotorPid => "motor-speed",
+            Template::LineFollower => "line-follower",
             Template::Rover => "rover-head",
             Template::Sensor => "analog-sensor",
             Template::Web => "wifi-switch",
@@ -381,6 +387,7 @@ impl Template {
         let text = match self {
             Template::Blink => return blink(b),
             Template::MotorPid => include_str!("../templates/motor_pid.cpp"),
+            Template::LineFollower => include_str!("../templates/line_follower.cpp"),
             Template::Rover => include_str!("../templates/rover.cpp"),
             Template::Sensor => include_str!("../templates/sensor.cpp"),
             Template::Web => include_str!("../templates/web.cpp"),
@@ -484,7 +491,11 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
         }
     }
     let settings = Settings { board: Some(board.id.into()), ..Default::default() };
-    files.push((Circuit::FILE, serde_json::to_string_pretty(&Circuit::starter(template, board))? + "\n"));
+    let circuit = Circuit::starter(template, board);
+    if let Some(scene) = Scene::starter(template, &circuit) {
+        files.push((Scene::FILE, scene.to_text()));
+    }
+    files.push((Circuit::FILE, serde_json::to_string_pretty(&circuit)? + "\n"));
     files.push((SETTINGS, serde_json::to_string_pretty(&settings)? + "\n"));
     for (path, text) in files {
         let path = root.join(path);

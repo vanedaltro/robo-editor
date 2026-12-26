@@ -850,3 +850,49 @@ fn progress_is_told_without_passwords() {
     assert!(told.contains("#error [private]") && !told.contains("hunter2"), "{told}");
     assert!(!text.contains("hunter2"), "{text}");
 }
+
+#[test]
+fn a_model_builds_a_world_and_hears_how_the_robot_drove() {
+    let mut b = bench(Template::Blink);
+    assert!(b.ok("read_world", json!({})).contains("has no world"));
+    b.ok("change_circuit", json!({"steps": [{"do": "add", "kind": "ultrasonic", "x": 60, "y": 5}]}));
+    let said = b.ok("change_world", json!({"steps": [
+        {"do": "set", "item": "robot", "values": {"x": 300, "y": 400, "heading": 0}},
+        {"do": "add", "shape": "wall", "points": [[800, 200], [800, 600]], "values": {"height": 120}},
+        {"do": "add", "shape": "line", "points": [[100, 100], [500, 100]], "values": {"width": 25}},
+    ]}));
+    assert!(said.contains("length=400") && said.contains("height=120") && said.contains("through (100, 100) (500, 100)"), "{said}");
+    assert!(said.contains("at the start it notices"), "{said}");
+    let read = b.ok("read_world", json!({}));
+    assert!(read.contains("thing") && read.contains("x=300, y=400"), "{read}");
+
+    // All steps or none.
+    let before = fs::read_to_string(b.root().join("world.json")).unwrap();
+    assert!(b.no("change_world", json!({"steps": [{"do": "clear"}, {"do": "set", "item": "robot", "values": {"x": 1e8}}]})).contains("Step 2"));
+    assert!(b.no("change_world", json!({"steps": [{"do": "set", "item": "robot", "values": {"nose": 1}}]})).contains("no \"nose\""));
+    assert!(b.no("change_world", json!({"steps": [{"do": "set", "item": "robot", "values": {"x": "far"}}]})).contains("must be number"));
+    assert!(b.no("change_world", json!({"steps": [{"do": "add", "shape": "line", "points": [[1, 2], [3]]}]})).contains("at least"));
+    assert!(b.no("change_world", json!({"steps": [{"do": "remove", "item": "robot"}]})).contains("Only things"));
+    assert!(b.no("edit_file", json!({"path": "world.json", "old": "a", "new": "b"})).contains("change_world"));
+    assert_eq!(fs::read_to_string(b.root().join("world.json")).unwrap(), before);
+    b.ok("undo_change", json!({}));
+    assert!(!b.root().join("world.json").exists());
+
+    // On a servo and back again, where it was.
+    b.ok("change_circuit", json!({"steps": [{"do": "add", "kind": "servo", "x": 60, "y": 20}]}));
+    let c = b.s.circuit().unwrap();
+    let named = |k: Kind| c.parts.iter().find(|p| p.kind == k).map(label).unwrap();
+    let (ear, servo) = (named(Kind::Ultrasonic), named(Kind::Servo));
+    let said = b.ok("change_world", json!({"steps": [{"do": "set", "item": ear, "on": "robot", "values": {"y": 5}}]}));
+    assert!(!said.contains("turns with"), "{said}");
+    let said = b.ok("change_world", json!({"steps": [{"do": "set", "item": ear, "on": servo}]}));
+    assert!(said.contains(&format!("turns with {servo}")), "{said}");
+    assert!(b.no("change_world", json!({"steps": [{"do": "set", "item": servo, "on": servo}]})).contains("sits on"));
+}
+
+#[test]
+fn a_simulation_tells_where_the_line_follower_drove() {
+    let mut b = bench(Template::LineFollower);
+    let said = b.ok("simulate", json!({"seconds": 4}));
+    assert!(said.contains("In its world:") && said.contains("The robot drove") && said.contains("line sensors were"), "{said}");
+}

@@ -157,7 +157,7 @@ impl App {
         if self.sheet.looked_at.elapsed() < WATCH {
             return false;
         }
-        self.sync_schematics() | self.sync_circuit()
+        self.sync_schematics() | self.sync_circuit() | self.sync_world()
     }
 
     /// Takes a newer circuit.json, unless there are changes here that it would replace.
@@ -236,6 +236,7 @@ impl App {
         if let (Some(Connection::Simulation(s)), Some(c)) = (&self.link, &self.circuit) {
             s.set_circuit(c.clone());
         }
+        self.world_follows_circuit();
     }
 
     // ---- Edits ----

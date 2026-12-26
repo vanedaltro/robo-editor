@@ -61,6 +61,9 @@ fn unsaved(app: &App) -> Option<String> {
     if app.circuit_dirty() {
         names.push("the circuit".into());
     }
+    if app.world_dirty() {
+        names.push("the world".into());
+    }
     (!names.is_empty()).then(|| names.join(", "))
 }
 

@@ -276,6 +276,16 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     if !probes.is_empty() {
         sim.set_probes(probes);
     }
+    let scene = super::world::current(s)?.map(|(mut w, _)| {
+        w.drop_missing(&c);
+        w.adopt(&c);
+        w
+    });
+    let tapes = scene.as_ref().map(crate::world::story::lines).unwrap_or_default();
+    let mut story = crate::world::story::Story::default();
+    if scene.is_some() {
+        sim.set_scene(scene.clone());
+    }
     let mut run = Run { name: s.handle("run"), frames: Vec::new() };
     let (mut lines, mut last, mut alerts, mut ended) = (Vec::new(), Frame::default(), Vec::<(u32, String)>::new(), None);
     let mut told_of = HashSet::new();
@@ -341,6 +351,9 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
                         field(hi, f32::max);
                     }
                 }
+                if let (Some(w), Some(p)) = (&scene, &f.place) {
+                    story.take(at, w, &c, p, &tapes);
+                }
                 run.frames.push((at, f.gpio.clone()));
                 last = f;
             }
@@ -370,6 +383,9 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     out.push(output(&lines));
     for (id, why) in alerts.iter().take(12) {
         out.push(format!("OVERLOAD or fault: {}: {why}", c.part(*id).map_or("circuit".into(), circuit::label)));
+    }
+    if scene.is_some() {
+        out.push(format!("In its world:\n  {}", story.tell().join("\n  ")));
     }
     let mut parts = Vec::new();
     for p in &c.parts {

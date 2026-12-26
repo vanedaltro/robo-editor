@@ -129,6 +129,7 @@ impl Runner {
         if let Some(p) = shared.pressed.take() {
             self.world.set_pressed(p);
         }
+        shared.arrange(&mut *self.world);
         let Some(vm) = &mut self.vm else { return };
         shared.input.drain(..).for_each(|l| vm.send(&l));
         self.fresh |= self.recorder.choose(&mut *self.world);

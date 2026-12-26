@@ -16,6 +16,7 @@ use crate::circuit::{Circuit, Device, Kind, Nets, Part};
 use crate::engine::{Frame, Pin};
 use crate::lcd::Backpack;
 use crate::own;
+use crate::world::place::Sense;
 use mpu6050::Mpu6050;
 use ssd1306::Ssd1306;
 use std::collections::BTreeMap;
@@ -214,7 +215,16 @@ impl Bus {
         self.gpio.clone_from(&frame.gpio);
         self.clock = (self.clock.0 + self.clock.1, dt, Instant::now());
         let now = self.clock.0;
+        let place = frame.place.clone();
         for m in &mut self.modules {
+            if let Some(Sense::Dials(dials)) = place.as_ref().and_then(|p| p.senses.get(&m.part)) {
+                let dial = |i: usize| dials.iter().find(|d| d.0 == i).map_or(0., |d| d.1);
+                match &mut m.chip {
+                    Chip::Motion(c) => c.motion.aim(dial(0), dial(1), dial(2), 0.),
+                    Chip::Laser(c) => c.see(dial(0), dial(1) / 100.),
+                    _ => {}
+                }
+            }
             let Some(state) = frame.parts.get_mut(&m.part) else { continue };
             let mut powered = state.volts as f64 > ENOUGH;
             if let Chip::Own(c) = &mut m.chip {

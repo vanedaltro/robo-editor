@@ -34,6 +34,7 @@ pub const DEBUGGER: u64 = 210;
 pub const QUESTION: u64 = 211;
 const TALK: u64 = 212;
 pub const SCREENS: u64 = 213;
+pub const WORLD: u64 = 250;
 pub const SCHEMATIC: u64 = 214;
 pub const SPICE: u64 = 215;
 pub const GRAPH: u64 = 216;
@@ -220,6 +221,11 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
         View::Code => vec![files(app), code(app)],
         View::Circuit => vec![drawing(app)],
         View::Schematic => app.schematic_panes(),
+        View::World => {
+            app.show_world();
+            let name = format!(" World{} ", if app.world_dirty() { " *" } else { "" });
+            vec![app.arena.view.node(WORLD).with_id("code").with_border_title(RichText::plain(name))]
+        }
         View::Screens => {
             app.show_screens();
             vec![app.screens.view.node(SCREENS).with_id("code").with_border_title(RichText::plain(" Displays and pins "))]
@@ -559,6 +565,7 @@ fn status(app: &mut App, caret: Option<(u32, u32)>) -> Node {
             Prompt::Watch => (" Watch: ".into(), "a value, such as speed or buffer[0]".into()),
             Prompt::NewProject => (" Folder of the new project: ".into(), "a name such as my-robot, or a path; Esc cancels".into()),
             Prompt::Folder => (" Open folder: ".into(), "a path such as ~/robots/arm".into()),
+            Prompt::World => app.world_question().unwrap_or_default(),
             _ => circuit::question(app, prompt).or_else(|| crate::schematic::keys::question(app, prompt)).unwrap_or_default(),
         };
         let mut field = Editor::new(EditMode::Field, first);
@@ -602,6 +609,7 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
         }
         Some(SYMBOLS) => vec![("↑↓", "Choose"), ("Enter", "Go there"), ("Esc", "Cancel")],
         Some(CIRCUIT) => app.circuit_hints(),
+        Some(WORLD) => app.world_hints(),
         Some(SCREENS) => app.screens_hints(),
         Some(SCHEMATIC | SPICE | GRAPH) => app.schematic_hints(),
         Some(SCOPE) => app.scope_hints(),

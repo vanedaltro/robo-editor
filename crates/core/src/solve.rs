@@ -9,6 +9,7 @@ use crate::lcd;
 use crate::logic::Logic;
 use crate::own::{self, Formula, Own, Shown, What};
 use crate::stepper::{Motor, Rotor, coils};
+use crate::world::place::Sense;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -348,6 +349,13 @@ impl Engine for World {
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
         World::follow(self, changes, dt);
     }
+    fn set_shafts(&mut self, speeds: &[(u32, f64)]) {
+        self.shafts = speeds.iter().map(|(id, w)| (*id, w * 60. / std::f64::consts::TAU)).collect();
+    }
+    fn set_senses(&mut self, senses: &HashMap<u32, Sense>) {
+        self.senses.clone_from(senses);
+        self.notice();
+    }
     fn set_registers(&mut self, parts: Vec<(u32, Vec<f64>)>) {
         self.registers = parts.into_iter().collect();
     }
@@ -445,6 +453,9 @@ pub struct World {
     /// Pins that steppers listen to, as far as they have been followed.
     heard: HashMap<u8, bool>,
     pressed: std::collections::HashSet<u32>,
+    /// Motors that a world turns, in rpm, and what sensors notice there.
+    shafts: HashMap<u32, f64>,
+    senses: HashMap<u32, Sense>,
     probes: Vec<End>,
     /// Capacitor volts and winding amps as `trace` left them. It follows every
     /// edge, so between them its values swing around those of `step`.
@@ -485,6 +496,8 @@ impl World {
             texts: Vec::new(),
             heard: HashMap::new(),
             pressed: Default::default(),
+            shafts: HashMap::new(),
+            senses: HashMap::new(),
             probes: Vec::new(),
             fine: None,
             logic: Logic::default(),
@@ -503,6 +516,22 @@ impl World {
     }
 
     /// Takes edits while running. Parts that remain keep their motion.
+    /// Turns the dials of sensors to what they notice in a world.
+    fn notice(&mut self) {
+        for (id, sense) in &self.senses {
+            if let (Sense::Dials(dials), Some(p)) = (sense, self.circuit.part_mut(*id)) {
+                dials.iter().for_each(|(ix, to)| p.set_dial(*ix, *to));
+            }
+        }
+    }
+
+    fn darkness(&self, p: &Part) -> [f64; 8] {
+        match self.senses.get(&p.id) {
+            Some(Sense::Dark(dark)) => *dark,
+            _ => p.darkness(),
+        }
+    }
+
     pub fn set_circuit(&mut self, circuit: Circuit) {
         self.nets = circuit.nets(self.board);
         self.pads = pads(&circuit, &self.nets, self.board);
@@ -528,6 +557,7 @@ impl World {
         self.states.retain(|id, _| circuit.part(*id).is_some());
         self.shown.retain(|id, _| circuit.part(*id).is_some());
         self.circuit = circuit;
+        self.notice();
         let of = |kind| self.circuit.parts.iter().filter(move |p| p.kind == kind);
         self.has_motor = of(Kind::DcMotor).chain(of(Kind::EncoderMotor)).next().is_some();
         self.resistors = of(Kind::Resistor).map(|p| (self.n(p, "1"), self.n(p, "2"))).collect();
@@ -913,7 +943,7 @@ impl World {
                     let lit = state.level > 0.;
                     els.push(El::Resistor(n("VCC"), n("GND"), if lit { 50. } else { 5000. }));
                     els.push(El::Resistor(n("VCC"), n("LEDON"), 47_000.));
-                    for (name, dark) in ["1", "2", "3", "4", "5", "6", "7", "8"].into_iter().zip(p.darkness()) {
+                    for (name, dark) in ["1", "2", "3", "4", "5", "6", "7", "8"].into_iter().zip(self.darkness(p)) {
                         let share = if lit { 0.05 + 0.9 * dark } else { 0.98 };
                         divider(&mut els, n("VCC"), n(name), n("GND"), 47_000., share);
                     }
@@ -1382,7 +1412,12 @@ impl World {
                 let rpm = s.rpm as f64;
                 let friction = if rpm.abs() > 0.5 { 10. * rpm.signum() } else { drive.clamp(-10., 10.) };
                 let next = rpm + (drive - friction) * dt / 0.1;
-                s.rpm = if rpm != 0. && next.signum() != rpm.signum() && drive.abs() < 10. { 0. } else { next } as f32;
+                s.rpm = match self.shafts.get(&p.id) {
+                    // The wheel on it has its own weight and friction.
+                    Some(given) => *given,
+                    None if rpm != 0. && next.signum() != rpm.signum() && drive.abs() < 10. => 0.,
+                    None => next,
+                } as f32;
                 s.angle = (s.angle + s.rpm * 6. * dt as f32).rem_euclid(360.);
                 if s.volts.abs() > 12. {
                     frame.alerts.push((p.id, format!("{:.0} V is too much for this 6 V motor.", s.volts.abs())));

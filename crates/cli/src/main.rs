@@ -29,6 +29,7 @@ mod stepping;
 mod terminal;
 mod traces;
 mod view;
+mod world;
 #[cfg(test)]
 mod tests;
 
@@ -103,6 +104,14 @@ enum Command {
         /// Stop after this many seconds and show how each part ended up
         #[arg(long)]
         seconds: Option<f64>,
+    },
+    /// Show the world the simulated robot drives in, in words; fails if something in it looks wrong
+    World {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Make one for the robot of the circuit
+        #[arg(long)]
+        new: bool,
     },
     /// Run on the board or in the simulation, stop at breakpoints, step and read values
     Debug {
@@ -201,6 +210,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Monitor { port, baud } => batch::monitor(&find_port(port)?, baud),
         Command::Simulate { folder, seconds } => batch::simulate(&open(folder)?, seconds),
         Command::Debug { folder, breaks, probe, simulate } => debug::run(&open(folder)?, &breaks, probe.as_deref(), simulate),
+        Command::World { folder, new } => world::run(&open(folder)?, new),
         Command::Machine(c) => machine::run(c),
         Command::Scope(o) => scope::run(&o),
         Command::Instrument(o) => instrument::run(&o),

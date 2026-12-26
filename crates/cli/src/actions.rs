@@ -66,6 +66,7 @@ pub const LAST_PIN: u64 = 75;
 pub const RULE: u64 = 76;
 pub const RUN_TO: u64 = 77;
 pub const PINS: u64 = 78;
+pub const SHOW_WORLD: u64 = 79;
 
 type Key = (KeySymbol, Modifiers);
 
@@ -132,6 +133,7 @@ pub fn all() -> Vec<Action> {
         a(HOVER, "Explain the name under the cursor", "Alt+H", &[alt('h')]),
         a(SHOW_CIRCUIT, "Circuit, or back to the code", "F2", &[function(2)]),
         a(SHOW_SCREENS, "Displays and live pins, or back to the code", "Alt+D", &[alt('d')]),
+        a(SHOW_WORLD, "The robot's world, or back to the code", "Alt+W", &[alt('w')]),
         a(SHOW_SCHEMATIC, "Schematic, or back to the code", "Alt+C", &[alt('c')]),
         a(NEW_SCHEMATIC, "New schematic, empty or from an example", "", &[]),
         a(IMPORT_SCHEMATIC, "Schematic: make one from this SPICE file", "", &[]),

@@ -70,7 +70,7 @@ pub fn inside(relative: &str) -> Result<PathBuf> {
 /// programs run during a build is left to the user.
 pub fn writable(s: &Session, relative: &str) -> Result<PathBuf> {
     let path = inside(relative)?;
-    if path == Path::new(crate::circuit::Circuit::FILE) || own::id_of(&path).is_some() {
+    if path == Path::new(crate::circuit::Circuit::FILE) || path == Path::new(crate::world::Scene::FILE) || own::id_of(&path).is_some() {
         return Ok(path);
     }
     let name = folded(&path.file_name().unwrap_or_default().to_string_lossy());
@@ -377,6 +377,9 @@ fn editable(s: &Session, name: &str) -> Result<PathBuf> {
     let path = writable(s, name)?;
     if path.file_name().is_some_and(|n| n == crate::circuit::Circuit::FILE) {
         bail!("Use change_circuit for the circuit.");
+    }
+    if path == Path::new(crate::world::Scene::FILE) {
+        bail!("Use change_world for the world.");
     }
     Ok(path)
 }
