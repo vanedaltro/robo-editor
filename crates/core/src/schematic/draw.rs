@@ -168,8 +168,8 @@ pub fn sheet(sheet: &Sheet, library: &Library) -> Vec<Drawn> {
             out.push(Drawn { id, ink: Ink::Pin, what: What::Shape(Shape::Circle { x: at.x as f32, y: at.y as f32, r: 0.18 }) });
         }
     }
-    for p in junctions(sheet, library) {
-        out.push(Drawn { id: 0, ink: Ink::Junction, what: What::Shape(Shape::Circle { x: p.x as f32, y: p.y as f32, r: 0.16 }) });
+    for p in junctions(sheet, library).into_iter().filter(|p| sheet.junction(*p).is_none()) {
+        out.push(dot(0, p));
     }
     for l in &sheet.labels {
         out.extend(label(l));
@@ -184,6 +184,10 @@ pub fn sheet(sheet: &Sheet, library: &Library) -> Vec<Drawn> {
         lines(&mut out, n.id, Ink::Note, n.at, &n.text);
     }
     out
+}
+
+fn dot(id: u32, p: Point) -> Drawn {
+    Drawn { id, ink: Ink::Junction, what: What::Shape(Shape::Circle { x: p.x as f32, y: p.y as f32, r: 0.16 }) }
 }
 
 pub fn wire(w: &Wire) -> Drawn {
@@ -234,6 +238,7 @@ pub fn label(l: &Label) -> Vec<Drawn> {
         Drawn { id: l.id, ink: Ink::Label, what: What::Text { x, y, text: l.text.clone(), side, size: SMALL } }
     };
     match l.kind {
+        LabelKind::Junction => vec![dot(l.id, l.at)],
         LabelKind::Ground => vec![line(&[(0., 0.), (0.5, 0.)]), line(&[(0.5, -0.7), (0.5, 0.7)]), line(&[(0.8, -0.42), (0.8, 0.42)]), line(&[(1.1, -0.15), (1.1, 0.15)])],
         LabelKind::Power => vec![line(&[(0., 0.), (0.6, 0.)]), line(&[(0.6, -0.6), (0.6, 0.6)]), text(1.15)],
         LabelKind::Net => {

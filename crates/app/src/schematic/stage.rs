@@ -4,7 +4,7 @@
 use super::camera::Camera;
 use super::quick::Thing;
 use solder_core::schematic::draw::{self, Drawn, Ink, What};
-use solder_core::schematic::edit::{self, Change, Hit, Ids};
+use solder_core::schematic::edit::{self, Change, Dot, Hit, Ids};
 use solder_core::schematic::route::{Router, corner};
 use solder_core::schematic::{Editor, Label, LabelKind, Library, Netlist, Part, Point, Sheet, pt};
 use std::sync::Arc;
@@ -22,6 +22,8 @@ pub enum Tool {
     /// Waits for the start of a wire.
     Wire,
     Wiring(Way),
+    /// A click puts a dot on a wire, or takes one away.
+    Junction,
     /// A click plots what it is on.
     Probe,
 }
@@ -42,6 +44,8 @@ pub struct Way {
     router: Router,
     /// Which way the last piece starts, if the user chose.
     level_first: Option<bool>,
+    /// The next click after this wire starts another one.
+    again: bool,
     to: Point,
     /// All corners up to the pointer.
     pub shown: Vec<Point>,
@@ -129,11 +133,75 @@ impl Stage {
     /// The place a wire would take: a pin, wire or name near the pointer, or the grid.
     pub fn snap(&self, p: P) -> (Point, bool) {
         let near = Self::place(p);
-        // All of these lie on the grid, so it is the place itself or none.
-        let holds = self.ed.sheet().wires.iter().any(|w| w.touches(near))
-            || self.ed.sheet().labels.iter().any(|l| l.at == near)
-            || self.ed.sheet().parts.iter().any(|p| self.ed.library().get(&p.symbol).is_some_and(|s| p.pins(s).any(|at| at == near)));
-        (near, holds)
+        if self.holds(near) {
+            return (near, true);
+        }
+        let sheet = self.ed.sheet();
+        let far = |q: Point| (q.x as f32 - p.0).hypot(q.y as f32 - p.1);
+        // Not so far that a corner cannot lie right beside something.
+        let reach = (10. / self.camera.zoom).clamp(0.7, 0.95);
+        let nearest = |places: &mut dyn Iterator<Item = Point>| places.min_by(|a, b| far(*a).total_cmp(&far(*b)));
+        let ends = sheet.wires.iter().flat_map(|w| [w.from, w.to]);
+        let onto = sheet.wires.iter().map(|w| pt(near.x.clamp(w.from.x.min(w.to.x), w.from.x.max(w.to.x)), near.y.clamp(w.from.y.min(w.to.y), w.from.y.max(w.to.y))));
+        let places = nearest(&mut self.pins().chain(ends).chain(sheet.labels.iter().map(|l| l.at))).filter(|q| far(*q) <= reach);
+        if let Some(at) = places.or_else(|| nearest(&mut onto.into_iter()).filter(|q| far(*q) <= reach)) {
+            return (at, true);
+        }
+        // On the body of a part, the wire goes to its nearest pin.
+        if let Tool::Wiring(way) = &self.tool {
+            for part in &sheet.parts {
+                let Some(s) = self.ed.library().get(&part.symbol) else { continue };
+                let (l, t, r, b) = s.turned_body(part);
+                if l < p.0 && p.0 < r && t < p.1 && p.1 < b && !part.pins(s).any(|q| q == way.fixed[0]) && let Some(at) = nearest(&mut part.pins(s)) {
+                    return (at, true);
+                }
+            }
+        }
+        (near, false)
+    }
+
+    /// The places of all pins.
+    pub fn pins(&self) -> impl Iterator<Item = Point> {
+        self.ed.sheet().parts.iter().flat_map(|p| self.ed.library().get(&p.symbol).into_iter().flat_map(|s| p.pins(s)))
+    }
+
+    /// Whether a wire that ends here would connect.
+    pub fn holds(&self, at: Point) -> bool {
+        self.ed.sheet().wires.iter().any(|w| w.touches(at)) || self.ed.sheet().labels.iter().any(|l| l.at == at) || self.pins().any(|p| p == at)
+    }
+
+    /// What a click here means. In free space a pin counts from farther away.
+    fn look(&self, at: P) -> Option<Hit> {
+        self.ed.hits(at.0, at.1, self.reach()).first().copied().or_else(|| {
+            let wide = (12. / self.camera.zoom).clamp(0.4, 1.2);
+            self.ed.hits(at.0, at.1, wide).first().copied().filter(|h| matches!(h, Hit::Pin { .. }))
+        })
+    }
+
+    /// Where a drag from this thing starts a wire: at pins, dots and loose ends. When it is
+    /// selected, a drag moves it.
+    pub fn starts(&self, hit: Hit) -> Option<Point> {
+        let sheet = self.ed.sheet();
+        let at = match hit {
+            Hit::Pin { at, .. } => at,
+            Hit::Label(id) => sheet.label(id).filter(|l| l.kind == LabelKind::Junction)?.at,
+            Hit::WireEnd { at, .. } => {
+                let alone = sheet.wires.iter().filter(|w| w.touches(at)).count() == 1 && !sheet.labels.iter().any(|l| l.at == at);
+                alone.then_some(at)?
+            }
+            _ => return None,
+        };
+        (!self.ed.selection.contains(&hit.id())).then_some(at)
+    }
+
+    /// What the wire that is being drawn would connect to.
+    pub fn target(&self) -> Option<Hit> {
+        let Tool::Wiring(way) = &self.tool else { return None };
+        let at = way.end();
+        if way.shown.len() < 2 || !self.holds(at) {
+            return None;
+        }
+        self.ed.hits(at.x as f32, at.y as f32, 0.1).into_iter().find(|h| matches!(h, Hit::Pin { .. } | Hit::WireEnd { .. } | Hit::Wire(_) | Hit::Label(_)))
     }
 
     // ---- What to draw ----
@@ -210,10 +278,14 @@ impl Stage {
             Tool::Wire => {
                 let (from, _) = self.snap(at);
                 self.start_wire(from);
+                if let Tool::Wiring(way) = &mut self.tool {
+                    way.again = true;
+                }
                 self.gesture = Some(Gesture::Wire { from: px });
                 return Act::None;
             }
             Tool::Wiring(_) => return self.wire_click(at),
+            Tool::Junction => return self.junction(at),
             Tool::Probe => {
                 return match self.ed.hits(at.0, at.1, self.reach()).first() {
                     Some(hit) => Act::Plot { hit: *hit, against: copy },
@@ -225,8 +297,7 @@ impl Stage {
             }
             Tool::Select => {}
         }
-        let hits = self.ed.hits(at.0, at.1, self.reach());
-        let Some(hit) = hits.first().copied() else {
+        let Some(hit) = self.look(at) else {
             if !more {
                 self.ed.selection.clear();
             }
@@ -234,10 +305,7 @@ impl Stage {
             return Act::None;
         };
         // A wire starts at a pin, unless the part is chosen and the user wants to drag it.
-        if let Hit::Pin { part, at, .. } = hit
-            && !more
-            && !self.ed.selection.contains(&part)
-        {
+        if !more && !(copy && matches!(hit, Hit::WireEnd { .. })) && let Some(at) = self.starts(hit) {
             self.ed.selection.clear();
             self.start_wire(at);
             self.gesture = Some(Gesture::Wire { from: px });
@@ -297,12 +365,13 @@ impl Stage {
             Some(Gesture::Box { .. }) => return true,
             _ => {}
         }
+        let to = self.snap(at).0;
         if let Tool::Wiring(way) = &mut self.tool {
-            way.aim(Self::place(at));
+            way.aim(to);
         }
         let hover = match self.tool {
             Tool::Place(_) => None,
-            _ => self.ed.hits(at.0, at.1, self.reach()).first().copied(),
+            _ => self.look(at),
         };
         let same = std::mem::replace(&mut self.hover, hover) == hover;
         !same || !matches!(self.tool, Tool::Select | Tool::Probe) && before != Some(Self::place(at))
@@ -328,8 +397,9 @@ impl Stage {
                 self.ed.selection = found;
             }
             Some(Gesture::Wire { from }) if (px.0 - from.0).abs().max((px.1 - from.1).abs()) > SLACK => {
+                let to = self.snap(at).0;
                 if let Tool::Wiring(way) = &mut self.tool {
-                    way.aim(Self::place(at));
+                    way.aim(to);
                     if way.shown.len() > 1 {
                         return self.finish_wire();
                     }
@@ -346,10 +416,15 @@ impl Stage {
         self.gesture = None;
         if let Tool::Wiring(way) = &mut self.tool {
             // The two clicks fixed this place already.
+            way.again = false;
             if way.fixed.len() > 1 {
                 return self.finish_wire();
             }
             self.tool = Tool::Select;
+        }
+        if matches!(self.tool, Tool::Wire) {
+            self.tool = Tool::Select;
+            return Act::None;
         }
         if !matches!(self.tool, Tool::Select) {
             return Act::None;
@@ -399,7 +474,7 @@ impl Stage {
         let shown = scene.iter().filter(|d| d.id == id && ink.contains(&d.ink)).find_map(text_box);
         let (text, or) = match words {
             Words::Text => {
-                let l = sheet.labels.iter().find(|l| l.id == id && l.kind != LabelKind::Ground).map(|l| (l.text.clone(), l.at));
+                let l = sheet.labels.iter().find(|l| l.id == id && l.kind.has_text()).map(|l| (l.text.clone(), l.at));
                 let d = sheet.directives.iter().find(|d| d.id == id).map(|d| (d.text.clone(), d.at));
                 l.or(d).or_else(|| sheet.notes.iter().find(|n| n.id == id).map(|n| (n.text.clone(), n.at)))?
             }
@@ -454,7 +529,7 @@ impl Stage {
 
     pub fn start_wire(&mut self, from: Point) {
         let router = Router::new(self.ed.sheet(), self.ed.library());
-        self.tool = Tool::Wiring(Way { fixed: vec![from], router, level_first: None, to: from, shown: vec![from] });
+        self.tool = Tool::Wiring(Way { fixed: vec![from], router, level_first: None, again: false, to: from, shown: vec![from] });
     }
 
     /// The key W: starts at the pin or wire under the pointer, or waits for a click.
@@ -487,7 +562,41 @@ impl Stage {
         if way.shown.len() > 1 {
             self.ed.wire(&way.shown);
         }
+        if way.again {
+            self.tool = Tool::Wire;
+        }
         self.told()
+    }
+
+    // ---- Junctions ----
+
+    /// Puts a dot on the wire here, or takes away the one that is there.
+    fn junction(&mut self, at: P) -> Act {
+        let (at, _) = self.snap(at);
+        match self.ed.junction(at) {
+            Dot::Nothing => Act::Say("There is no wire here. A junction goes on a wire, or where two of them cross".into()),
+            Dot::Removed(true) => Act::Say("The wires only cross here now".into()),
+            Dot::Placed(_, true) => match self.told() {
+                Act::None => Act::Say("The two wires are connected now".into()),
+                told => told,
+            },
+            _ => self.told(),
+        }
+    }
+
+    /// The key J: a dot on the wire under the pointer, or waits for a click.
+    pub fn junction_key(&mut self) -> Act {
+        self.gesture = None;
+        match self.mouse {
+            Some(m) if self.ed.sheet().wires.iter().any(|w| w.touches(self.snap(m).0)) => {
+                self.tool = Tool::Select;
+                self.junction(m)
+            }
+            _ => {
+                self.tool = Tool::Junction;
+                Act::None
+            }
+        }
     }
 
     /// Bends the wire the other way.
@@ -511,7 +620,7 @@ impl Stage {
                 Ghost::Part(p)
             }
             Thing::Label(kind, text) => {
-                let usual = match kind { LabelKind::Ground => "", LabelKind::Power => "VCC", LabelKind::Net => "net", LabelKind::Input => "in", LabelKind::Output => "out", LabelKind::Port => "port" };
+                let usual = match kind { LabelKind::Ground | LabelKind::Junction => "", LabelKind::Power => "VCC", LabelKind::Net => "net", LabelKind::Input => "in", LabelKind::Output => "out", LabelKind::Port => "port" };
                 Ghost::Label(Label { kind: *kind, text: if text.is_empty() { usual.into() } else { text.clone() }, ..Label::default() })
             }
             Thing::Note(t) => Ghost::Note(if t.is_empty() { "Note".into() } else { t.clone() }),

@@ -3,7 +3,7 @@
 
 use super::netlist::natural;
 use super::route::corner;
-use super::{Directive, Label, Library, Note, Part, Point, Schematic, Sheet, Symbol, Wire, pt};
+use super::{Directive, Label, LabelKind, Library, Note, Part, Point, Schematic, Sheet, Symbol, Wire, pt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -36,7 +36,9 @@ pub fn tidy(sheet: &mut Sheet, next: &mut u32) {
         let i = runs.partition_point(|r| (r.0, r.1, r.2) < (up, line, at));
         i > 0 && { let r = &runs[i - 1]; (r.0, r.1) == (up, line) && r.2 < at && at < r.3 }
     };
-    let crossings: HashSet<Point> = sheet.wires.iter().flat_map(|w| [w.from, w.to]).filter(|p| through(false, p.y, p.x) && through(true, p.x, p.y)).collect();
+    // A dot on two wires that cross connects them for good, so that they also move as one.
+    let dots = sheet.labels.iter().filter(|l| l.kind == LabelKind::Junction).map(|l| l.at);
+    let crossings: HashSet<Point> = sheet.wires.iter().flat_map(|w| [w.from, w.to]).chain(dots).filter(|p| through(false, p.y, p.x) && through(true, p.x, p.y)).collect();
     let mut used = HashSet::new();
     let mut out: Vec<Wire> = Vec::with_capacity(runs.len());
     for (up, line, a, b, made_of) in &runs {
@@ -66,6 +68,107 @@ pub fn tidy(sheet: &mut Sheet, next: &mut u32) {
     }
     out.sort_by_key(|w| w.id);
     sheet.wires = out;
+    // A dot is nothing without a wire.
+    let (wires, mut dotted) = (&sheet.wires, HashSet::new());
+    sheet.labels.retain(|l| l.kind != LabelKind::Junction || wires.iter().any(|w| w.touches(l.at)) && dotted.insert(l.at));
+}
+
+/// Makes one wire of two that go on through this place, so that others only cross them there.
+fn weld(sheet: &mut Sheet, at: Point) {
+    for level in [true, false] {
+        let ends: Vec<usize> = (0..sheet.wires.len()).filter(|i| sheet.wires[*i].level() == level && sheet.wires[*i].ends_at(at)).collect();
+        if let [a, b] = ends[..] {
+            let far = |w: &Wire| if w.from == at { w.to } else { w.from };
+            let (from, to) = (far(&sheet.wires[a]), far(&sheet.wires[b]));
+            // Two pieces on the same side do not go on.
+            if (Wire { id: 0, from, to }).touches(at) {
+                (sheet.wires[a].from, sheet.wires[a].to) = (from, to);
+                sheet.wires.remove(b);
+            }
+        }
+    }
+}
+
+/// What [`junction`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dot {
+    /// It is there now, with this id. The flag says that it joined two wires that crossed.
+    Placed(u32, bool),
+    /// It is gone. The flag says that two wires only cross there now.
+    Removed(bool),
+    /// There is no wire.
+    Nothing,
+}
+
+/// Puts a dot on a wire, to connect others there. Where two wires cross, it connects them.
+/// Where there is one already, it is taken away.
+pub fn junction(sheet: &mut Sheet, library: &Library, next: &mut u32, at: Point) -> Dot {
+    let through = |s: &Sheet, level: bool| {
+        let on: Vec<&Wire> = s.wires.iter().filter(|w| w.level() == level && w.touches(at)).collect();
+        let of = |p: Point| if level { p.x } else { p.y };
+        on.iter().any(|w| of(w.from).min(of(w.to)) < of(at)) && on.iter().any(|w| of(w.from).max(of(w.to)) > of(at))
+    };
+    let crossing = through(sheet, true) && through(sheet, false);
+    let held = sheet.parts.iter().any(|p| library.get(&p.symbol).is_some_and(|s| p.pins(s).any(|q| q == at)));
+    let joined = crossing && sheet.wires.iter().any(|w| w.ends_at(at));
+    if let Some(id) = sheet.junction(at).map(|l| l.id) {
+        delete(sheet, next, &[id].into());
+        return Dot::Removed(crossing && !held);
+    }
+    if joined && !held {
+        weld(sheet, at);
+        tidy(sheet, next);
+        return Dot::Removed(true);
+    }
+    if !sheet.wires.iter().any(|w| w.touches(at)) {
+        return Dot::Nothing;
+    }
+    let id = *next;
+    *next += 1;
+    sheet.labels.push(Label { id, kind: LabelKind::Junction, at, ..Label::default() });
+    tidy(sheet, next);
+    Dot::Placed(id, crossing && !joined)
+}
+
+/// Moves a dot along its wire. A wire that ends there comes with it.
+fn slide(sheet: &mut Sheet, library: &Library, next: &mut u32, id: u32, by: Point) {
+    let Some(at) = sheet.label(id).map(|l| l.at) else { return };
+    let pins: Vec<Point> = sheet.parts.iter().filter_map(|p| Some(p.pins(library.get(&p.symbol)?))).flatten().collect();
+    if pins.contains(&at) {
+        return;
+    }
+    let along = |level: bool| {
+        let of = |p: Point| if level { p.x } else { p.y };
+        let on = sheet.wires.iter().filter(|w| w.level() == level && w.touches(at)).flat_map(|w| [of(w.from), of(w.to)]);
+        let (low, high) = on.fold((of(at), of(at)), |r, v| (r.0.min(v), r.1.max(v)));
+        (low < of(at) && of(at) < high).then_some((low, high))
+    };
+    // Between two wires that cross it has nowhere to go, and on a corner neither.
+    let (level, to) = match (along(true), along(false)) {
+        (Some((l, h)), None) => (true, pt((at.x + by.x).clamp(l, h), at.y)),
+        (None, Some((l, h))) => (false, pt(at.x, (at.y + by.y).clamp(l, h))),
+        _ => return,
+    };
+    if to == at {
+        return;
+    }
+    let shift = to - at;
+    let branches: Vec<Wire> = sheet.wires.iter().filter(|w| w.level() != level && w.ends_at(at)).copied().collect();
+    for b in branches {
+        let far = if b.from == at { b.to } else { b.from };
+        let away = |p: &Point| (p.x - at.x).abs() + (p.y - at.y).abs();
+        // What is fastened to it on the way stays, and so does the wire from there on.
+        let stops = sheet.wires.iter().flat_map(|w| [w.from, w.to]).chain(pins.iter().copied()).chain(sheet.labels.iter().map(|l| l.at));
+        let stop = stops.filter(|p| *p != at && b.touches(*p)).min_by_key(away).unwrap_or(far);
+        sheet.wires.retain(|w| w.id != b.id);
+        for (from, to) in [(far, stop), (stop, stop + shift), (stop + shift, to)] {
+            if from != to {
+                sheet.wires.push(Wire { id: *next, from, to });
+                *next += 1;
+            }
+        }
+    }
+    sheet.labels.iter_mut().filter(|l| l.id == id).for_each(|l| l.at = to);
 }
 
 /// Adds a wire along `points`. Slanted steps get a corner. Where it covers a part with two pins
@@ -205,6 +308,10 @@ pub fn change(sheet: &mut Sheet, library: &Library, next: &mut u32, ids: &Ids, h
     if ids.is_empty() || how == Change::Shift(pt(0, 0)) {
         return;
     }
+    if let Change::Shift(by) = how && ids.iter().all(|id| sheet.label(*id).is_some_and(|l| l.kind == LabelKind::Junction)) {
+        ids.iter().for_each(|id| slide(sheet, library, next, *id, by));
+        return tidy(sheet, next);
+    }
     let chosen = |id: &u32| ids.contains(id);
     let moving_wires: Vec<Wire> = sheet.wires.iter().filter(|w| chosen(&w.id)).copied().collect();
     let on_moving = |p: Point| moving_wires.iter().any(|w| w.touches(p));
@@ -302,7 +409,8 @@ pub fn change(sheet: &mut Sheet, library: &Library, next: &mut u32, ids: &Ids, h
     }
     let before = std::mem::replace(&mut sheet.wires, wires);
     for l in &mut sheet.labels {
-        if ids.contains(&l.id) {
+        // A dot goes where its wire goes.
+        if ids.contains(&l.id) && l.kind != LabelKind::Junction {
             how.label(l);
         } else if on_moving(l.at) {
             l.at = how.point(l.at);
@@ -326,11 +434,13 @@ pub fn change(sheet: &mut Sheet, library: &Library, next: &mut u32, ids: &Ids, h
 }
 
 pub fn delete(sheet: &mut Sheet, next: &mut u32, ids: &Ids) {
+    let dots: Vec<Point> = sheet.labels.iter().filter(|l| l.kind == LabelKind::Junction && ids.contains(&l.id)).map(|l| l.at).collect();
     sheet.parts.retain(|x| !ids.contains(&x.id));
     sheet.wires.retain(|x| !ids.contains(&x.id));
     sheet.labels.retain(|x| !ids.contains(&x.id));
     sheet.notes.retain(|x| !ids.contains(&x.id));
     sheet.directives.retain(|x| !ids.contains(&x.id));
+    dots.into_iter().for_each(|p| weld(sheet, p));
     tidy(sheet, next);
 }
 
@@ -389,8 +499,12 @@ pub const LETTER: f32 = 0.55;
 
 fn label_box(l: &Label) -> (f32, f32, f32, f32) {
     use super::LabelKind::*;
+    if l.kind == Junction {
+        let (x, y) = (l.at.x as f32, l.at.y as f32);
+        return (x - 0.3, y - 0.3, x + 0.3, y + 0.3);
+    }
     let long = match l.kind {
-        Ground => 1.2,
+        Ground | Junction => 1.2,
         Power => 1.5,
         Net => l.text.chars().count() as f32 * LETTER + 0.5,
         _ => l.text.chars().count() as f32 * LETTER + 1.4,
@@ -453,11 +567,16 @@ pub fn hits(sheet: &Sheet, library: &Library, x: f32, y: f32, reach: f32) -> Vec
     let ends = sheet.wires.iter().flat_map(|w| [w.from, w.to].into_iter().filter(|p| near(*p)).map(|at| Hit::WireEnd { wire: w.id, at }).collect::<Vec<_>>());
     let wires = sheet.wires.iter().filter(|w| within((w.from.x.min(w.to.x) as f32, w.from.y.min(w.to.y) as f32, w.from.x.max(w.to.x) as f32, w.from.y.max(w.to.y) as f32), reach)).map(|w| Hit::Wire(w.id));
     let boxed = |id: u32| extent(sheet, library, id).is_some_and(|b| within(b, 0.));
-    let labels = sheet.labels.iter().filter(|l| within(label_box(l), 0.)).map(|l| Hit::Label(l.id));
+    let labels = sheet.labels.iter().filter(|l| l.kind != LabelKind::Junction && within(label_box(l), 0.)).map(|l| Hit::Label(l.id));
     let directives = sheet.directives.iter().filter(|d| boxed(d.id)).map(|d| Hit::Directive(d.id));
     let notes = sheet.notes.iter().filter(|n| boxed(n.id)).map(|n| Hit::Note(n.id));
     let bodies = bodies.into_iter().map(|b| b.1);
+    // The nearest pin first, for those that are close together.
+    let far = |h: &Hit| match h { Hit::Pin { at, .. } => (at.x as f32 - x).powi(2) + (at.y as f32 - y).powi(2), _ => 0. };
+    pins.sort_by(|a, b| far(a).total_cmp(&far(b)));
     let mut out = pins;
+    // A dot is easier to hit than its size.
+    out.extend(sheet.labels.iter().filter(|l| l.kind == LabelKind::Junction && near(l.at)).map(|l| Hit::Label(l.id)));
     out.extend(ends);
     out.extend(labels.chain(wires).chain(bodies).chain(directives).chain(notes));
     out

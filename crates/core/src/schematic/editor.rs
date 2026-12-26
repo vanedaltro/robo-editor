@@ -179,6 +179,10 @@ impl Editor {
             *next
         })
     }
+    /// Puts a dot on a wire, joins two that cross, or takes away the one that is there.
+    pub fn junction(&mut self, at: Point) -> edit::Dot {
+        self.on_sheet(|s, l, next| edit::junction(s, l, next, at))
+    }
     /// Draws a wire along these places, for example from `Router::route`.
     pub fn wire(&mut self, points: &[Point]) {
         self.on_sheet(|s, l, next| edit::add_wire(s, l, next, points));

@@ -132,6 +132,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("g", "Go to a part or net by name"),
     ("a", "Add: 10k, 100n, npn, V sin 5 1k, gnd, +5V"),
     ("w Enter", "Wire from here; Enter sets a corner or ends it"),
+    ("W", "Junction: a dot on a wire, or join two that cross; again takes it away"),
     ("e", "Values of the part, or the text"),
     ("n", "Name the net here"),
     ("m", "Move, and the wires follow"),
@@ -209,7 +210,7 @@ impl Card {
             return Some(Card::Form { id, title, entries, at });
         }
         let (title, text) = if let Some(l) = sheet.label(id) {
-            if l.kind == solder_core::schematic::LabelKind::Ground {
+            if !l.kind.has_text() {
                 return None;
             }
             ("Name of the net", &l.text)

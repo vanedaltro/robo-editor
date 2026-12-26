@@ -7,7 +7,7 @@
 //!
 //! Places are on a grid of whole numbers, with y pointing down. A pin, wire or name connects
 //! with whatever touches it: the end of a wire on another wire is a junction, while two wires
-//! that only cross are not connected.
+//! that only cross are not connected. [`LabelKind::Junction`] is one that somebody put there.
 
 pub mod apply;
 pub mod check;
@@ -41,7 +41,7 @@ use std::path::Path;
 /// The ending of schematic files.
 pub const EXTENSION: &str = "schem";
 /// Higher than this was written by a newer Solder.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// A place on the grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -169,9 +169,15 @@ pub enum LabelKind {
     Input,
     Output,
     Port,
+    /// No name, only a dot on a wire. Where two wires cross it connects them.
+    Junction,
 }
 
 impl LabelKind {
+    /// Whether its text says something.
+    pub fn has_text(self) -> bool {
+        !matches!(self, LabelKind::Ground | LabelKind::Junction)
+    }
     pub fn is_port(self) -> bool {
         matches!(self, LabelKind::Input | LabelKind::Output | LabelKind::Port)
     }
@@ -234,6 +240,10 @@ impl Sheet {
     }
     pub fn label(&self, id: u32) -> Option<&Label> {
         self.labels.iter().find(|l| l.id == id)
+    }
+    /// The dot that somebody put at this place.
+    pub fn junction(&self, at: Point) -> Option<&Label> {
+        self.labels.iter().find(|l| l.kind == LabelKind::Junction && l.at == at)
     }
     /// The ids of everything on it.
     pub fn ids(&self) -> impl Iterator<Item = u32> {
@@ -339,7 +349,9 @@ impl Schematic {
             out.push_str(&format!("{indent}]{comma}\n"));
         }
         let text = |t: &str| serde_json::to_string(t).expect("text");
-        let mut out = format!("{{\n  \"solder_schematic\": {FORMAT},\n  \"title\": {},\n", text(&self.title));
+        // Older versions of Solder can read it as long as nothing in it is new to them.
+        let format = if self.sheets.iter().flat_map(|s| &s.labels).any(|l| l.kind == LabelKind::Junction) { FORMAT } else { 1 };
+        let mut out = format!("{{\n  \"solder_schematic\": {format},\n  \"title\": {},\n", text(&self.title));
         let analyses: Vec<String> = self.analyses.iter().map(|s| format!("{}{}", if s.on { "" } else { "* " }, s.analysis)).collect();
         list(&mut out, "  ", "analyses", &analyses, false);
         if !self.symbols.is_empty() {

@@ -225,16 +225,19 @@ impl Schem {
         });
         let bodies = bodies.collect();
         let wire = match &s.tool {
-            Tool::Wiring(way) => Some((way.shown.iter().map(|p| (p.x as f32, p.y as f32)).collect(), way.shown.len() > 1 && s.snap((way.end().x as f32, way.end().y as f32)).1)),
+            Tool::Wiring(way) => Some((way.shown.iter().map(|p| (p.x as f32, p.y as f32)).collect(), way.shown.len() > 1 && s.holds(way.end()))),
             _ => None,
         };
         let pin = match s.hover {
             Some(Hit::Pin { at, .. } | Hit::WireEnd { at, .. }) if !s.moving() => Some((at.x as f32, at.y as f32)),
+            Some(hit @ Hit::Label(_)) if !s.moving() && let Some(at) = s.starts(hit) => Some((at.x as f32, at.y as f32)),
             _ => match (&s.tool, s.mouse) {
-                (Tool::Wire, Some(m)) => Some(s.snap(m)).filter(|n| n.1).map(|n| (n.0.x as f32, n.0.y as f32)),
+                (Tool::Wire | Tool::Junction, Some(m)) => Some(s.snap(m)).filter(|n| n.1).map(|n| (n.0.x as f32, n.0.y as f32)),
                 _ => None,
             },
         };
+        // While a wire is drawn, everything that it can go to shows itself.
+        let ports = if matches!(s.tool, Tool::Wire | Tool::Wiring(_)) { s.pins().map(|p| (p.x as f32, p.y as f32)).collect() } else { Vec::new() };
         Picture {
             inks,
             zoom: s.camera.zoom,
@@ -248,6 +251,7 @@ impl Schem {
             ghost: s.ghost().unwrap_or_default(),
             wire,
             pin,
+            ports,
             frame: s.frame(),
             readings,
             stale,
@@ -280,7 +284,7 @@ impl Schem {
             _ if self.stage.panning() => CursorStyle::ClosedHand,
             Tool::Select if self.stage.moving() => CursorStyle::ClosedHand,
             Tool::Select => match self.stage.hover {
-                Some(Hit::Pin { .. }) => CursorStyle::Crosshair,
+                Some(hit) if self.stage.starts(hit).is_some() => CursorStyle::Crosshair,
                 Some(_) => CursorStyle::PointingHand,
                 None => CursorStyle::Arrow,
             },
@@ -414,6 +418,13 @@ impl Schem {
                 this.stage.tool = if wiring { Tool::Select } else { Tool::Wire };
                 cx.notify();
             })))
+            .child(tool("junction", IconName::Dot).selected(matches!(self.stage.tool, Tool::Junction)).tooltip("Put a junction on a wire, or join two that cross (J)").on_click(cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                let on = matches!(this.stage.tool, Tool::Junction);
+                this.stage.idle();
+                this.stage.tool = if on { Tool::Select } else { Tool::Junction };
+                cx.notify();
+            })))
             .child(tool("zoom-out", IconName::Minus).tooltip("Smaller").on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.7, cx))))
             .child(tool("fit", IconName::Maximize).tooltip_with_action("Show everything (Home)", &Fit, Some("Schematic")).on_click(cx.listener(|this, _, _, cx| this.fit(cx))))
             .child(div().px_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(hint))
@@ -427,7 +438,9 @@ impl Schem {
         match &self.stage.tool {
             Tool::Place(Ghost::Part(p)) => return format!("Click to place {}. R turns, X mirrors, Shift-click places several, Esc ends", p.name).into(),
             Tool::Place(_) => return "Click to place it. R turns, Esc ends".into(),
-            Tool::Wire => return "Click where the wire starts. Esc ends".into(),
+            Tool::Wire => return "Click a pin or a wire to start from. Esc ends".into(),
+            Tool::Junction => return "Click a wire for a junction, or a crossing to join the two wires. A second click takes it away, Esc ends".into(),
+            Tool::Wiring(_) if let Some(hit) = self.stage.target() => return format!("Connects to {}", self.stage.called(hit).unwrap_or_else(|| "this".into())).into(),
             Tool::Wiring(_) => return "Click a pin or wire to connect, or anywhere for a corner. Space bends it the other way, Enter ends it here".into(),
             _ => {}
         }
@@ -446,7 +459,11 @@ impl Schem {
                 }
                 .into()
             }
-            Some(o) => o.into(),
+            Some(o) => match self.stage.hover {
+                Some(Hit::Wire(_)) => format!("{o}. J puts a junction here, W starts a wire").into(),
+                Some(hit @ (Hit::Label(_) | Hit::WireEnd { .. })) if self.stage.starts(hit).is_some() => format!("{o}. Drag to wire from here").into(),
+                _ => o.into(),
+            },
             None if probing => "Click a net for its voltage or a part for its current. Esc ends".into(),
             None => match self.stage.ed.selection.len() {
                 0 => "Type to add a part, drag from a pin to wire, scroll to move, pinch or Ctrl-scroll to zoom".into(),
