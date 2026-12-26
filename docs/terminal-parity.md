@@ -8,39 +8,40 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Replace in a file | Yes, in the find bar | Only in all files at once | | Small |
 | Files over 2,500 lines | With colours | Without colours, since termite needs seconds for each key otherwise | | Belongs in termite |
 | Several cursors | No | No | | Neither editor component has them |
-| Search in all files | No | Ctrl+L, now also replace | | The desktop is behind |
-| All commands by name | No, menus | Ctrl+P, new | | The desktop is behind |
-| Several open files | Tabs | F4 and Ctrl+O; Ctrl+W closes, new | | |
+| Search in all files | No | Ctrl+L, also replaces | | The desktop is behind |
+| All commands by name | No, menus | Ctrl+P | | The desktop is behind |
+| Several open files | Tabs | F4 and Ctrl+O; Ctrl+W closes | | |
 | Completion, definition | Yes | Yes | | |
-| Explain a name | Hover | Hint in the status line, Alt+H for all of it, new | | |
-| Mistakes beside the text | Underlined | At the end of the line and in the margin, new | `check` | |
-| Ask about a mistake | Button | Command list, new | `ask` | |
+| Explain a name | Hover | Hint in the status line, Alt+H for all of it | | |
+| Mistakes beside the text | Underlined | At the end of the line and in the margin | `check` | |
+| Ask about a mistake | Button | Command list | `ask` | |
 | Mouse | Yes | Files, tabs, margin, circuit, lists | | |
 | Circuit editing, undo | Yes | Yes | | |
-| Schematics (`*.schem`) | Yes: parts list, wiring, sheets, undo, mistakes in place, SVG export | Alt+C, new: drawing, wiring, sheets, undo, mistakes in place | `spice check`, `netlist`, `import` | |
-| SPICE code beside the drawing | Yes, values can be changed in it | New, values can be changed in it | `spice netlist` | |
+| Schematics (`*.schem`) | Yes: parts list, wiring, sheets, undo, mistakes in place, SVG export | Alt+C: drawing, wiring, sheets, undo, mistakes in place | `spice check`, `netlist`, `import` | |
+| SPICE code beside the drawing | Yes, values can be changed in it | Yes, values can be changed in it | `spice netlist` | |
 | State machines (`*.fsm`) | Drawing, details, code beside it, live state while simulating | As text; saving writes the code and names mistakes | `machine new`, `check`, `generate`, `draw` | Large |
-| Simulate a schematic | F5, and again after each change if wanted; sliders for values | F5, new | `spice run` | |
-| Curves of a simulation | Cursors, Bode, FFT, measurements, probing by click, CSV | New: cursors, Bode, measurements, CSV | `spice run --plot`, `--measure`, `--csv` | |
-| Build, clean, upload, cancel | Yes | Yes; clean is new | `build`, `upload` | |
+| Your own parts (`parts/*.toml`) | Yes; **New part** makes a file with an example | Yes; you make the file yourself | `check`, `simulate` | Small |
+| Simulate a schematic | F5, and again after each change if wanted; sliders for values | F5 | `spice run` | |
+| Curves of a simulation | Cursors, Bode, FFT, measurements, probing by click, CSV | Cursors, Bode, measurements, CSV | `spice run --plot`, `--measure`, `--csv` | |
+| Build, clean, upload, cancel | Yes | Yes | `build`, `upload` | |
 | Install PlatformIO | Offers it | Says which command does it | `install-platformio` | Small, useful |
 | Flash and memory use | Gauges | In the build output | `build` | Small |
-| Port, monitor speed | Menus | Lists, new | `--port`, `--baud` | |
+| Port, monitor speed | Menus | Lists | `--port`, `--baud` | |
 | Hold, clear or copy the monitor | Yes | No | | Small, useful |
 | Export plot or scope | CSV, VCD | No | `scope --csv`, `--vcd` | Small |
 | Choose the plot's curves | Yes | No | | Small |
-| New project, recent ones, folder | Welcome page | Command list, new | `new` | |
-| Change the board | Menu | Command list, new | | |
-| Debug on a board | Yes | Ctrl+D, new. Not tried on a board, as on the desktop | `debug` | |
-| Debug in the simulator | Yes | Ctrl+D, new | `debug --simulate` | |
+| New project, recent ones, folder | Welcome page | Command list | `new` | |
+| Change the board | Menu | Command list | | |
+| Debug on a board | Yes | Ctrl+D. Not tried on a board, as on the desktop | `debug` | |
+| Debug in the simulator | Yes | Ctrl+D | `debug --simulate` | |
 | Breakpoint rules, run to a line, change and open values, stop at a pin | Yes | Alt+K, Alt+R, `e`, Enter, `i` | `debug`: `b … if`, `u`, `set`, `o`, `pins` | |
-| Assistant | Panel | Ask panel, new | `ask`, `undo` | |
+| Assistant | Panel | Ask panel | `ask`, `undo` | |
 | Hand the scope's signals to the assistant | Yes | No; it can record its own | | Small |
 | Set up key, model and address | Panel | No | `key`, `assistant` | Small. The commands do it |
 | Let other assistants in (MCP) | Yes, asks | No | `mcp`, which leaves asking to the client | Medium, useful |
 | Tuning sliders | Yes | Yes | | |
-| Displays | On the canvas | Alt+D, new | `simulate --seconds` | |
-| Live pins, simulated or with the helper | Yes | On the circuit, and as a table with Alt+D, new | `pins` | |
+| Displays | On the canvas | Alt+D | `simulate --seconds` | |
+| Live pins, simulated or with the helper | Yes | On the circuit, and as a table with Alt+D | `pins` | |
 | Add the live-pins helper | Button | No | `pins --add-helper` | Small |
 | Live pins of a second ESP32 | Yes | No | `pins --probe` | Medium |
 | Scope of the simulation | Yes | Yes | `scope` | |

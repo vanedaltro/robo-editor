@@ -7,7 +7,13 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 1. **More robot parts:** relays, voltage regulators, line sensors, laser distance sensors, stepper motors, LED strips, logic chips and text displays are done. Which one is missing for your robot? Open an issue.
 2. **Your own parts:** done. [Describe one in a small file](docs/parts.md) and share it. Next for them would be SPI, and a place to find parts of others.
 
-Also done: [state machines](docs/machines.md), drawn and turned into C++ or C. Next for them would be states inside states.
+Also done, and in version 0.4.0:
+
+- [State machines](docs/machines.md), drawn and turned into C++ or C. Next for them would be states inside states.
+- [More debugging in the simulator](docs/guide.md#more-than-stopping): breakpoints with rules, run to the cursor, values in the code, stop when a pin changes.
+- Junctions on [schematic](docs/guide.md#circuits-and-spice) wires, and wires that find their pins.
+
+Next are the points below, in this order.
 
 ## What makes Solder special
 
@@ -59,9 +65,11 @@ Also done: [state machines](docs/machines.md), drawn and turned into C++ or C. N
 
 - Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; stepping in the browser demo
 - Language server: help with parameters while typing a call and the Arduino framework's source files as well as its headers
+- State machines: use the editor in the desktop window, run the code on a real board, and draw them in the terminal app
+- Your own parts: try them in the browser demo, and compare the examples with real chips
 - Schematics: use them for real work in the desktop window and on Windows; simulate in the browser demo; try Verilog-A models with OpenVAF
 - Terminal app: what [the comparison with the desktop app](docs/terminal-parity.md) still lists
-- I2C parts: the "Tilt level" project on a real board, the display's picture in the terminal app, and more libraries, such as U8g2 and MPU6050_light
+- I2C parts: the "Tilt level" project on a real board
 - Scope: encoder pulses at an even pace instead of whole numbers every 10 ms; traffic on the simulated I2C bus, marked as reconstructed; continuous capture with the second ESP32; voltages and levels in one capture; probes and settings remembered for each project; a second ESP32 inside the terminal editor
 - Real boards: the instrument wired to another board, and on an S3 and C3; finding a real I2C part; stopping an upload with each build tool
 - Rust simulation: SPI and I2C, so that programs reach the simulated display and sensor, and async programs with embassy

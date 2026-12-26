@@ -24,7 +24,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 
 ![A simulated motor circuit on a breadboard, with live pins and the encoder and PWM signals on the scope](docs/scope.png)
 
-**[Try it in your browser](https://vanedaltro.github.io/robo-editor/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 7 MB and needs a computer. Schematics can be drawn there too. Simulating those, uploading, debugging, real boards and the assistant need the desktop app.
+**[Try it in your browser](https://vanedaltro.github.io/robo-editor/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 8 MB and needs a computer. State machines run there too, and schematics can be drawn. Simulating those, uploading, debugging, real boards and the assistant need the desktop app.
 
 ## Simulate the whole robot
 
@@ -33,7 +33,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
 - **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer.
 - **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
-- **A full parts box.** Resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, and buzzers.
+- **A full parts box.** Batteries, resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:
 
 > GPIO25 drives this motor directly. A pin gives 40 mA at most and a motor takes far more. Use a transistor or motor driver.
@@ -75,7 +75,7 @@ New to it? Choose **New schematic** and start from an example, such as the ampli
 
 ## Bring an assistant
 
-Claude Code, Codex, Cursor and VS Code connect over MCP. A built-in assistant works with your own OpenAI key. They read and write code, wire parts, simulate, and measure the result. In the desktop app you see each change before it happens, and none of them can touch a real board.
+Claude Code, Codex, Cursor and VS Code connect over MCP. A built-in assistant works with your own OpenAI key. They read and write code, draw state machines, wire parts, simulate, and measure the result. In the desktop app you see each change before it happens, and none of them can touch a real board.
 
 ```sh
 solder-cli ask "Wire an LED to GPIO4 and make it blink"
@@ -86,7 +86,7 @@ claude mcp add solder -- solder-cli mcp /path/to/robot
 
 ![The terminal app with C++ code and the readings of every simulated part](docs/terminal.png)
 
-The terminal app has the editor, the circuit, schematics, step debugging, the assistant, the sliders and the scope. Each tool is also a command, for scripts and CI:
+The terminal app has the editor, the circuit, schematics, state machines as text, step debugging, the assistant, the sliders and the scope. Each tool is also a command, for scripts and CI:
 
 ```sh
 solder-cli check                      # fails on wiring mistakes

@@ -11,6 +11,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [What is on this board](#what-is-on-this-board)
 - [Completion, definitions and live mistakes](#completion-definitions-and-live-mistakes)
 - [Verilog and SPICE](#verilog-and-spice)
+- [State machines](#state-machines)
 - [Debugging on the board](#debugging-on-the-board)
 - [Debugging in the simulator](#debugging-in-the-simulator)
 - [Assistants](#assistants)
@@ -145,6 +146,7 @@ The same tools work in scripts and CI:
 | `solder-cli identify` | What a connected board is, and what is on its I2C pins |
 | `solder-cli debug --break src/main.cpp:12` | Debug on the board with typed commands. `--simulate` does it in the simulator, without a board |
 | `solder-cli spice run FILE` | Simulate a schematic or a SPICE file with ngspice. See [below](#circuits-and-spice) |
+| `solder-cli machine generate src/door.fsm` | Write the C++ or C of a state machine. `new`, `check` and `draw` are [below](#state-machines) |
 | `solder-cli ask "Why does the motor not turn?"` | Ask the built-in assistant |
 | `solder-cli mcp` | Serve the project to another program's assistant |
 | `solder-cli mcp --app` | The same, through the open desktop app, which asks you before each change |
@@ -527,7 +529,7 @@ It needs a debugger for your computer:
 
 ## Assistants
 
-A language model can work on a project with 17 tools: read and edit files, check pins and wiring, build, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), simulate with button presses and serial input, read pin states, and capture and decode signals. Over MCP, building for the board is offered only if you allow it.
+A language model can work on a project with 17 tools: read and edit files, check pins and wiring, make state machines and descriptions of new parts, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), simulate with button presses and serial input, read pin states, and capture and decode signals. One more builds the project for the board. Over MCP it is offered only if you allow it.
 
 These limits hold for every assistant:
 
@@ -605,11 +607,11 @@ The key is kept in the system's keychain, never in the project or a settings fil
 
 ## In the browser
 
-The [demo](https://vanedaltro.github.io/robo-editor/demo/) is the desktop app compiled to WebAssembly. The circuit, the solver, the live pins, the plotter and the scope are the same code. It needs WebGPU or WebGL 2.
+The [demo](https://vanedaltro.github.io/robo-editor/demo/) is the desktop app compiled to WebAssembly. The circuit, the solver, the live pins, the plotter, the scope and the editors for state machines and schematics are the same code. Schematics cannot be simulated there. It needs WebGPU or WebGL 2.
 
 A web page has no C++ compiler, so there a small interpreter in `crates/core/src/sketch.rs` runs the sketch. The desktop app uses it only for the [code in your own parts](parts.md#code).
 
-- **It knows** classes, structs, pointers, lambdas without captures and several source files; `String`, `Serial`, pins, PWM, interrupts, `pulseIn`, servos and I2C; the Adafruit libraries for the SSD1306 display and the MPU6050 motion sensor; LiquidCrystal and LiquidCrystal_I2C; and FreeRTOS tasks and queues.
+- **It knows** classes, structs, pointers, lambdas without captures and several source files; `String`, `Serial`, pins, PWM, interrupts, `pulseIn`, servos and I2C; the Adafruit libraries for the SSD1306 display and the MPU6050 motion sensor; LiquidCrystal and LiquidCrystal_I2C; Adafruit_NeoPixel; the VL53L0X libraries of Pololu and Adafruit; and FreeRTOS tasks and queues.
 - **It does not know** templates, `std::` containers, exceptions, WiFi, hardware timers, sleep and other libraries. It names the line that uses one, before the sketch starts. The demo therefore leaves out the "WiFi switch" project.
 - **Left out:** building, uploading, serial ports, debugging, clangd, assistants, the second ESP32 and Rust projects.
 - **Nothing is kept.** Reloading the page starts again.
@@ -623,7 +625,7 @@ python3 -m http.server -d out
 
 ## Shortcuts
 
-In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. The terminal app's keys are [here](#in-the-terminal).
+In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. [State machines](#state-machines) and [schematics](#circuits-and-spice) have keys of their own. The terminal app's keys are [here](#in-the-terminal).
 
 | | |
 | --- | --- |
@@ -762,7 +764,7 @@ The mouse chooses, moves parts, scrolls and zooms.
   - `schematic/` has schematics: symbols, editing, nets, checks, and SPICE code in both directions. `spice/` simulates and measures; the trait `Simulator` in `spice.rs` is where another simulator than ngspice fits in. [schematic-api.md](schematic-api.md) shows how a front end uses them. Tests that need ngspice are skipped without it; `SOLDER_NGSPICE` can name the program.
 - `crates/app`: the GPUI application. `workspace.rs` holds project state, `schematic/` what the schematic editor does and `view/schematic/` how it looks, `session.rs` builds and serial, `language.rs` completion, `colours.rs` Verilog and SPICE in the editor, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
 - `crates/app/web` and `crates/app/src/web`: the browser demo. In the core, `sketch/` interprets the sketch there, `clock.rs` and `disk.rs` stand in for the time and files of the computer. `.github/workflows/pages.yml` publishes it with the page in `site/`.
-- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs` and `live.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, `schematic.rs` and its folder the schematics (`pen.rs` and `scene.rs` draw, `keys.rs` edits, `text.rs` is the SPICE code, `simulate.rs` runs it, `graph.rs` and `waves.rs` show the curves), and `terminal.rs` colours and crashes. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`. `tests/screen.rs` runs the editor in a terminal of its own.
+- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs`, `live.rs` and `machine.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, `schematic.rs` and its folder the schematics (`pen.rs` and `scene.rs` draw, `keys.rs` edits, `text.rs` is the SPICE code, `simulate.rs` runs it, `graph.rs` and `waves.rs` show the curves), and `terminal.rs` colours and crashes. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`. `tests/screen.rs` runs the editor in a terminal of its own.
   - **Add a command:** a number and a line in `actions.rs`, and what it does in `App::act`. The key and the command list follow from that.
   - **Add a full-screen view:** copy `screens.rs`, the smallest one. It is a `CustomWidget` that the app fills before each frame and that queues its input. Then add a variant to `View` in `app.rs`, a key number in `view.rs`, and one line each in `view::submit` (what is drawn), `view::keys` (the hints), `App::focus_editor` (what gets the keys) and `App::on_widget` (its input). The panel below stays, so a view can have a pane beside it: `submit` takes a list of nodes for the row.
   - **Add a panel:** a variant in `Panel` and `Panel::ALL`, and one line each in `view::panel`, `view::panel_focus`, `view::keys` and `App::on_widget`. `stepping.rs` is an example. The tabs just fit 80 columns, so choose a short name or shorten another.
@@ -772,9 +774,9 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 ## Limits
 
 - State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
-- Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that.
+- Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
-- Schematics have no buses. They were simulated with ngspice 47 on macOS only, and Verilog-A only with a stand-in for OpenVAF.
+- Schematics have no buses. They were used by hand on macOS only; on Linux and Windows the tests simulate them with ngspice. Verilog-A was tried only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.
@@ -785,7 +787,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - The terminal app's Scope panel shows the simulation only. Use `solder-cli scope --port` for a second ESP32.
 - In the terminal editor, debugging was tried in the simulator on macOS, not on a board, and the assistant only with a stand-in server.
 - The built-in assistant was tested against a stand-in server, not yet with OpenAI. Other programs cannot connect to the open app on Windows.
-- Completion, simulation and debugging were tested on macOS only.
+- Completion with the real clangd was tried on macOS only. The simulator's tests run on Linux, macOS and Windows, but nobody has worked with it for longer on Linux or Windows.
 - rust-analyzer was tried on an ordinary Rust project, not yet on one for the ESP32.
 - Verilog and SPICE help reads words and lines, not the full languages. It knows no types and does not work out parameters, `generate` or macros. The language servers slang-server and Verible have not been tried; the tests use a stand-in.
 - The terminal editor gets slower with long files of any language, from about 100 KB. In long Verilog and SPICE files it leaves out colours, numbers first.
