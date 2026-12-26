@@ -618,7 +618,8 @@ The breadboard shows how an ESP32 is wired. For analog circuits, such as filters
 **New schematic** is on the welcome page and in the title bar, with examples to start from. The website shows the same editor, but cannot simulate.
 
 - **Add parts** by typing: `res`, `10k`, `2n3904`, `gnd`. Enter picks one, the next click places it. Or drag from the list on the left.
-- **Wire** by dragging from a pin. Wires find their way around parts, and follow when you move one.
+- **Wire** by dragging from a pin, a junction or the loose end of a wire. While you draw, all pins light up, the end jumps to what is near it, and dropping it on a part takes the nearest pin. Wires find their way around parts, and follow when you move one. W starts at the wire under the pointer; pressed over nothing, it draws one wire after another.
+- **Junctions**: press J over a wire, or use the button with the dot. Drag from the dot to branch off, or select it with Shift+click to slide it along. Where two wires cross without touching, J joins them, and J again separates them.
 - **Change a value** by double-clicking it, or in the card of the selected part. The slider under a value goes from a tenth to ten times of it. After a run, the curves follow while you drag.
 - R turns, X mirrors, P probes, Delete removes. Scroll moves, Ctrl or Cmd with scroll zooms, and the usual keys copy, paste and undo.
 
@@ -676,6 +677,7 @@ Open a `.schem` file in `solder-cli`, or choose **New schematic** from the comma
 | `w` | Start a wire. Enter sets a corner or ends it, Space bends it the other way |
 | `e` | Values of the part, or the text |
 | `n` | Name the net here |
+| `W` | Put a junction on a wire or a crossing, or take it off. Enter on it starts a branch |
 | `m`, `r`, `x`, `d`, `D` | Move with its wires, rotate, mirror, delete, duplicate |
 | `s`, `v`, `*`, `N` | Choose one more, with a box, everything, the whole net |
 | `y`, `p` | Copy and paste. Lines of SPICE can be pasted too |

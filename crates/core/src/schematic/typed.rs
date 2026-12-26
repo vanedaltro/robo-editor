@@ -92,6 +92,7 @@ fn offer_label(kind: LabelKind, text: &str) -> Typed {
     let about = match kind {
         LabelKind::Ground => return Typed { thing: Thing::Label(kind, String::new()), name: "Ground".into(), about: "Net 0".into() },
         LabelKind::Net => "Name of a net",
+        LabelKind::Junction => "Connects wires",
         LabelKind::Power => "Supply, the same net everywhere",
         LabelKind::Input => "Input of this sheet",
         LabelKind::Output => "Output of this sheet",

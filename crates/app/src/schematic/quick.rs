@@ -43,6 +43,7 @@ pub fn label_name(kind: LabelKind) -> &'static str {
         LabelKind::Input => "Input",
         LabelKind::Output => "Output",
         LabelKind::Port => "Port",
+        LabelKind::Junction => "Junction",
     }
 }
 

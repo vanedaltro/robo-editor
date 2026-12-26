@@ -194,6 +194,8 @@ pub struct Picture {
     pub wire: Option<(Vec<P>, bool)>,
     /// The pin under the pointer.
     pub pin: Option<P>,
+    /// All pins, while a wire is being drawn.
+    pub ports: Vec<P>,
     pub frame: Option<(P, P, bool)>,
     /// Voltages and currents, and whether they are of an older circuit.
     pub readings: Arc<Vec<Reading>>,
@@ -226,6 +228,7 @@ impl Picture {
             ghost: Vec::new(),
             wire: None,
             pin: None,
+            ports: Vec::new(),
             frame: None,
             readings: Arc::default(),
             stale: false,
@@ -278,8 +281,8 @@ impl Picture {
         }
         for d in &seen {
             if let (Ink::Junction, What::Shape(Shape::Circle { x, y, r })) = (d.ink, &d.what) {
-                let on = self.lit_pins.contains(&(*x, *y));
-                b.dot((*x, *y), (r * self.zoom).max(1.5), if on { i.lit } else { i.wire });
+                let on = lit(d) || self.lit_pins.contains(&(*x, *y));
+                b.dot((*x, *y), (r * self.zoom).max(1.5), if chosen(d) { i.accent } else if on { i.lit } else { i.wire });
             }
         }
         for d in seen.iter().filter(|_| !self.bare).filter(|d| self.hidden != Some((d.id, d.ink))) {
@@ -318,6 +321,9 @@ impl Picture {
             b.fills(shapes(), i.accent);
             self.ghost.iter().for_each(|d| self.words(d, i.accent, b));
         }
+        for at in &self.ports {
+            b.ring(*at, (self.zoom * 0.22).clamp(2.5, 6.), 1.2, i.accent.opacity(0.6));
+        }
         if let Some((points, connects)) = &self.wire {
             let shape = [Shape::Line(points.clone())];
             b.strokes(shape.iter(), line + 5., i.faint(i.lit, 0.14));
@@ -325,7 +331,8 @@ impl Picture {
             if let (Some(a), Some(z)) = (points.first(), points.last()) {
                 b.dot(*a, 3.5, i.lit);
                 if *connects {
-                    b.ring(*z, 7., 2., i.accent);
+                    b.dot(*z, 3.5, i.accent);
+                    b.ring(*z, 8., 2., i.accent);
                 } else {
                     b.dot(*z, 2.5, i.lit);
                 }

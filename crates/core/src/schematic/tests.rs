@@ -192,6 +192,86 @@ fn crossings_and_junctions() {
     assert_eq!(e.connections().nets.len(), 2);
 }
 
+#[test]
+fn a_junction_goes_on_a_wire_and_joins_a_crossing() {
+    use edit::Dot;
+    let mut e = Editor::new(Schematic::default());
+    assert_eq!(e.junction(pt(5, 5)), Dot::Nothing);
+    assert!(!e.can_undo());
+    e.wire(&[pt(0, 5), pt(10, 5)]);
+    let old = e.schematic().to_text();
+    let Dot::Placed(id, false) = e.junction(pt(3, 5)) else { panic!() };
+    assert_eq!(e.sheet().wires.len(), 1);
+    assert_eq!(e.hits(3.2, 5.1, 0.4)[0], Hit::Label(id));
+    // It is in the file, and only then the file is of the newer kind.
+    let text = e.schematic().to_text();
+    assert!(old.contains("\"solder_schematic\": 1,") && text.contains("\"solder_schematic\": 2,"));
+    assert_eq!(Schematic::from_text(&text).unwrap(), **e.schematic());
+    assert_eq!(e.junction(pt(3, 5)), Dot::Removed(false));
+    assert_eq!(e.schematic().to_text(), old);
+
+    e.wire(&[pt(5, 0), pt(5, 10)]);
+    assert_eq!(e.connections().nets.len(), 2);
+    let Dot::Placed(id, true) = e.junction(pt(5, 5)) else { panic!() };
+    assert_eq!(e.connections().nets.len(), 1);
+    // Moving one wire takes the other along, and they stay connected.
+    let level = e.sheet().wires.iter().filter(|w| w.level()).map(|w| w.id).collect();
+    e.selection = level;
+    e.move_by(pt(0, 2));
+    assert_eq!(e.connections().nets.len(), 1);
+    assert_eq!(e.sheet().label(id).unwrap().at, pt(5, 7));
+    e.undo();
+    // Both ways of taking it away separate them again.
+    e.selection = [id].into();
+    e.delete();
+    assert_eq!((e.connections().nets.len(), e.sheet().wires.len()), (2, 2));
+    e.undo();
+    assert_eq!(e.junction(pt(5, 5)), Dot::Removed(true));
+    assert_eq!((e.connections().nets.len(), e.sheet().wires.len()), (2, 2));
+    // Without its wire it goes too.
+    e.junction(pt(8, 5));
+    e.selection = e.sheet().wires.iter().map(|w| w.id).collect();
+    e.delete();
+    assert!(e.sheet().is_empty());
+}
+
+#[test]
+fn a_junction_slides_along_its_wire_with_the_branch() {
+    let mut e = Editor::new(Schematic::default());
+    e.wire(&[pt(0, 0), pt(20, 0)]);
+    let edit::Dot::Placed(id, _) = e.junction(pt(5, 0)) else { panic!() };
+    e.wire(&[pt(5, 0), pt(5, 10)]);
+    e.wire(&[pt(5, 6), pt(9, 6)]);
+    e.selection = [id].into();
+    e.move_by(pt(4, 3));
+    assert_eq!(e.sheet().label(id).unwrap().at, pt(9, 0));
+    assert_eq!(e.connections().nets.len(), 1);
+    assert!(e.sheet().wires.iter().any(|w| w.touches(pt(5, 10))), "what is fastened to the branch stays");
+    e.selection = [id].into();
+    e.move_by(pt(100, 0));
+    assert_eq!(e.sheet().label(id).unwrap().at, pt(20, 0), "no farther than the wire");
+    assert_eq!(e.connections().nets.len(), 1);
+}
+
+/// A dot must never hide a mistake or change the text for SPICE.
+#[test]
+fn a_junction_changes_nothing_in_the_circuit() {
+    for example in examples::EXAMPLES {
+        let mut e = Editor::new((example.build)());
+        let (text, findings) = (e.netlist().text.clone(), e.findings().len());
+        let places: Vec<Point> = e.sheet().wires.iter().map(|w| pt((w.from.x + w.to.x) / 2, (w.from.y + w.to.y) / 2)).collect();
+        for at in places {
+            if e.sheet().wires.iter().filter(|w| w.touches(at)).count() == 1 {
+                assert!(matches!(e.junction(at), edit::Dot::Placed(_, false)));
+            }
+        }
+        assert_eq!((e.netlist().text.clone(), e.findings().len()), (text, findings), "{}", example.name);
+        e.select_all();
+        e.move_by(pt(3, 4));
+        assert!(e.sheet().labels.iter().any(|l| l.kind == LabelKind::Junction));
+    }
+}
+
 /// Random wires: putting them in order never changes what is connected.
 #[test]
 fn tidying_keeps_connections() {
