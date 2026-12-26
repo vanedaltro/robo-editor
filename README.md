@@ -3,6 +3,16 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/vanedaltro/robo-editor/actions/workflows/tests.yml"><img src="https://github.com/vanedaltro/robo-editor/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://github.com/vanedaltro/robo-editor/releases/latest"><img src="https://img.shields.io/github/v/release/vanedaltro/robo-editor?label=release&amp;color=e8a33d" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/vanedaltro/robo-editor?color=blue" alt="MIT license"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/runs%20on-macOS%20%7C%20Windows%20%7C%20Linux-555" alt="Runs on macOS, Windows and Linux"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/written%20in-Rust-b7410e?logo=rust&amp;logoColor=white" alt="Written in Rust"></a>
+  <a href="https://www.espressif.com/en/products/socs"><img src="https://img.shields.io/badge/for-ESP32-e7352c?logo=espressif&amp;logoColor=white" alt="For the ESP32"></a>
+  <a href="https://vanedaltro.github.io/robo-editor/demo/"><img src="https://img.shields.io/badge/try%20it-in%20your%20browser-654ff0?logo=webassembly&amp;logoColor=white" alt="Try it in your browser"></a>
+</p>
+
+<p align="center">
   <a href="https://vanedaltro.github.io/robo-editor/demo/"><b>Try it in your browser</b></a> &nbsp;·&nbsp;
   <a href="https://vanedaltro.github.io/robo-editor/">Website</a> &nbsp;·&nbsp;
   <a href="#install">Install</a> &nbsp;·&nbsp;
