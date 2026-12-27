@@ -918,3 +918,14 @@ fn a_model_tests_the_robot_and_finds_values() {
     assert!(b.no("tune_robot", json!({"goal": "fastest"})).contains("least or most"));
     assert!(b.no("tune_robot", json!({"values": ["nose"]})).contains("nose"));
 }
+
+#[test]
+fn a_model_breaks_a_wire_and_sees_the_difference() {
+    let mut b = bench(Template::MotorPid);
+    let read = b.ok("read_circuit", json!({}));
+    let motor = regex::Regex::new(r"encoder_motor\d+").unwrap().find(&read).unwrap().as_str().to_string();
+    let said = b.ok("simulate", json!({"seconds": 2, "actions": [{"at": 0, "break": format!("cut {motor}.M+")}]}));
+    assert!(regex::Regex::new(&format!(r"{motor}\D[^\n]*\b0 rpm")).unwrap().is_match(&said), "{said}");
+    assert!(b.no("simulate", json!({"actions": [{"at": 0, "break": "loose nose"}]})).contains("nose"));
+    assert!(b.no("simulate", json!({"actions": [{"at": 0, "break": "melt motor1"}]})).contains("begin with"));
+}

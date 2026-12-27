@@ -68,11 +68,14 @@ The names with `robot` need [a world](world.md).
   { "at": 1, "press": "button5", "for": 0.2 },
   { "at": 2, "send": "target=60" },
   { "at": 3, "turn": "potentiometer4", "value": 0.8 },
-  { "at": 4, "move": [300, 400, 90] }
+  { "at": 4, "move": [300, 400, 90] },
+  { "at": 5, "break": "loose motor3.M+", "for": 2 }
 ]
 ```
 
-These press a button, send a line over serial, turn a knob, and put the robot somewhere else: x, y and heading.
+These press a button, send a line over serial, turn a knob, put the robot somewhere else (x, y and heading), and break something.
+
+`break` takes `loose` or `cut` with a wire or a leg, `weak battery2 20%`, `noisy ultrasonic6 5%` or `stuck motor3`: see [Break it on purpose](guide.md#break-it-on-purpose). It stays broken, or gets well after `for` seconds. So a test can say that the robot stops in time with a noisy sensor, or finds the line again after a wheel was stuck.
 
 `"starts": 3` repeats a test with the robot a little off its place each time, always by the same amounts. A robot that only works from one exact spot fails. `"overloads_allowed": true` lets a test go on when a part is overloaded.
 

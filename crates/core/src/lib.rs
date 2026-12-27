@@ -33,6 +33,7 @@ pub mod logic;
 pub mod lsp;
 pub mod machine;
 pub mod mcp;
+pub mod mishap;
 pub mod own;
 pub mod pins;
 pub mod probe;

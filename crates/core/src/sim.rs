@@ -16,6 +16,7 @@ use crate::project::{Kind, Project, is_source};
 use crate::engine::{self, Activity, Engine, Frame, Pin};
 use crate::bus::Buses;
 use crate::libraries;
+use crate::mishap::{Mishap, Wear};
 use crate::scope::Point;
 use crate::toolchain::{Missing, Step, find};
 use crate::world::Scene;
@@ -285,9 +286,18 @@ struct Shared {
     put: Option<(f64, f64, f64)>,
     input: Vec<String>,
     restart: bool,
+    /// What breaks from now on, with the circuit as it is drawn.
+    mishaps: Option<(Circuit, Vec<Mishap>)>,
+    wear: Wear,
 }
 
 impl Shared {
+    /// The circuit as it is now, if it was edited or something on it broke or lost contact.
+    fn rewired(&mut self, world: &mut dyn Engine) -> Option<Circuit> {
+        let (edited, mishaps) = (self.circuit.take(), self.mishaps.take());
+        self.wear.step(edited, mishaps, world, TICK.as_secs_f64())
+    }
+
     fn arrange(&mut self, world: &mut dyn Engine) {
         if let Some(s) = self.scene.take() {
             world.set_scene(s);
@@ -407,6 +417,12 @@ impl Simulation {
             old.clone_from(&c);
         }
         self.shared.lock().unwrap().circuit = Some(c);
+    }
+    /// Breaks these things and mends all others. Needs a simulation that knows its circuit.
+    pub fn set_mishaps(&self, list: Vec<Mishap>) {
+        let Some((c, _)) = self.circuit.lock().unwrap().clone() else { return };
+        let list = list.into_iter().filter(|m| m.fits(&c)).collect();
+        self.shared.lock().unwrap().mishaps = Some((c, list));
     }
     pub fn set_pressed(&self, p: std::collections::HashSet<u32>) {
         self.shared.lock().unwrap().pressed = Some(p);
@@ -603,7 +619,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             if std::mem::take(&mut s.restart) {
                 return Ok(Exit::Restart);
             }
-            if let Some(c) = s.circuit.take() {
+            if let Some(c) = s.rewired(world) {
                 bus.lock().unwrap().set_circuit(&c);
                 world.set_circuit(c);
             }

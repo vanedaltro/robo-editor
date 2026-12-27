@@ -260,3 +260,17 @@ fn what_the_guide_shows_is_right() {
     assert_eq!(goals.len(), 3);
     goals.iter().for_each(|g| { Goal::parse(g).unwrap(); });
 }
+
+#[test]
+fn a_test_breaks_things_and_sees_what_comes_of_it() {
+    let (_dir, p) = project(Template::LineFollower);
+    let b = bench(&p);
+    let motor = b.circuit.parts.iter().find(|p| p.kind == crate::circuit::Kind::DcMotor).map(|p| crate::agent::label(p)).unwrap();
+    let test = |what: &str, more: &str| format!("{{\"name\": \"{what}\", \"seconds\": 3, \"overloads_allowed\": true, \"expect\": [\"finally robot.driven > 0.3\"], \"do\": [{{\"at\": 0, \"break\": \"{what}\"{more}}}]}}");
+    let run = |t: String| all(Work::tests(b.clone(), suite(&format!("{{\"tests\": [{t}]}}")))).tried[0].passed();
+    assert!(run(test("noisy ultrasonic1 1%", "").replace("ultrasonic1", &b.circuit.parts.iter().find(|p| p.kind == crate::circuit::Kind::Ultrasonic).map(|p| crate::agent::label(p)).unwrap())));
+    assert!(!run(test(&format!("stuck {motor}"), "")), "it turns on the spot");
+    assert!(run(test(&format!("stuck {motor}"), ", \"for\": 0.2")), "and drives on when it is well again");
+    let wrong = suite(&format!("{{\"tests\": [{}]}}", test("stuck board", "")));
+    assert!(super::run::check(&wrong, p.board, &b.circuit, b.scene.as_ref()).unwrap_err().contains("not a motor"));
+}

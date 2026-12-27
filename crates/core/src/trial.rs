@@ -23,6 +23,7 @@ pub use run::drive;
 pub use run::{Alone, Bench, Code, Order, Run, threads};
 pub use search::{Try, Work};
 
+use crate::board::Board;
 use crate::circuit::Circuit;
 use crate::disk;
 use crate::tune::{self, Param};
@@ -73,7 +74,7 @@ fn is_one(n: &u32) -> bool {
     *n == 1
 }
 
-/// Something that happens to the robot: exactly one of `press`, `send`, `turn` and `move`.
+/// Something that happens to the robot: exactly one of `press`, `send`, `turn`, `move` and `break`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
@@ -82,7 +83,7 @@ pub struct Step {
     /// A button, such as `button5`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press: Option<String>,
-    /// How long it is held.
+    /// How long it is held, or broken.
     #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
     pub hold: Option<f64>,
     /// A line over serial.
@@ -98,6 +99,9 @@ pub struct Step {
     /// Puts the robot somewhere: x and y in millimetres, and its heading in degrees.
     #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
     pub place: Option<[f64; 3]>,
+    /// What breaks, such as `loose motor3.M+` or `weak battery2`. It stays so, or gets well after `for`.
+    #[serde(default, rename = "break", skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -158,9 +162,9 @@ impl Suite {
                 }
             }
             for d in &t.steps {
-                let deeds = [d.press.is_some(), d.send.is_some(), d.turn.is_some(), d.place.is_some()];
+                let deeds = [d.press.is_some(), d.send.is_some(), d.turn.is_some(), d.place.is_some(), d.breaks.is_some()];
                 if deeds.iter().filter(|x| **x).count() != 1 {
-                    return fault("each thing to do needs exactly one of press, send, turn and move.".into());
+                    return fault("each thing to do needs exactly one of press, send, turn, move and break.".into());
                 }
                 if !(0. ..=t.seconds).contains(&d.at) {
                     return fault(format!("something happens at {} s, but it runs from 0 to {} s.", d.at, t.seconds));
@@ -168,8 +172,8 @@ impl Suite {
                 if d.turn.is_some() != d.value.is_some() {
                     return fault("turn and value belong together.".into());
                 }
-                if d.hold.is_some_and(|h| !(0.02..=LONGEST).contains(&h)) || d.hold.is_some() && d.press.is_none() {
-                    return fault("for is how long a button is pressed, at least 0.02 s.".into());
+                if d.hold.is_some_and(|h| !(0.02..=LONGEST).contains(&h)) || d.hold.is_some() && d.press.is_none() && d.breaks.is_none() {
+                    return fault("for is how long a button is pressed or something is broken, at least 0.02 s.".into());
                 }
                 if d.place.is_some_and(|p| p.iter().any(|n| n.abs() > 1e5)) {
                     return fault("that place is too far away.".into());
@@ -222,9 +226,9 @@ impl Suite {
 }
 
 /// What is wrong with the tests of a project, before any is run.
-pub fn check(root: &Path, circuit: &Circuit, scene: Option<&crate::world::Scene>) -> Result<(), String> {
+pub fn check(root: &Path, board: &'static Board, circuit: &Circuit, scene: Option<&crate::world::Scene>) -> Result<(), String> {
     let Some(suite) = Suite::load(root) else { return Ok(()) };
-    run::check(&suite?, circuit, scene)
+    run::check(&suite?, board, circuit, scene)
 }
 
 /// The values that a search may change, from the files of a project.

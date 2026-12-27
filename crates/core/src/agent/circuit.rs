@@ -33,7 +33,7 @@ fn hole_name(t: usize) -> String {
     format!("{}{}", ROWS[t % ROWS.len()], t / ROWS.len() + 1)
 }
 
-fn end_name(c: &Circuit, e: End, board: &Board) -> String {
+pub fn end_name(c: &Circuit, e: End, board: &Board) -> String {
     let Some(p) = c.part(e.part) else { return "?".into() };
     if p.kind.columns().is_none() {
         return format!("{}.{}", label(p), p.terminal_name(e.terminal, board));

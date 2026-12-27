@@ -6,6 +6,7 @@ use super::{Step, Test};
 use crate::agent::{dial, find_part};
 use crate::board::Board;
 use crate::circuit::{Circuit, Kind};
+use crate::mishap::Mishap;
 use crate::project::Project;
 #[cfg(not(target_family = "wasm"))]
 use crate::sim::Event;
@@ -74,9 +75,19 @@ enum Deed {
     Send(String),
     Turn(u32, usize, f64),
     Move([f64; 3]),
+    Break(Mishap),
+    Mend(Mishap),
 }
 
-fn deeds(steps: &[Step], c: &Circuit, scene: Option<&Scene>) -> Result<Vec<(f64, Deed)>, String> {
+/// What the runs change with their hands.
+#[derive(Default)]
+struct Hands {
+    held: HashSet<u32>,
+    broken: Vec<Mishap>,
+    circuit: Circuit,
+}
+
+fn deeds(steps: &[Step], board: &Board, c: &Circuit, scene: Option<&Scene>) -> Result<Vec<(f64, Deed)>, String> {
     let mut out = Vec::new();
     for s in steps {
         if let Some(name) = &s.press {
@@ -99,16 +110,21 @@ fn deeds(steps: &[Step], c: &Circuit, scene: Option<&Scene>) -> Result<Vec<(f64,
             }
             out.push((s.at, Deed::Move(place)));
         }
+        if let Some(what) = &s.breaks {
+            let m = Mishap::parse(what, c, board)?;
+            out.push((s.at, Deed::Break(m)));
+            out.extend(s.hold.map(|h| (s.at + h, Deed::Mend(m))));
+        }
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(out)
 }
 
 /// Names that a test uses and the project does not have.
-pub fn check(suite: &super::Suite, circuit: &Circuit, scene: Option<&Scene>) -> Result<(), String> {
+pub fn check(suite: &super::Suite, board: &Board, circuit: &Circuit, scene: Option<&Scene>) -> Result<(), String> {
     for t in &suite.tests {
         let goal = suite.tune.as_ref().map(|t| t.goal.as_str());
-        let wrong = Judge::new(&t.expect, goal, circuit, scene, true).err().or_else(|| deeds(&t.steps, circuit, scene).err());
+        let wrong = Judge::new(&t.expect, goal, circuit, scene, true).err().or_else(|| deeds(&t.steps, board, circuit, scene).err());
         if let Some(why) = wrong {
             return Err(format!("In the test \"{}\": {why}", t.name));
         }
@@ -149,9 +165,8 @@ fn nudged(scene: &Scene, start: u32) -> Scene {
 pub struct Run {
     sim: Simulation,
     judge: Arc<Mutex<Judge>>,
-    circuit: Circuit,
+    hands: Hands,
     due: std::iter::Peekable<std::vec::IntoIter<(f64, Deed)>>,
-    held: HashSet<u32>,
     seconds: f64,
     now: f64,
 }
@@ -163,7 +178,7 @@ impl Run {
     pub fn new(bench: &Bench, test: &Test, start: u32, goal: Option<&str>, params: &[Param], values: &[f64]) -> Result<Self, String> {
         let judge = Judge::new(&test.expect, goal, &bench.circuit, bench.scene.as_ref(), test.overloads_allowed)?;
         let judge = Arc::new(Mutex::new(judge));
-        let due = deeds(&test.steps, &bench.circuit, bench.scene.as_ref())?.into_iter().peekable();
+        let due = deeds(&test.steps, bench.board, &bench.circuit, bench.scene.as_ref())?.into_iter().peekable();
         let Code::Quick(program) = &bench.code else { return Err("This program runs in real time only.".into()) };
         let program = program.with(params, values);
         let sim = Simulation::watched(program, bench.circuit.clone(), bench.board, {
@@ -173,7 +188,7 @@ impl Run {
         if let Some(s) = &bench.scene {
             sim.set_scene(Some(nudged(s, start)));
         }
-        Ok(Self { sim, judge, circuit: bench.circuit.clone(), due, held: HashSet::new(), seconds: test.seconds, now: 0. })
+        Ok(Self { sim, judge, hands: Hands { circuit: bench.circuit.clone(), ..Hands::default() }, due, seconds: test.seconds, now: 0. })
     }
 
     /// Goes on for this much simulated time at most. Returns whether the run is over.
@@ -181,7 +196,7 @@ impl Run {
         let end = (self.now + seconds).min(self.seconds);
         while self.now < end - 1e-9 {
             while let Some((_, deed)) = self.due.next_if(|d| d.0 <= self.now + 1e-9) {
-                act(&self.sim, deed, &mut self.held, &mut self.circuit);
+                act(&self.sim, deed, &mut self.hands);
             }
             self.sim.tick();
             self.now += TICK;
@@ -194,7 +209,7 @@ impl Run {
     }
 }
 
-fn act(sim: &Simulation, deed: Deed, held: &mut HashSet<u32>, circuit: &mut Circuit) {
+fn act(sim: &Simulation, deed: Deed, Hands { held, broken, circuit }: &mut Hands) {
     match deed {
         Deed::Press(id, down) => {
             if down { held.insert(id) } else { held.remove(&id) };
@@ -208,6 +223,16 @@ fn act(sim: &Simulation, deed: Deed, held: &mut HashSet<u32>, circuit: &mut Circ
             sim.set_circuit(circuit.clone());
         }
         Deed::Move([x, y, heading]) => sim.put_robot(x / 1000., y / 1000., heading.to_radians()),
+        Deed::Break(m) => {
+            broken.push(m);
+            sim.set_mishaps(broken.clone());
+        }
+        Deed::Mend(m) => {
+            if let Some(i) = broken.iter().position(|b| *b == m) {
+                broken.remove(i);
+            }
+            sim.set_mishaps(broken.clone());
+        }
     }
 }
 
@@ -217,10 +242,10 @@ fn in_real_time(program: PathBuf, bench: &Bench, test: &Test, start: u32, goal: 
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::Instant;
     let mut judge = Judge::new(&test.expect, goal, &bench.circuit, bench.scene.as_ref(), test.overloads_allowed)?;
-    let mut due = deeds(&test.steps, &bench.circuit, bench.scene.as_ref())?.into_iter().peekable();
-    let (mut circuit, mut held) = (bench.circuit.clone(), HashSet::new());
+    let mut due = deeds(&test.steps, bench.board, &bench.circuit, bench.scene.as_ref())?.into_iter().peekable();
+    let mut hands = Hands { circuit: bench.circuit.clone(), ..Hands::default() };
     let (tx, rx) = channel();
-    let sim = Simulation::program(program, circuit.clone(), bench.board, move |e| drop(tx.send((Instant::now(), e))));
+    let sim = Simulation::program(program, bench.circuit.clone(), bench.board, move |e| drop(tx.send((Instant::now(), e))));
     if let Some(s) = &bench.scene {
         sim.set_scene(Some(nudged(s, start)));
     }
@@ -237,7 +262,7 @@ fn in_real_time(program: PathBuf, bench: &Bench, test: &Test, start: u32, goal: 
         let now = begun.map_or(0., |b: Instant| b.elapsed().as_secs_f64());
         if begun.is_some() {
             while let Some((_, deed)) = due.next_if(|d| d.0 <= now) {
-                act(&sim, deed, &mut held, &mut circuit);
+                act(&sim, deed, &mut hands);
             }
         }
         if now >= test.seconds {

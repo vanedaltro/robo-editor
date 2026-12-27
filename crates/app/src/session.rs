@@ -784,6 +784,9 @@ impl Workspace {
         self.session.link_state = LinkState::Open;
         self.session.monitor.begin("Simulation started.");
         self.give_world(cx);
+        if !self.bench.mishaps.is_empty() {
+            self.give_mishaps();
+        }
         self.connect_probes(cx);
     }
 
@@ -815,6 +818,9 @@ impl Workspace {
         self.session.link_state = LinkState::Open;
         self.session.monitor.begin("Simulation started.");
         self.give_world(cx);
+        if !self.bench.mishaps.is_empty() {
+            self.give_mishaps();
+        }
         self.connect_probes(cx);
     }
 

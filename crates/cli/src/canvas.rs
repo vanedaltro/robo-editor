@@ -53,6 +53,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("+ -", "Turn a knob"),
     ("v", "Choose the value, if it has several"),
     ("h", "Hold a button down"),
+    ("x  X", "Break it, mend everything"),
     ("u  U", "Undo, redo"),
     ("[ ]", "Previous or next part or wire"),
     ("Space", "Choose what lies underneath"),
@@ -83,6 +84,8 @@ pub struct Canvas {
     pub frame: Option<Frame>,
     pub pins: Pins,
     pub faults: Vec<(u32, Severity)>,
+    /// Parts and wires that are broken on purpose, and how.
+    pub broken: Vec<(u32, String)>,
     /// Two lines below the drawing, or why there is no drawing.
     pub info: [(String, Color); 2],
     /// In a narrow terminal, show the list instead of the drawing.
@@ -235,6 +238,7 @@ impl Canvas {
             frame: None,
             pins: Pins::new(),
             faults: Vec::new(),
+            broken: Vec::new(),
             info: Default::default(),
             listing: false,
             inputs: Vec::new(),
@@ -295,20 +299,21 @@ impl Canvas {
     fn rows(&self) -> Vec<Row> {
         let Some(c) = &self.circuit else { return Vec::new() };
         let head = |text: String| Row { id: None, text, ink: DIM, mark: DIM };
+        let broken = |id: u32| self.broken.iter().filter(|b| b.0 == id).map(|b| format!("  ✗ {}", b.1)).collect::<String>();
         let mut rows = vec![head(format!("PARTS {}", c.parts.len()))];
         for p in &c.parts {
             let fault = self.faults.iter().filter(|f| f.0 == p.id).map(|f| f.1).min();
             let reading = self.frame.as_ref().and_then(|f| f.reading(p));
             rows.push(Row {
                 id: Some(p.id),
-                text: format!("{} #{}{}", part_title(p), p.id, reading.map(|r| format!("  {r}")).unwrap_or_default()),
+                text: format!("{} #{}{}", part_title(p), p.id, reading.map(|r| format!("  {r}")).unwrap_or_default()) + &broken(p.id),
                 ink: SILK,
                 mark: fault.map_or(GREEN, severity_color),
             });
         }
         rows.push(head(format!("WIRES {}", c.wires.len())));
         for w in &c.wires {
-            let text = format!("{} to {}", end_name(c, w.a, self.board), end_name(c, w.b, self.board));
+            let text = format!("{} to {}", end_name(c, w.a, self.board), end_name(c, w.b, self.board)) + &broken(w.id);
             rows.push(Row { id: Some(w.id), text, ink: SILK, mark: wire_ink(w.color) });
         }
         rows

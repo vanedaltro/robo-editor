@@ -105,6 +105,9 @@ enum Command {
         /// Stop after this many seconds and show how each part ended up
         #[arg(long)]
         seconds: Option<f64>,
+        /// Break something: "loose motor3.M+", "cut wire12", "weak battery2 20%", "noisy ultrasonic6", "stuck motor3". Repeat it for more
+        #[arg(long = "break", value_name = "WHAT")]
+        breaks: Vec<String>,
     },
     /// Show the world the simulated robot drives in, in words; fails if something in it looks wrong
     World {
@@ -237,7 +240,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Build { folder } => batch::build(&open(folder)?, Action::Build, None),
         Command::Upload { folder, port } => batch::build(&open(folder)?, Action::Upload, Some(find_port(port)?)),
         Command::Monitor { port, baud } => batch::monitor(&find_port(port)?, baud),
-        Command::Simulate { folder, seconds } => batch::simulate(&open(folder)?, seconds),
+        Command::Simulate { folder, seconds, breaks } => batch::simulate(&open(folder)?, seconds, &breaks),
         Command::Debug { folder, breaks, probe, simulate } => debug::run(&open(folder)?, &breaks, probe.as_deref(), simulate),
         Command::World { folder, new } => world::run(&open(folder)?, new),
         Command::Test { folder, only, new } => trial::test(&open(folder)?, new, &only),

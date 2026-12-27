@@ -20,7 +20,7 @@ mod world;
 mod tests;
 
 pub use environment::{Rest, start_clean, start_clean_app};
-pub use circuit::{dial, find_part, label};
+pub use circuit::{dial, end_name, find_end, find_part, label};
 pub use files::{Private, plain};
 /// What to tell a person before a tool runs their program.
 pub use sandbox::WARNING as RUN_WARNING;
@@ -360,7 +360,7 @@ impl Session {
             (f.severity, format!("{}: {}", circuit.part(f.part).map_or("circuit".into(), circuit::label), f.message))
         }));
         let scene = world::current(self).ok().flatten().map(|w| w.0);
-        out.extend(crate::trial::check(&self.project.root, circuit, scene.as_ref()).err().map(|e| (Severity::Error, format!("tests.json: {e}"))));
+        out.extend(crate::trial::check(&self.project.root, self.project.board, circuit, scene.as_ref()).err().map(|e| (Severity::Error, format!("tests.json: {e}"))));
         out.sort_by_key(|p| p.0);
         out.into_iter().map(|(s, m)| format!("[{}] {m}", if s == Severity::Error { "error" } else { "warning" }, m = m.replace('\n', " "))).collect()
     }

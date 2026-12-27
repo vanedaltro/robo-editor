@@ -1711,6 +1711,9 @@ impl App {
                 let send = self.sender(1, Incoming::Simulation);
                 let simulation = Simulation::start(program, circuit, self.project.board, send);
                 simulation.set_scene(self.world_scene());
+                if !self.sheet.mishaps.is_empty() {
+                    simulation.set_mishaps(self.sheet.mishaps.clone());
+                }
                 self.forget_trail();
                 self.link = Some(Connection::Simulation(simulation));
                 self.place_probes();

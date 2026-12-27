@@ -2,6 +2,8 @@
 
 use super::stage::Stage;
 use super::{Context, Session, circuit, files, listed, number, sandbox};
+use crate::board::Board;
+use crate::mishap::Mishap;
 use crate::circuit::{Circuit, Kind};
 use crate::debug;
 use crate::diagnostics::{self, Severity, Usage};
@@ -151,11 +153,12 @@ fn actions_schema() -> Value {
         "type": "object", "additionalProperties": false, "required": ["at"], "properties": {
             "at": {"type": "number", "minimum": 0, "maximum": 30, "description": "Seconds after the program starts"},
             "press": {"type": "string", "description": "A button to hold down, such as button5"},
-            "for": {"type": "number", "minimum": 0.02, "maximum": 30, "description": "Seconds to hold it, 0.3 by default"},
+            "for": {"type": "number", "minimum": 0.02, "maximum": 30, "description": "Seconds to hold it, 0.3 by default. With break: seconds until it is well again"},
             "send": {"type": "string", "description": "A line to send over serial, such as target=60"},
             "turn": {"type": "string", "description": "A part whose value changes, such as potentiometer4"},
             "setting": {"type": "string", "description": "With turn: which value, when there are several, such as Roll"},
             "value": {"type": "number", "description": "With turn: the new value"},
+            "break": {"type": "string", "description": "What breaks: loose or cut with a wire or a leg (loose wire12, cut motor3.M+), weak battery2 20%, noisy ultrasonic6 5%, or stuck motor3. It stays broken unless for is given"},
         }}})
 }
 
@@ -180,9 +183,11 @@ enum Deed {
     Press(u32, bool),
     Send(String),
     Turn(u32, usize, f64),
+    Break(Mishap),
+    Mend(Mishap),
 }
 
-fn deeds(c: &Circuit, a: &Value) -> Result<Vec<(f64, Deed)>> {
+fn deeds(c: &Circuit, board: &'static Board, a: &Value) -> Result<Vec<(f64, Deed)>> {
     let mut out = Vec::new();
     for s in a["actions"].as_array().into_iter().flatten() {
         let at = s["at"].as_f64().unwrap_or(0.);
@@ -201,8 +206,13 @@ fn deeds(c: &Circuit, a: &Value) -> Result<Vec<(f64, Deed)>> {
             let Some(value) = s["value"].as_f64() else { bail!("turn needs a value.") };
             out.push((at, Deed::Turn(p.id, circuit::dial(p, s["setting"].as_str(), value)?, value)));
         }
+        if let Some(what) = s["break"].as_str() {
+            let m = Mishap::parse(what, c, board).map_err(|e| anyhow::anyhow!(e))?;
+            out.push((at, Deed::Break(m)));
+            out.extend(s["for"].as_f64().map(|h| (at + h, Deed::Mend(m))));
+        }
         if out.len() == before {
-            bail!("An action needs press, send or turn.");
+            bail!("An action needs press, send, turn or break.");
         }
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -259,7 +269,7 @@ pub fn prepare(s: &Session, stage: &Stage, context: &Context) -> Result<Prepared
 pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Point>) -> Result<(String, Option<crate::capture::Channels>)> {
     let project = s.project.clone();
     let mut c = s.circuit()?;
-    let mut due = deeds(&c, a)?.into_iter().peekable();
+    let mut due = deeds(&c, project.board, a)?.into_iter().peekable();
     let stage = match s.stage.take() {
         Some(stage) => stage,
         None => Stage::new()?,
@@ -291,6 +301,7 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     let mut told_of = HashSet::new();
     let (mut held, mut range) = (HashSet::new(), HashMap::<u32, (PartState, PartState)>::new());
     let mut told = 0;
+    let mut broken = Vec::new();
     // Time counts from the moment the program begins, or else presses would come too early
     // and a short run could be over before it.
     let launched = Instant::now();
@@ -324,6 +335,16 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
                         p.set_dial(dial, value);
                     }
                     sim.set_circuit(c.clone());
+                }
+                Deed::Break(m) => {
+                    broken.push(m);
+                    sim.set_mishaps(broken.clone());
+                }
+                Deed::Mend(m) => {
+                    if let Some(i) = broken.iter().position(|b| *b == m) {
+                        broken.remove(i);
+                    }
+                    sim.set_mishaps(broken.clone());
                 }
             }
         }

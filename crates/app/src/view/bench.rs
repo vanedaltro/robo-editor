@@ -16,6 +16,7 @@ use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, WIRE_COLORS, 
 use solder_core::engine::PartState;
 use solder_core::i2c::Screen;
 use solder_core::lcd::Text;
+use solder_core::mishap::{Mishap, Spot};
 use solder_core::own::{self, Form, Own, Shown};
 use solder_core::scope::Point as Probe;
 use solder_core::spi::Picture;
@@ -803,6 +804,7 @@ struct Scene {
     board: &'static Board,
     live: Vec<Live>,
     severity: Vec<Option<Severity>>,
+    mishaps: Vec<Mishap>,
     selected: Option<u32>,
     ghost: Option<Part>,
     /// Curve from the wire's first end to the mouse.
@@ -854,6 +856,23 @@ impl Scene {
             for p in [c[0], bezier(&c, 1.)] {
                 pen.dot(p, 0.24, color);
             }
+        }
+        for m in &self.mishaps {
+            // On the wire or leg where it happens, or else at the corner of the part.
+            let place = |e| self.circuit.end_position(e, self.board).map(|p| (p.0 as f32, p.1 as f32));
+            let at = match m {
+                Mishap::Loose(Spot::Leg(e)) | Mishap::Cut(Spot::Leg(e)) => place(*e),
+                _ => self.circuit.part(m.at()).map(|p| p.bounds(self.board)).map(|(l, t, _, _)| (l, t)).or_else(|| {
+                    let w = self.circuit.wires.iter().find(|w| w.id == m.at())?;
+                    Some(bezier(&wire_curve(place(w.a)?, place(w.b)?), 0.5))
+                }),
+            };
+            let Some((x, y)) = at else { continue };
+            let color = if matches!(m, Mishap::Cut(_)) { self.danger } else { self.warning };
+            pen.dot((x, y), 0.62, self.panel);
+            pen.ring((x, y), 0.62, 0.14, color);
+            pen.line(&[(x - 0.22, y - 0.22), (x + 0.22, y + 0.22)], 0.16, color);
+            pen.line(&[(x - 0.22, y + 0.22), (x + 0.22, y - 0.22)], 0.16, color);
         }
         for (at, color) in &self.probes {
             // A pen-like tip on the spot, with its handle up and to the right.
@@ -925,6 +944,7 @@ impl Workspace {
             board,
             live: b.circuit.parts.iter().map(|p| live_of(b, p)).collect(),
             severity: b.circuit.parts.iter().map(|p| b.severity(p.id)).collect(),
+            mishaps: b.mishaps.clone(),
             selected: b.selected,
             ghost,
             pending: start.zip(b.mouse).map(|(a, m)| wire_curve(a, hover.unwrap_or(m))),
@@ -979,6 +999,9 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))))
             .child(tool("fit", IconName::Maximize).tooltip("Show the whole circuit")
                 .on_click(cx.listener(|this, _, _, cx| this.fit_circuit(cx))))
+            .children((!b.mishaps.is_empty()).then(|| Button::new("mend").ghost().xsmall().icon(IconName::Wrench).label(format!("Mend all ({})", b.mishaps.len()))
+                .tooltip(b.mishaps.iter().map(|m| m.text(&b.circuit, self.board())).collect::<Vec<_>>().join("\n"))
+                .on_click(cx.listener(|this, _, _, cx| this.mend_all(cx)))))
             .child(div().px_1().text_xs().text_color(theme.muted_foreground).child(hint));
         let unreadable = b.unreadable.as_ref().map(|why| {
             div().absolute().top(px(10.)).left(px(10.)).max_w(px(460.)).p_3().rounded(theme.radius).bg(theme.popover)
@@ -1079,7 +1102,8 @@ impl Workspace {
             });
             return Some(card
                 .child(h_flex().justify_between().font_weight(FontWeight::SEMIBOLD).child("Wire").child(remove))
-                .child(h_flex().gap_2().children(swatches)));
+                .child(h_flex().gap_2().children(swatches))
+                .children(self.render_mishaps(id, cx)));
         }
         let part = self.bench.circuit.part(id)?;
         let spec = part.kind.spec();
@@ -1151,7 +1175,31 @@ impl Workspace {
             .children(dials)
             .children(value)
             .children(live)
-            .children(notes))
+            .children(notes)
+            .children(self.render_mishaps(id, cx)))
+    }
+
+    /// What is broken here, and a menu of what else can go wrong.
+    fn render_mishaps(&self, id: u32, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (c, board) = (&self.bench.circuit, self.board());
+        let all: Vec<_> = Mishap::of(c, id, board).into_iter().map(|m| (m, m.title(c, board), self.bench.mishaps.contains(&m))).collect();
+        if all.is_empty() {
+            return None;
+        }
+        let now: Vec<_> = all.iter().filter(|m| m.2).map(|m| div().text_xs().text_color(cx.theme().warning).child(format!("{}, on purpose", m.1))).collect();
+        let weak = cx.weak_entity();
+        Some(v_flex().gap_1().children(now).child(
+            Button::new("break").outline().xsmall().w_full().icon(IconName::Zap).label("Break it").dropdown_caret(true)
+                .tooltip("See what your robot does when this fails. Only in the simulation, and never saved")
+                .dropdown_menu(move |menu, _, _| {
+                    all.iter().fold(menu, |menu, (m, title, on)| {
+                        let (weak, m) = (weak.clone(), *m);
+                        menu.item(PopupMenuItem::new(title.clone()).checked(*on).on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| this.toggle_mishap(m, cx));
+                        }))
+                    })
+                }),
+        ))
     }
 
     pub(super) fn render_palette(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
