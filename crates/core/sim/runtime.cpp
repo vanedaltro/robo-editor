@@ -11,6 +11,9 @@
 //     for an output, pDUTY@HZ, vVOLTS, or the level read behind i, u or d for an
 //     input without a pull resistor, with a pull-up or with a pull-down.
 //   L microseconds: the sketch leaves this much out of its time, so the physics pause too
+//   Y pin level: an output that moved just before the sketch asks something, so that a part
+//     which it switches knows at once
+//   F number: asks for the helper with secure connections. The answer is its port and password
 //   B: setup() begins
 //   Z and nine numbers: the sketch sleeps, as `solderPlan` in esp_sleep.h says. No T lines come
 //     until it wakes. After deep sleep, Solder starts the program anew with SOLDER_WOKE in the
@@ -24,7 +27,7 @@
 //     what a digital input reads. `at` is in millionths of the step.
 //   Q pin clock load inhibit bits: a 74HC165 answers here, or a chain of them. The bits come
 //     in this order, the last one again and again, and `-` when it is gone. -1 is no pin.
-//   R number result: the answer to an I or D line
+//   R number result: the answer to an I, D or F line
 //   C {sck mosi}: where the circuit has parts for SPI, in spi.inc
 //   S number mask chips: the pins the scope needs, in hex, and those of them that chips need,
 //     also when the SPI hardware moves them. Also in SOLDER_WATCH at the start.
@@ -183,6 +186,7 @@ static thread_local bool inHandler = false;
 HardwareSerial Serial(0), Serial1(1), Serial2(2);
 EspClass ESP;
 WiFiClass WiFi;
+bool solderOnline() { return WiFi.isConnected(); }
 TwoWire Wire(0), Wire1(1);
 SPIClass SPI(SOLDER_SPI);
 
@@ -1417,6 +1421,13 @@ static std::string ask(char kind, const std::string &request) {
   }
   chip.lock();
   return back;
+}
+
+String solderRelay() {
+  static std::string place;
+  Call c;
+  if (place.empty() && begun) pump(), place = ask('F', "");
+  return String(place);
 }
 
 int solderBus(int sda, int scl, int address, const std::vector<uint8_t> &data, std::vector<uint8_t> &back, size_t want, uint32_t hz) {

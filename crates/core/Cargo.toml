@@ -13,14 +13,17 @@ serde_json.workspace = true
 regex.workspace = true
 toml = { version = "1", default-features = false, features = ["std", "parse", "display", "serde"] }
 
-# For `assistant` only. ureq's own `rustls` feature would add a C library
+# For `assistant` and `secure` only. ureq's own `rustls` feature would add a C library
 # (aws-lc), so the ring provider that is in the tree already is chosen here.
 ureq = { version = "3.6", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = { version = "1", optional = true }
 
 [features]
 # The built-in assistant: HTTPS and the system's keychain.
-assistant = ["dep:ureq", "dep:rustls", "dep:keyring"]
+assistant = ["dep:ureq", "dep:keyring", "secure"]
+# Secure connections of simulated sketches.
+secure = ["dep:rustls", "dep:webpki-roots"]
 
 [dev-dependencies]
 tempfile = "3"

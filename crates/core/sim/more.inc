@@ -215,3 +215,31 @@ esp_err_t rmt_transmit(rmt_channel_handle_t c, rmt_encoder_handle_t e, const voi
   return ESP_OK;
 }
 esp_err_t rmt_tx_wait_all_done(rmt_channel_handle_t c, int) { return c ? ESP_OK : ESP_ERR_INVALID_ARG; }
+
+// The clock.
+static bool timed = false;
+void configTzTime(const char *zone, const char *, const char *, const char *) {
+#ifdef _WIN32
+  _putenv_s("TZ", zone);
+  _tzset();
+#else
+  setenv("TZ", zone, 1);
+  tzset();
+#endif
+  timed = true;
+}
+void configTime(long offset, int summer, const char *server, const char *, const char *) {
+  // In the zone's name, what is east of Greenwich counts below zero.
+  long s = -(offset + summer), a = labs(s);
+  char zone[40];
+  snprintf(zone, sizeof zone, "UTC%s%ld:%02ld:%02ld", s < 0 ? "-" : "+", a / 3600, a / 60 % 60, a % 60);
+  configTzTime(zone, server, nullptr, nullptr);
+}
+bool getLocalTime(struct tm *to, uint32_t ms) {
+  // The chip learns the time from the network.
+  for (unsigned long from = millis(); !(timed && solderOnline()); delay(10))
+    if (millis() - from >= ms) return false;
+  time_t now = time(nullptr);
+  *to = *localtime(&now);
+  return true;
+}

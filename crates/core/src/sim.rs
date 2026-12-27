@@ -3,10 +3,14 @@
 pub mod inside;
 mod record;
 pub(crate) mod tether;
+#[cfg(all(feature = "secure", not(target_family = "wasm")))]
+mod relay;
 #[cfg(test)]
 mod core_tests;
 #[cfg(test)]
 mod sleep_tests;
+#[cfg(test)]
+mod net_tests;
 #[cfg(test)]
 mod runtime_tests;
 
@@ -42,6 +46,11 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("Arduino.h", include_str!("../sim/Arduino.h")),
     ("WiFi.h", include_str!("../sim/WiFi.h")),
     ("WebServer.h", include_str!("../sim/WebServer.h")),
+    ("Network.h", include_str!("../sim/Network.h")), ("HTTPClient.h", include_str!("../sim/HTTPClient.h")), ("ESPmDNS.h", include_str!("../sim/ESPmDNS.h")),
+    ("net.h", include_str!("../sim/net.h")), ("net.cpp", include_str!("../sim/net.cpp")),
+    ("IPAddress.h", WIFI), ("Client.h", WIFI), ("Server.h", WIFI), ("Udp.h", WIFI), ("WiFiClient.h", WIFI), ("WiFiServer.h", WIFI), ("WiFiUdp.h", WIFI), ("WiFiClientSecure.h", WIFI),
+    ("WiFiMulti.h", WIFI), ("WiFiType.h", WIFI), ("WiFiGeneric.h", WIFI), ("WiFiSTA.h", WIFI), ("WiFiAP.h", WIFI), ("NetworkClient.h", WIFI), ("NetworkServer.h", WIFI), ("NetworkUdp.h", WIFI),
+    ("NetworkClientSecure.h", WIFI), ("esp_wifi.h", WIFI), ("esp_sntp.h", ARDUINO),
     ("Wire.h", include_str!("../sim/Wire.h")),
     ("SPI.h", include_str!("../sim/SPI.h")),
     ("Preferences.h", include_str!("../sim/Preferences.h")),
@@ -87,6 +96,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("runtime.cpp", include_str!("../sim/runtime.cpp")),
 ];
 const ARDUINO: &str = "#pragma once\n#include <Arduino.h>\n";
+const WIFI: &str = "#pragma once\n#include <WiFi.h>\n";
 
 /// The compile command, and the program it produces.
 pub struct Plan {
@@ -221,10 +231,11 @@ fn prepare(project: &Project, compiler: &Path, outside: bool) -> Result<Plan> {
     let first = if cfg!(windows) { args.len() } else { args.len() - sources };
     let mut before = found.objects;
     before.insert(if cfg!(windows) { before.len() } else { 0 }, ".solder/sim/runtime.cpp".into());
+    before.push(".solder/sim/net.cpp".into());
     args.splice(first..first, before);
     args.extend(["-o".into(), program.to_string_lossy().into_owned()]);
     if cfg!(windows) {
-        args.push("-static".into());
+        args.extend(["-static".into(), "-lws2_32".into()]);
     }
     let mut steps = found.steps;
     steps.push(Step { program: compiler.to_path_buf(), args });
@@ -566,6 +577,21 @@ impl Pins {
     }
 }
 
+/// The port and password of the helper with secure connections, which starts when a sketch
+/// first asks. Nothing in a Solder without it.
+#[cfg(all(feature = "secure", not(target_family = "wasm")))]
+fn secure(relay: &Mutex<Option<relay::Relay>>) -> String {
+    let mut relay = relay.lock().unwrap();
+    if relay.is_none() {
+        *relay = relay::Relay::start();
+    }
+    relay.as_ref().map(|r| r.place.clone()).unwrap_or_default()
+}
+#[cfg(not(all(feature = "secure", not(target_family = "wasm"))))]
+fn secure(_: &Mutex<Option<()>>) -> String {
+    String::new()
+}
+
 /// Whether the program has ended. On macOS one that a debugger holds is the child of that
 /// debugger for the time being, so asking for it is an error, but it still runs.
 fn ended(child: &mut Child, held: bool) -> std::io::Result<Option<std::process::ExitStatus>> {
@@ -605,8 +631,13 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         let (pins, on_event, bus, input) = (pins.clone(), on_event.clone(), bus.clone(), input.clone());
         let (reports, turned) = (recorder.reports.clone(), bus.clone());
         // The sketch waits for each answer, so they do not queue behind a tick.
+        let relay = Mutex::new(None);
         let answer = move |request: &str| {
-            let Some(answer) = bus.lock().unwrap().answer(request) else { return false };
+            let known = match request.strip_prefix("F ") {
+                Some(number) => Some(Some(format!("{} {}", number.trim(), secure(&relay)))),
+                None => bus.lock().unwrap().answer(request),
+            };
+            let Some(answer) = known else { return false };
             if let Some(text) = answer {
                 let mut input = input.lock().unwrap();
                 let _ = input.write_all(format!("\x01R {text}\n").as_bytes()).and_then(|_| input.flush());
@@ -1684,8 +1715,7 @@ void loop() { delay(10); }
     }
 
     /// Runs a web sketch on a port that is free, because another simulation may use 8080.
-    #[cfg(unix)]
-    fn launch_web(source: Option<&str>) -> (Rig, u16) {
+    pub(super) fn launch_web(source: Option<&str>) -> (Rig, u16) {
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let p = create(dir.path(), "sketch", Template::Web, by_id("esp32-devkit-v1").unwrap()).unwrap();
@@ -1694,7 +1724,7 @@ void loop() { delay(10); }
         }
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let r = start_changed(turn, dir, &p, engine::builtin, |files| {
-            for name in ["WebServer.h", "WiFi.h"] {
+            for name in ["Network.h"] {
                 let text = std::fs::read_to_string(files.join(name)).unwrap();
                 assert!(text.contains("8080"));
                 std::fs::write(files.join(name), text.replace("8080", &port.to_string())).unwrap();
@@ -1703,7 +1733,6 @@ void loop() { delay(10); }
         (r, port)
     }
 
-    #[cfg(unix)]
     fn ask(port: u16, request: &str) -> String {
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
@@ -1714,7 +1743,6 @@ void loop() { delay(10); }
     }
 
     #[test]
-    #[cfg(unix)]
     fn web_template_serves_a_page() {
         let (r, port) = launch_web(None);
         r.line("address", |l| l.contains(&format!("http://127.0.0.1:{port}")));
@@ -1732,7 +1760,6 @@ void loop() { delay(10); }
     /// Browsers open spare connections, leave early, and take large pages in parts. Interrupts
     /// and other tasks come with signals, which end or restart waiting calls.
     #[test]
-    #[cfg(unix)]
     fn a_web_page_is_served_beside_silent_connections_and_tasks() {
         let (r, port) = launch_web(Some(r#"
 #include <Arduino.h>

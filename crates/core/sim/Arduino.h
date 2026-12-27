@@ -37,6 +37,11 @@ using std::isnan;
 typedef uint8_t byte;
 typedef bool boolean;
 typedef uint16_t word;
+#ifdef __cplusplus
+inline uint16_t makeWord(uint16_t w) { return w; }
+inline uint16_t makeWord(uint8_t h, uint8_t l) { return h << 8 | l; }
+#define word(...) makeWord(__VA_ARGS__)
+#endif
 
 #define HIGH 1
 #define LOW 0
@@ -509,6 +514,10 @@ class HardwareSerial : public Stream {
 };
 extern HardwareSerial Serial, Serial1, Serial2;
 
+// The computer's clock is right already, so only the zone and the summer time count.
+void configTime(long offset, int summer, const char *server, const char * = nullptr, const char * = nullptr);
+void configTzTime(const char *zone, const char *server, const char * = nullptr, const char * = nullptr);
+bool getLocalTime(struct tm *to, uint32_t ms = 5000);
 void analogReadResolution(int bits);
 inline void analogSetAttenuation(int) {}
 void analogWrite(int pin, int value);
