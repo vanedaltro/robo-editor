@@ -1,18 +1,8 @@
 // A small HTTP server on http://127.0.0.1:8080, reachable only from this computer.
 #pragma once
-#ifdef _WIN32
-#error "WebServer sketches cannot be simulated on Windows yet."
-#endif
-#include <arpa/inet.h>
-#include <cerrno>
-#include <fcntl.h>
 #include <map>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <vector>
 
-#include "Arduino.h"
 #include "WiFi.h"
 
 enum HTTPMethod { HTTP_ANY, HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE };
@@ -25,41 +15,24 @@ class WebServer {
   void on(const String &path, HTTPMethod m, Handler h) { routes.push_back({path, m, h}); }
   void onNotFound(Handler h) { missing = h; }
 
-  void begin() {
-    listener = socket(AF_INET, SOCK_STREAM, 0);
-    int yes = 1;
-    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
-    sockaddr_in a = {};
-    a.sin_family = AF_INET;
-    a.sin_port = htons(8080);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(listener, (sockaddr *)&a, sizeof a) || listen(listener, 8)) {
-      Serial.println("Simulator: port 8080 is in use, so the web page is not available.");
-      close(listener);
-      listener = -1;
-      return;
-    }
-    fcntl(listener, F_SETFL, O_NONBLOCK);
+  void begin(int = 80) {
+    close();
+    listener = netListen(solderWebPort);
+    if (listener < 0) Serial.println(String("Simulator: port ") + solderWebPort + " is in use, so the web page is not available.");
   }
+  void stop() { close(); }
+  void close() { netClose(listener), listener = -1; }
 
   void handleClient() {
     if (listener < 0) return;
-    client = accept(listener, nullptr, nullptr);
-    if (client < 0) return;
-    // A blocking call would hold up the other tasks, and each signal would start its time
-    // limit anew.
-    fcntl(client, F_SETFL, O_NONBLOCK);
-#ifdef SO_NOSIGPIPE
-    // A browser that goes away early must not end the sketch.
-    int yes = 1;
-    setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
-#endif
+    line = netAccept(listener);
+    if (line < 0) return;
     quiet = millis();
     std::string in;
     char buf[2048];
     size_t head = std::string::npos, want = 0;
     while (in.size() < 65536 && (head == std::string::npos || in.size() < head + 4 + want)) {
-      ssize_t n = recv(client, buf, sizeof buf, 0);
+      int n = netRead(line, buf, sizeof buf);
       // Browsers open spare connections and send nothing on them.
       if (n < 0 && later(300)) continue;
       if (n <= 0) break;
@@ -73,8 +46,8 @@ class WebServer {
       }
     }
     if (head != std::string::npos) serve(in, in.substr(head + 4));
-    close(client);
-    client = -1;
+    netClose(line);
+    line = -1;
   }
 
   void sendHeader(const String &name, const String &value) {
@@ -95,15 +68,10 @@ class WebServer {
     out += "\r\n";
     out += body;
     headers = "";
-#ifdef MSG_NOSIGNAL
-    const int how = MSG_NOSIGNAL;
-#else
-    const int how = 0;
-#endif
     quiet = millis();
-    for (size_t done = 0; client >= 0 && done < out.length();) {
-      ssize_t n = ::send(client, out.c_str() + done, out.length() - done, how);
-      if (n < 0 && later(2000)) continue;
+    for (size_t done = 0; line >= 0 && done < out.length();) {
+      int n = netWrite(line, out.c_str() + done, (int)std::min<size_t>(out.length() - done, 1 << 20));
+      if (!n && later(2000)) continue;
       if (n <= 0) break;
       quiet = millis(), done += n;
     }
@@ -120,14 +88,13 @@ class WebServer {
   Handler missing;
   String headers, path;
   HTTPMethod verb = HTTP_GET;
-  int listener = -1, client = -1;
+  int listener = -1, line = -1;
   // When the browser last sent or took something.
   unsigned long quiet = 0;
 
   // Whether to try again, after a rest in which other tasks run.
   bool later(unsigned long patience) {
-    if (errno == EINTR) return true;
-    if ((errno != EAGAIN && errno != EWOULDBLOCK) || millis() - quiet > patience) return false;
+    if (millis() - quiet > patience) return false;
     delay(1);
     return true;
   }

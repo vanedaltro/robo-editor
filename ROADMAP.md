@@ -23,10 +23,11 @@ Next are the points below, in this order.
 6. **Automatic tuning:** done, in version 0.6.0. [Solder tries many `@tune` values](docs/tests.md#find-the-best-values) and keeps the best that passes all tests. Next for it: part tolerances.
 7. **Robot tests:** done, in version 0.6.0. [Rules such as "always robot.line < 40"](docs/tests.md), in the apps and on every push.
 8. **Battery life, with sleep modes:** done, for the next version. [How long a battery lasts](docs/guide.md#batteries-and-sleep), with sketches that sleep and wake by a timer or a pin. Next for it: what WiFi takes, and Rust programs that sleep.
+9. **Networking:** done, for the next version. [Web requests, secure connections and MQTT](docs/guide.md#the-network) from a simulated sketch to real servers.
 
 ## Later
 
-- Networking: MQTT, web requests and Bluetooth
+- Bluetooth, and WiFi that gets weak or lost
 - A schematic made from the breadboard and back, parts lists, and exchange with KiCad and xschem
 - Mixed simulation: digital Verilog together with analog SPICE
 - Projects shared by a link in the browser demo

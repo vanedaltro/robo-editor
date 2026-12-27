@@ -176,7 +176,7 @@ Your Arduino C++ is compiled for your computer against Solder's own version of t
 
 It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on macOS.
 
-- Works: GPIO, analog, PWM, servos, tones, interrupts, FreeRTOS tasks with queues, semaphores, mutexes, task notifications, event groups and software timers, hardware timers (`timerBegin`), `Ticker`, encoders, distance sensors, `Serial`, `printf`, and `WebServer` on `localhost:8080` (not on Windows).
+- Works: GPIO, analog, PWM, servos, tones, interrupts, FreeRTOS tasks with queues, semaphores, mutexes, task notifications, event groups and software timers, hardware timers (`timerBegin`), `Ticker`, encoders, distance sensors, `Serial`, `printf`, and [the network](#the-network): web pages, web requests and MQTT.
 - Interrupts and other tasks also run while your sketch polls or waits in an empty loop such as `while (!flag) {}`. On Windows they wait until the sketch calls an Arduino function, so put `yield()` in such a loop. There, a deleted task also runs on until its next such call.
 - Tasks take turns of a few milliseconds, longer when they work a lot with text or exceptions. Priorities and cores are ignored.
 - `Preferences` and `EEPROM` keep their values in the project's `.solder/sim` folder, so they outlast a restart. Delete `sketch.flash` there to start empty.
@@ -184,7 +184,6 @@ It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on ma
 - Not simulated: suspending tasks, Bluetooth, SD cards and file systems. Sketches that use them do not compile in the simulator.
 - Keep times in `unsigned long`, as Arduino's examples do. In the simulator, a sketch that keeps `micros()` in a `uint32_t` goes wrong after 71 minutes, and `millis()` after 49 days. On a board both are right.
 - `Wire` and `SPI` reach the displays, motion sensors and laser distance sensors in the circuit, and `Wire` your own I2C parts.
-- WiFi always connects.
 - Most ordinary Arduino libraries work, see below.
 - Memory limits, exact timing and electrical noise are not modelled. When the supply is too low, Solder says that a real board would reset, and the sketch runs on. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
 - When your computer is busy, the simulation runs slower than real time. The sketch's clock slows down with it, so motor speeds stay right.
@@ -200,11 +199,24 @@ The simulator compiles the real source of the libraries that your sketch include
 
 The first run takes longer, up to a minute with a big library. After that only what you change is compiled again.
 
-These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, FastLED, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton and ArduinoJson. So were the VL53L0X libraries of Pololu and Adafruit, with the sensor in the circuit, and for text displays LiquidCrystal, LiquidCrystal_I2C, LiquidCrystal_PCF8574 and hd44780.
+These were tried with their real source: Adafruit GFX, BusIO, SSD1306, ST7735, MPU6050 and NeoPixel, FastLED, U8g2, MPU6050_light, ESP32Servo, PID, QuickPID, AccelStepper, Encoder, Bounce2, OneButton, ArduinoJson, PubSubClient, MQTT, NTPClient and ArduinoHttpClient. So were the VL53L0X libraries of Pololu and Adafruit, with the sensor in the circuit, and for text displays LiquidCrystal, LiquidCrystal_I2C, LiquidCrystal_PCF8574 and hd44780.
 
 - A library that writes to the pins' registers works, but the circuit only sees the result at its next call of an Arduino function. Very short pulses made that way are lost, and Solder says so once.
 - `build_flags` in `platformio.ini` are not used.
 - A library runs on your computer with your rights, just like your sketch.
+
+### The network
+
+A simulated sketch uses your computer's network. It reaches real servers, and WiFi connects at once with any name and password.
+
+- **Web pages:** `WebServer` and `WiFiServer` on port 80 are `http://127.0.0.1:8080` in your browser. Other ports below 1024 get 8000 added, and the rest stay as they are. Only your computer can reach them.
+- **Web requests:** `HTTPClient` with `http` and `https`, redirects, headers and passwords.
+- **MQTT:** `lib_deps = knolleary/PubSubClient` as on the board. `localhost` is your computer, so a broker that runs there works too.
+- **Connections of your own:** `WiFiClient`, `WiFiClientSecure`, `WiFiUDP`, and the time with `configTime` and `getLocalTime`.
+- **Secure connections check the server** as on the chip: `setCACert()` trusts one authority, `setCACertBundle()` those that browsers trust, and `setInsecure()` anyone. With none of them the connection fails. `lastError()` and the Monitor say why. `HTTPClient` trusts anyone if you give it an `https` address and nothing else, on the chip too.
+- **Real servers get real requests.** A sketch that sends something every 10 ms does so here as well.
+- Not simulated: a network that is slow, weak or lost, IPv6, multicast, names such as `robot.local`, `ESPAsyncWebServer` and Bluetooth. The current that the radio takes is not counted. Rust programs and the demo on the web page have no network.
+- On macOS, programs that an [assistant](#assistants) starts have no network, whatever the sketch does.
 
 ### Relays, voltage regulators and line sensors
 

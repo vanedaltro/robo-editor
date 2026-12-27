@@ -55,6 +55,8 @@ pub static ITEMS: &[Item] = items![
     "esp_sleep_enable_ext0_wakeup", "esp_err_t esp_sleep_enable_ext0_wakeup(gpio_num_t pin, int level)", "Wakes the board when one pin is at this level. ESP32: GPIO 0, 2, 4, 12-15, 25-27 and 32-39. ESP32-S3: 0-21. Not on the C3.";
     "esp_sleep_enable_ext1_wakeup", "esp_err_t esp_sleep_enable_ext1_wakeup(uint64_t pins, esp_sleep_ext1_wakeup_mode_t mode)", "Wakes the board by any of several pins, given as bits: `1ULL << 33`. The same pins as `esp_sleep_enable_ext0_wakeup`.";
     "esp_sleep_get_wakeup_cause", "esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause()", "Why the board woke up, such as `ESP_SLEEP_WAKEUP_TIMER`, or `ESP_SLEEP_WAKEUP_UNDEFINED` after power-on or a reset.";
+    "configTime", "void configTime(long gmtOffset, int daylightOffset, const char *server)", "Sets the clock from the network, such as `pool.ntp.org`. Both offsets are in seconds. Read it with `getLocalTime`.";
+    "getLocalTime", "bool getLocalTime(struct tm *info, uint32_t ms)", "The date and time after `configTime`. `false` while the network has not told them.";
     "xTaskCreatePinnedToCore", "BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t priority, TaskHandle_t *handle, BaseType_t core)", "Runs a function as its own task on one core. The function must loop forever or call `vTaskDelete(NULL)`.";
     "vTaskDelayUntil", "void vTaskDelayUntil(TickType_t *lastWake, TickType_t period)", "Sleeps until a fixed period has passed, which gives control loops a steady rate.";
 ];
