@@ -139,6 +139,16 @@ impl Shifter {
     }
 }
 
+/// A voltage that changes within a step. See `Played` in `runtime.cpp`.
+#[derive(Default)]
+struct Played {
+    points: VecDeque<(i64, i64)>,
+    edges: VecDeque<(i64, i64)>,
+    /// Those of the next step, in millionths of it until its length is known.
+    new_points: Vec<(i64, i64)>,
+    new_edges: Vec<(i64, i64)>,
+}
+
 struct Chip {
     shifters: Vec<Shifter>,
     pins: [Pin; 64],
@@ -146,6 +156,7 @@ struct Chip {
     /// Frequency and bits of resolution.
     timers: [(f64, u32); 8],
     encoders: HashMap<u8, Encoder>,
+    waves: HashMap<u8, Played>,
     /// Where the last step of the physics ended.
     step_end: i64,
     inbox: VecDeque<String>,
@@ -171,6 +182,7 @@ static CHIP: LazyLock<Mutex<Chip>> = LazyLock::new(|| {
         channels: [Channel::default(); 16],
         timers: [(1000., 8); 8],
         encoders: HashMap::new(),
+        waves: HashMap::new(),
         step_end: 0,
         inbox: VecDeque::new(),
         edges: VecDeque::new(),
@@ -440,6 +452,7 @@ impl Chip {
                 // Solder sends another reading after each change of a pin.
                 if !p.stale(self.known) {
                     p.mv = mv as i32;
+                    self.waves.remove(&(pin as u8));
                     self.sense(pin as u8, now);
                 }
             }
@@ -460,8 +473,23 @@ impl Chip {
                         e.gap = (end * 1000 - e.next).max(0) / left;
                     }
                 }
+                let (from, length) = (self.step_end, end * 1000 - self.step_end);
+                let place = |p: (i64, i64)| (from + p.0 * length / 1_000_000, p.1);
+                for w in self.waves.values_mut() {
+                    while w.points.get(1).is_some_and(|p| p.0 < now * 1000) {
+                        w.points.pop_front();
+                    }
+                    w.points.extend(w.new_points.drain(..).map(place));
+                    w.edges.extend(w.new_edges.drain(..).map(place));
+                }
                 self.step_end = end * 1000;
                 self.settled = self.known;
+            }
+            ("V", &[pin @ 0..64, count, ref rest @ ..]) => {
+                let all: Vec<(i64, i64)> = rest.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+                let (points, edges) = all.split_at((count.max(0) as usize).min(all.len()));
+                let w = self.waves.entry(pin as u8).or_default();
+                (w.new_points, w.new_edges) = (points.into(), edges.into());
             }
             ("P", &[pin @ 0..64, us, trigger]) => {
                 let p = &mut self.pins[pin as usize];
@@ -534,9 +562,28 @@ impl Chip {
         }
     }
 
+    fn play_waves(&mut self, until: i64) -> i64 {
+        let mut due = i64::MAX;
+        for (pin, w) in &mut self.waves {
+            while w.edges.front().is_some_and(|e| e.0 <= until) {
+                let (at, level) = w.edges.pop_front().unwrap();
+                self.edges.push_back((*pin, level != 0, at));
+            }
+            due = due.min(w.edges.front().map_or(i64::MAX, |e| e.0 / 1000 + 1));
+        }
+        due
+    }
+
+    fn millivolts(&self, pin: u8, now: i64) -> i64 {
+        let Some(w) = self.waves.get(&pin).filter(|w| w.points.len() > 1) else { return i64::from(self.pins[pin as usize].mv) };
+        let i = w.points.partition_point(|p| p.0 <= now).clamp(1, w.points.len() - 1);
+        let ((t0, a), (t1, b)) = (w.points[i - 1], w.points[i]);
+        a + (b - a) * (now - t0).clamp(0, t1 - t0) / (t1 - t0).max(1)
+    }
+
     /// Queues the edges due by now, and says when the next one is.
     fn play(&mut self, now: i64) -> i64 {
-        let mut due = i64::MAX;
+        let mut due = self.play_waves(now * 1000);
         for (a, e) in &mut self.encoders {
             while (e.pending != 0 || e.quarter != 0) && e.next <= now * 1000 {
                 if e.quarter == 0 {
@@ -769,6 +816,7 @@ pub fn start(program: fn() -> !) -> ! {
         std::thread::sleep(Duration::from_millis(1));
     }
     chip().encoders.clear();
+    chip().waves.clear();
     BEGUN.store(true, SeqCst);
     BUSY.set(Some((now(), now())));
     println!("\x01B");
@@ -951,7 +999,7 @@ pub fn level(gpio: u8) -> bool {
 /// Millivolts on a pin, within what the chip can measure.
 pub fn millivolts(gpio: u8) -> u32 {
     breathe();
-    pin(gpio, |p| p.mv.clamp(0, 3300) as u32)
+    chip().millivolts(gpio, nanos()).clamp(0, 3300) as u32
 }
 
 pub fn listen(gpio: u8, event: Option<u8>) {

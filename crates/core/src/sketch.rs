@@ -22,7 +22,7 @@ mod native;
 mod parse;
 pub mod part;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod text;
 mod types;
 mod vm;

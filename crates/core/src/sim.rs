@@ -661,7 +661,17 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         }
         recorder.feed(world);
         let mut moved: Vec<u8> = Vec::new();
-        for (g, v) in sensed.gpio {
+        let waving = |g: u8| sensed.waves.iter().any(|w| w.gpio == g);
+        for w in &sensed.waves {
+            levels.insert(w.gpio, w.last());
+            if w.edges.len() > 1 {
+                moved.push(w.gpio);
+            }
+            // Once it stands still, its last voltage has to follow.
+            last.remove(&w.gpio);
+            out += &format!("\x01V {}\n", w.line());
+        }
+        for (g, v) in sensed.gpio.iter().map(|(g, v)| (*g, *v)).filter(|(g, _)| !waving(*g)) {
             let old = levels.get(&g).copied();
             let level = reads_high(v, old);
             levels.insert(g, level);
@@ -1386,6 +1396,16 @@ void loop() {
                       void loop() { Serial.printf(\"mv:%d\\n\", (int)analogReadMilliVolts(34)); delay(20); }\n";
         let r = launch_on(Template::Blink, "esp32-devkit-v1", Some(source), |_, _| Box::new(Halver));
         r.line("reads the stand-in", |l| (field(l, "mv") - 1650.).abs() < 30.);
+    }
+
+    #[test]
+    fn a_compiled_sketch_counts_measures_and_times_generators() {
+        let r = launch(Template::Blink, "esp32-devkit-v1", Some(crate::sketch::tests::LISTENS));
+        r.sim.set_circuit(crate::sketch::tests::two_generators(crate::board::by_id("esp32-devkit-v1").unwrap()));
+        // A busy computer may interrupt the measuring, but not each time.
+        let near = |l: &str, name: &str, want: f64, off: f64| (field(l, name) - want).abs() <= off;
+        r.line("counts and sees the whole wave", |l| near(l, "ups", 100., 3.) && near(l, "least", 500., 40.) && near(l, "most", 2500., 40.));
+        r.line("times the pulses", |l| near(l, "high", 1500., 100.) && near(l, "low", 3500., 100.));
     }
 
     /// The whole loop: PID sketch, PWM, driver, motor, encoder, interrupt.

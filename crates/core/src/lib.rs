@@ -23,6 +23,7 @@ pub mod door;
 pub mod edit;
 pub mod engine;
 mod font;
+pub mod generator;
 pub mod i2c;
 pub mod identify;
 pub mod index;

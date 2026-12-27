@@ -118,7 +118,7 @@ impl PartState {
         Some(match kind {
             Kind::Led if self.burnt => "burned out".into(),
             Kind::Led | Kind::Resistor | Kind::Diode => current(self.amps),
-            Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Battery => current(self.amps),
+            Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Battery | Kind::Generator => current(self.amps),
             Kind::DcMotor | Kind::EncoderMotor => format!("{:.0} rpm, {}", self.rpm, current(self.amps)),
             Kind::Brushless => format!("{:.0} rpm", self.rpm),
             Kind::Stepper | Kind::GearedStepper => {
@@ -212,4 +212,6 @@ pub struct Sensed {
     pub echoes: Vec<(u8, u8, u32)>,
     /// What shift registers with inputs will answer. One that is gone is not in the list.
     pub answers: Vec<Answer>,
+    /// Inputs whose voltage changes within the step. `gpio` has what they end with.
+    pub waves: Vec<crate::generator::Wave>,
 }
