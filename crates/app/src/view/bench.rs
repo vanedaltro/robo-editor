@@ -13,6 +13,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use solder_core::board::{Board, Led as BoardLed, Pad};
 use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, WIRE_COLORS, board_pad, board_width};
+use solder_core::generator::Generator;
 use solder_core::engine::PartState;
 use solder_core::i2c::Screen;
 use solder_core::lcd::Text;
@@ -206,6 +207,20 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
             pen.rect(-6., -1., -4.9, 3., 0.4, hex(0xd98e3a));
             pen.text((-2.7, 0.4), 1.15, white(), format!("{} V", format_value(part.value)));
             pen.text((-2.7, 1.8), 0.8, hex(0xc7d3d9), "battery");
+        }
+        Kind::Generator => {
+            pen.line(&[(0., 0.), (-0.8, 0.)], 0.3, hex(0xe8b93c));
+            pen.line(&[(0., 2.), (-0.8, 2.)], 0.3, hex(0x15181a));
+            pen.rect(-7.4, -1.6, -0.4, 3.6, 0.4, hex(0x3b4450));
+            pen.rect(-7., -1.2, -2.1, 1.7, 0.2, hex(0x10201c));
+            if let Some(g) = Generator::of(part) {
+                let g = Generator { low: 0., high: 1., ..g };
+                let wave: Vec<P> = (0..=80).map(|k| k as f32 / 80.).map(|x| (-6.7 + 4.3 * x, 1.2 - 1.9 * g.volts(f64::from(x) * 2.) as f32)).collect();
+                pen.line(&wave, 0.13, hex(0x7fe0b0));
+                pen.text((-4.55, 2.65), 0.8, hex(0xc7d3d9), if g.hz < 1000. { format!("{} Hz", format_value(g.hz)) } else { format!("{} kHz", format_value(g.hz / 1000.)) });
+            }
+            pen.text((-1.3, 0.), 0.5, white(), "OUT");
+            pen.text((-1.3, 2.), 0.5, white(), "GND");
         }
         Kind::Resistor => {
             pen.line(&[(0., 0.), (4., 0.)], 0.16, lead);

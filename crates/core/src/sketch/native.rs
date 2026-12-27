@@ -527,8 +527,8 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
                 t.wait = Wait::Readings;
                 return Ok(Again);
             }
+            let mv = v.hw.millivolts(pin, now);
             let state = &mut v.hw.pins[pin];
-            let mv = i64::from(state.mv.clamp(0, 3300));
             match n {
                 Native::digital_read => a[0] = state.read() as u64,
                 Native::analog_volts => a[0] = mv as u64,

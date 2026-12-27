@@ -243,6 +243,18 @@ Power HC chips from 3V3. At 5 V they want 3.5 V for a high level, which an ESP32
 
 Shift registers follow every edge of the sketch. Everything else follows in steps of a hundredth of a second, so you see no delay of a gate, and an RC oscillator only if it is slow. Gates that feed back into themselves without rest get a warning instead. A shift register hears a pin that is wired to it directly or through gates, not through a resistor. After power-on a real 74HC595 shows anything; here it starts with zeros.
 
+### Signal generator
+
+The signal generator is in the Basics group. It makes a sine, square, triangle or sawtooth wave, so you can try a filter, an input or an interrupt without the rest of the robot. Wire `OUT` to what you test and `GND` to the board's `GND`, then set:
+
+- **Frequency**, from 0.1 to 5000 Hz.
+- **Low** and **High**, the two voltages it moves between. An ESP32 pin takes 0 to 3.3 V, and the simulator warns when a pin gets more, or less than 0 V.
+- **Time high**, the share of each period for which a square wave is high.
+
+The sketch gets the wave itself and not its average: `analogRead` returns the voltage at that moment, and `digitalRead`, `pulseIn` and interrupts see each edge at its time. This also holds for Rust programs. Put a probe on `OUT` and another behind your filter to see both on the scope.
+
+Its output has 50 Ω, as real ones do, so the voltage drops when you load it with something like an LED.
+
 ### Laser distance sensors
 
 The VL53L0X measures how far away something is, in millimetres. "Distance" and "Reflection" are what stands in front of it, and you change both while the sketch runs: 88 % is white paper, 17 % a dark grey. "Noise" is how much the readings scatter, 0 % being exact.

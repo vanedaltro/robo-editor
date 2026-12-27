@@ -771,3 +771,48 @@ fn the_line_follower_drives_around_its_track() {
     r.run(1.);
     assert!(r.frame.place.as_ref().unwrap().motion.speed.0 > 0.1);
 }
+
+/// 200 Hz, high for 30 % of the time, on GPIO4, and a slow sine from 0.5 to 2.5 V on GPIO34.
+pub(crate) const LISTENS: &str = r#"#include <Arduino.h>
+volatile unsigned long ups = 0;
+void IRAM_ATTR up() { ups++; }
+void setup() { Serial.begin(115200); pinMode(4, INPUT); attachInterrupt(digitalPinToInterrupt(4), up, RISING); }
+void loop() {
+  unsigned long from = ups, start = millis();
+  int least = 9999, most = 0;
+  while (millis() - start < 500) { int mv = analogReadMilliVolts(34); least = min(least, mv); most = max(most, mv); delayMicroseconds(200); }
+  unsigned long n = ups - from;
+  Serial.printf("ups:%lu,least:%d,most:%d,high:%lu,low:%lu\n", n, least, most, pulseIn(4, HIGH), pulseIn(4, LOW));
+}
+"#;
+
+pub(crate) fn two_generators(board: &'static crate::board::Board) -> Circuit {
+    let mut c = Circuit::new(board);
+    let esp = c.board_part().unwrap().id;
+    for (model, hz, dials, pad) in [(1, 200., [0., 3.3, 30.], "GPIO4"), (0, 20., [0.5, 2.5, 50.], "GPIO34")] {
+        let g = c.add(Kind::Generator, 60, 10 * model as i32);
+        let p = c.part_mut(g).unwrap();
+        (p.model, p.value) = (model, hz);
+        dials.iter().enumerate().for_each(|(i, x)| p.set_dial(i + 1, *x));
+        for (name, pad) in [("OUT", pad), ("GND", "GND")] {
+            let end = |part: u32, name: &str| crate::circuit::End { part, terminal: c.part(part).unwrap().terminal(name, board).unwrap() };
+            let (a, b) = (end(g, name), end(esp, pad));
+            assert!(c.connect(a, b, 0));
+        }
+    }
+    c
+}
+
+#[test]
+fn a_sketch_counts_measures_and_times_generators() {
+    let mut r = sketch(LISTENS);
+    r.world.set_circuit(two_generators(crate::board::by_id("esp32-devkit-v1").unwrap()));
+    r.run(3.);
+    let last = |name| *r.values(name).last().unwrap_or(&f64::NAN);
+    let near = |name, want: f64, off: f64| assert!((last(name) - want).abs() <= off, "{name}: {:?}", r.lines);
+    near("ups", 100., 1.);
+    near("least", 500., 15.);
+    near("most", 2500., 15.);
+    near("high", 1500., 20.);
+    near("low", 3500., 20.);
+}

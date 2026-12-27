@@ -17,6 +17,8 @@
 //   A pin millivolts    E pinA pinB edges
 //   P pin microseconds trigger: a distance sensor answers here to a pulse on `trigger`.
 //     Zero microseconds when it is gone.
+//   V pin points {at millivolts} {at level}: the voltage of a pin during the next step, and
+//     what a digital input reads. `at` is in millionths of the step.
 //   Q pin clock load inhibit bits: a 74HC165 answers here, or a chain of them. The bits come
 //     in this order, the last one again and again, and `-` when it is gone. -1 is no pin.
 //   R number result: the answer to an I or D line
@@ -665,14 +667,25 @@ struct Encoder {
 };
 }
 static std::map<int, Encoder> encoders;
+
+// Voltages that change within a step, such as those of a signal generator.
+namespace {
+struct Played {
+  // When, in nanoseconds, and millivolts or a level.
+  std::deque<std::pair<int64_t, int>> points, edges;
+  // Those of the next step, in millionths of it until its length is known.
+  std::vector<std::pair<int64_t, int>> newPoints, newEdges;
+};
+}
+static std::map<int, Played> waves;
 static double stepEnd = 0;
 
 // Plays all edges due by `until`, in their order.
 static void turn(int64_t until) {
-  if (encoders.empty() && !echoing) return;
+  if (encoders.empty() && !echoing && waves.empty()) return;
   for (;;) {
     Encoder *first = nullptr;
-    int a = 0, sonar = -1;
+    int a = 0, sonar = -1, waving = -1;
     int64_t at = until + 1;
     for (auto &it : encoders)
       if (it.second.left() && (int64_t)(it.second.next * 1000) < at) first = &it.second, a = it.first, at = it.second.next * 1000;
@@ -682,7 +695,16 @@ static void turn(int64_t until) {
       int64_t next = p.echoAt + (p.stage == 2 ? p.pulse : 0);
       if (p.stage && next < at) sonar = pin, at = next;
     }
-    if (sonar >= 0) {
+    for (auto &it : waves) {
+      const Played &w = it.second;
+      if (!w.edges.empty() && w.edges[0].first < at) waving = it.first, at = w.edges[0].first;
+    }
+    if (waving >= 0) {
+      Played &w = waves[waving];
+      int level = w.edges[0].second;
+      w.edges.pop_front();
+      if (!pins[waving].driven() && !pins[waving].pwm) edge(waving, level, at);
+    } else if (sonar >= 0) {
       PinState &p = pins[sonar];
       p.stage = p.stage == 1 ? 2 : 0;
       if (!p.stage && !p.echo) echoing &= ~(1ull << sonar);
@@ -764,6 +786,7 @@ static void receive(const std::string &line) {
     if ((int)(known - p.asked) < 0) return;
     p.mv = n;
     p.sensed = true;
+    waves.erase(a);
     // Schmitt trigger: between the thresholds the old level stands.
     if (!p.driven() && !p.pwm && !p.echo && !p.shifted && (n > 2000 || n < 1000)) flips.push_back({a, n > 2000});
   } else if (sscanf(line.c_str() + 1, "K %u", &count) == 1) {
@@ -778,6 +801,14 @@ static void receive(const std::string &line) {
       Encoder &e = it.second;
       if (e.left()) e.gap = std::max(0.0, (end - e.next) / e.left());
     }
+    for (auto &it : waves) {
+      Played &w = it.second;
+      auto place = [&](int64_t at) { return (int64_t)(stepEnd * 1000 + at / 1e6 * (end - stepEnd) * 1000); };
+      while (w.points.size() > 1 && w.points[1].first < rough()) w.points.pop_front();
+      for (auto &p : w.newPoints) w.points.push_back({place(p.first), p.second});
+      for (auto &e : w.newEdges) w.edges.push_back({place(e.first), e.second});
+      w.newPoints.clear(), w.newEdges.clear();
+    }
     stepEnd = end, settled = known;
   } else if (sscanf(line.c_str() + 1, "P %d %d %d", &a, &n, &b) == 3 && valid(a)) {
     PinState &p = pins[a];
@@ -786,6 +817,17 @@ static void receive(const std::string &line) {
     else if (!p.stage) echoing &= ~(1ull << a);
   } else if (sscanf(line.c_str() + 1, "Q %d %d %d %d %255s", &a, &b, &n, &m, word) == 5 && valid(a)) {
     setShifter({a, b, n, m, word, word}, rough());
+  } else if (line[1] == 'V') {
+    char *at = (char *)line.c_str() + 2;
+    a = strtol(at, &at, 10), n = strtol(at, &at, 10);
+    if (!valid(a)) return;
+    Played &w = waves[a];
+    w.newPoints.clear(), w.newEdges.clear();
+    for (int i = 0; *at; i++) {
+      long when = strtol(at, &at, 10), what = strtol(at, &at, 10);
+      (i < n ? w.newPoints : w.newEdges).push_back({when, (int)what});
+    }
+    pins[a].sensed = true;
   } else if (line[1] == 'S') {
     watch(line.c_str() + 2);
   } else if (line[1] == 'C') {
@@ -1229,7 +1271,16 @@ static int millivolts(int pin) {
   if (!valid(pin)) return 0;
   look(pin);
   pump();
-  return constrain(pins[pin].mv, 0, 3300);
+  int mv = pins[pin].mv;
+  if (auto it = waves.find(pin); it != waves.end() && it->second.points.size() > 1) {
+    auto &p = it->second.points;
+    int64_t now = stamp();
+    size_t i = 1;
+    while (i + 1 < p.size() && p[i].first <= now) i++;
+    double part = double(now - p[i - 1].first) / std::max<int64_t>(1, p[i].first - p[i - 1].first);
+    mv = p[i - 1].second + (p[i].second - p[i - 1].second) * constrain(part, 0.0, 1.0);
+  }
+  return constrain(mv, 0, 3300);
 }
 uint32_t analogReadMilliVolts(int pin) { Call c; return millivolts(pin); }
 int analogRead(int pin) { Call c; return millivolts(pin) * ((1 << analogBits) - 1) / 3300; }
@@ -1701,6 +1752,7 @@ int main(int, char **argv) {
   flips.clear();
   // Motors that turned before were not seen by anyone.
   encoders.clear();
+  waves.clear();
   // Pins that a global variable has set up with an interrupt.
   for (int i = 0; i < 64; i++)
     if (handlers >> i & 1) look(i);

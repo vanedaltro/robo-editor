@@ -52,6 +52,7 @@ pub enum Kind {
     LaserSensor,
     LcdI2c,
     Lcd,
+    Generator,
     /// From a file in the project's `parts` folder.
     Own(Own),
 }
@@ -78,6 +79,8 @@ pub enum Device {
     /// Volts out, how much more it needs at its input, the most it takes there, and its most amps.
     Regulator { volts: f64, drop: f64, most: f64, amps: f64 },
     Logic(Chip),
+    /// What a signal generator makes.
+    Wave(crate::generator::Shape),
     /// A text display, with its address if it has an I2C board on its back.
     Text { columns: u8, rows: u8, address: Option<u8> },
 }
@@ -173,6 +176,12 @@ pub static SPECS: &[Spec] = &[
         m("1N4007", &[], Device::Diode { vf: 0.75 }),
         m("1N5819 Schottky", &[], Device::Diode { vf: 0.35 }),
     ], None),
+    spec!(Generator, "Signal generator", "Basics", &[("OUT", 0, 0), ("GND", 0, 2)], (-7.4, -1.6, -0.4, 3.6), &[
+        m("Sine", &[], Device::Wave(crate::generator::Shape::Sine)),
+        m("Square", &[], Device::Wave(crate::generator::Shape::Square)),
+        m("Triangle", &[], Device::Wave(crate::generator::Shape::Triangle)),
+        m("Sawtooth", &[], Device::Wave(crate::generator::Shape::Sawtooth)),
+    ], v("Frequency", "Hz", 0.1, 5000., 100., true)),
     spec!(Led, "LED", "Lights and sound", &[("A", 0, 0), ("K", 1, 0)], (-0.5, -2.4, 1.5, -0.4), &[
         m("Red", &[], Device::Led { vf: 1.9, rgb: 0xff4a3d }),
         m("Green", &[], Device::Led { vf: 2.1, rgb: 0x4dff6a }),
@@ -331,6 +340,7 @@ impl Kind {
             Kind::LineSensor => THRESHOLD,
             Kind::LineArray => LINE_WIDTH,
             Kind::LaserSensor => TARGET,
+            Kind::Generator => crate::generator::DIALS,
             Kind::DcMotor => crate::motor::DIALS,
             Kind::EncoderMotor => crate::motor::ENCODER_DIALS,
             Kind::Own(own) => &own.design().dials,
@@ -981,6 +991,14 @@ mod tests {
         let c = Circuit::starter(Template::MotorPid, &BOARDS[0]);
         assert_eq!(serde_json::from_str::<Circuit>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
         assert_eq!(c.wires.len(), 14);
+    }
+
+    #[test]
+    fn parts_of_a_group_stand_together_in_the_list() {
+        let mut groups: Vec<_> = SPECS.iter().map(|s| s.group).collect();
+        groups.dedup();
+        let once: std::collections::HashSet<_> = groups.iter().collect();
+        assert_eq!(once.len(), groups.len(), "a heading comes twice: {groups:?}");
     }
 
     #[test]

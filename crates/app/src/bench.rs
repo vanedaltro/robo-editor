@@ -560,7 +560,7 @@ impl Workspace {
         let mut inspector = Inspector { part: part.id, input: None, sliders: Vec::new(), fields: Vec::new(), wrong: Default::default(), invalid: false, _changes: Vec::new() };
         for (ix, (v, now)) in part.dials().into_iter().enumerate() {
             let id = part.id;
-            if solder_core::motor::is_dc(part.kind) {
+            if solder_core::motor::is_dc(part.kind) || part.kind == Kind::Generator {
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(format_value((now * 1000.).round() / 1000.)));
                 inspector._changes.push(cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
                     let InputEvent::Change = event else { return };

@@ -185,7 +185,13 @@ impl Runner {
         self.world.set_registers(self.bus.registers());
         self.recorder.feed(&mut *self.world);
         self.turned.clear();
-        for (g, v) in &sensed.gpio {
+        for w in &sensed.waves {
+            self.levels.insert(w.gpio, w.last());
+            if w.edges.len() > 1 {
+                self.pins.moved.insert(w.gpio);
+            }
+        }
+        for (g, v) in sensed.gpio.iter().filter(|(g, _)| !sensed.waves.iter().any(|w| w.gpio == **g)) {
             let level = reads_high(*v, self.levels.get(g).copied());
             let turned = self.levels.insert(*g, level).is_some_and(|old| old != level);
             // The level of an output is the sketch's doing, and that of an encoder is worked out in `record`.
@@ -229,6 +235,9 @@ impl Runner {
                 changes.extend(if *n > 0 { [edge(0, b, true), edge(1, a, true), edge(2, b, false), edge(3, a, false)] }
                     else { [edge(0, a, true), edge(1, b, true), edge(2, a, false), edge(3, b, false)] });
             }
+        }
+        for w in &self.sensed.waves {
+            changes.extend(w.edges.iter().map(|(at, high)| (start + (at * length as f64) as i64, w.gpio, State::of(held(&w.gpio), *high))));
         }
         changes.extend(step.changes.iter().map(|(at, g, p)| (start + (at * 1e9) as i64, *g, state(g, *p))));
         changes.sort_by_key(|c| c.0);

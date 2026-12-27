@@ -763,6 +763,38 @@ mod tests {
         assert!(why.contains(&format!("src/main.rs:{line}")) && why.contains("a number after scale="), "{why}");
     }
 
+    /// The generators take the places of the button and the knob.
+    #[test]
+    fn rust_program_counts_and_measures_generators() {
+        let (dir, p) = blink("esp32-c3-supermini");
+        std::fs::write(p.root.join("src/main.rs"), include_str!("../sim/rust/controls.rs")).unwrap();
+        let manifest = p.root.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace("[dependencies]\n", "[dependencies]\ncritical-section = \"1\"\nnb = \"1\"\n")).unwrap();
+        let mut c = Circuit::starter(Template::RustBlink, p.board);
+        let board = c.board_part().unwrap().id;
+        for (model, hz, low, high, pad) in [(1, 200., 0., 3.3, "GPIO7"), (0, 3., 0.5, 2.5, "GPIO0")] {
+            let g = c.add(Part::Generator, 60, 10 * model as i32);
+            let part = c.part_mut(g).unwrap();
+            (part.model, part.value) = (model, hz);
+            part.set_dial(1, low);
+            part.set_dial(2, high);
+            for (name, pad) in [("OUT", pad), ("GND", "GND")] {
+                let end = |part: u32, name: &str| End { part, terminal: c.part(part).unwrap().terminal(name, p.board).unwrap() };
+                let (a, b) = (end(g, name), end(board, pad));
+                assert!(c.connect(a, b, 0));
+            }
+        }
+        c.save(&p.root).unwrap();
+        let r = run(dir, &p);
+        r.line("the bottom of the wave", |l| (field(l, "raw") - 620.).abs() < 80.);
+        r.line("the top of the wave", |l| (field(l, "raw") - 3102.).abs() < 80.);
+        let from = std::time::Instant::now();
+        let first = field(&r.line("counts", |l| field(l, "presses") > 0.), "presses");
+        r.line("counts many edges in a second", |l| field(l, "presses") > first + 200.);
+        assert!((0.7..4.).contains(&from.elapsed().as_secs_f64()), "{:?}", from.elapsed());
+    }
+
     #[test]
     fn rust_program_fades_logs_and_restarts() {
         let (dir, p) = blink("esp32-devkit-v1");

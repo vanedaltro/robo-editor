@@ -135,6 +135,14 @@ struct Shifter {
     out: usize,
 }
 
+/// A voltage from the circuit that changes within the step.
+struct Played {
+    pin: u8,
+    /// When, and millivolts. Between two of them it moves evenly.
+    points: Vec<(i64, i32)>,
+    edges: VecDeque<(i64, bool)>,
+}
+
 struct Tone {
     pin: u8,
     hz: u32,
@@ -150,6 +158,7 @@ pub struct Hardware {
     pub pwm_hz: i32,
     encoders: Vec<Encoder>,
     echoes: Vec<Echo>,
+    waves: Vec<Played>,
     shifters: Vec<Shifter>,
     tones: VecDeque<Tone>,
     /// The pin that plays until then, if the tone has an end.
@@ -179,7 +188,7 @@ impl Hardware {
         };
         Self {
             pins: vec![pin; 64], channels: vec![Channel { hz: 5000., bits: 8, ..Channel::default() }; 16], analog_bits: 12, pwm_bits: 8, pwm_hz: 1000, encoders: Vec::new(),
-            echoes: Vec::new(), shifters: Vec::new(), tones: VecDeque::new(), playing: None, tone_end: 0, raised: 0, next: i64::MAX, from: 0, to: 0, changes: Vec::new(), pixels: Vec::new(), machines: Vec::new(),
+            echoes: Vec::new(), waves: Vec::new(), shifters: Vec::new(), tones: VecDeque::new(), playing: None, tone_end: 0, raised: 0, next: i64::MAX, from: 0, to: 0, changes: Vec::new(), pixels: Vec::new(), machines: Vec::new(),
         }
     }
 
@@ -216,7 +225,7 @@ impl Hardware {
             }
             (p.mv, p.sensed, p.fresh) = (mv, true, false);
             let held = p.driven() || p.pwm || self.echoes.iter().any(|e| e.pin == *pin) || self.encoders.iter().any(|e| e.a == *pin || e.b == *pin)
-                || sensed.answers.iter().any(|a| a.data == *pin);
+                || sensed.answers.iter().any(|a| a.data == *pin) || sensed.waves.iter().any(|w| w.gpio == *pin);
             // Schmitt trigger: between the thresholds the old level stands.
             if !held && !(1000..=2000).contains(&mv) {
                 self.edge(*pin, mv > 2000, from);
@@ -250,6 +259,12 @@ impl Hardware {
                 e.length = 0;
             }
         }
+        let at = |share: f64| from + (share * (to - from) as f64) as i64;
+        self.waves = sensed.waves.iter().filter(|w| w.gpio < 64).map(|w| Played {
+            pin: w.gpio,
+            points: w.points.iter().map(|(t, v)| (at(*t), (v * 1000.).round() as i32)).collect(),
+            edges: w.edges.iter().map(|(t, high)| (at(*t), *high)).collect(),
+        }).collect();
         let mut old = std::mem::take(&mut self.shifters);
         for a in &sensed.answers {
             let kept = old.iter().position(|s| s.answer.data == a.data).map(|i| old.swap_remove(i));
@@ -270,7 +285,8 @@ impl Hardware {
         let encoders = self.encoders.iter().filter_map(|e| Some(self.at(e.next()?)));
         let echoes = self.echoes.iter().filter_map(|e| e.pulse.map(|(up, down, high)| if high { down } else { up }));
         let tone = if self.playing.is_some() { Some(self.tone_end) } else { self.tones.front().map(|t| t.at) };
-        self.next = encoders.chain(echoes).chain(tone).min().unwrap_or(i64::MAX);
+        let waves = self.waves.iter().filter_map(|w| Some(w.edges.front()?.0));
+        self.next = encoders.chain(echoes).chain(tone).chain(waves).min().unwrap_or(i64::MAX);
     }
 
     /// Does everything that is due, in its order.
@@ -293,11 +309,29 @@ impl Hardware {
                 let (pa, pb) = (e.a, e.b);
                 self.edge(pa, a, at);
                 self.edge(pb, b, at);
+            } else if let Some(w) = self.waves.iter_mut().find(|w| w.edges.front().is_some_and(|e| e.0 <= at)) {
+                let (pin, high) = (w.pin, w.edges.pop_front().is_some_and(|e| e.1));
+                if !self.pins[pin as usize].driven() {
+                    self.edge(pin, high, at);
+                }
             } else {
                 self.music(at);
             }
             self.plan();
         }
+    }
+
+    /// What the converter of a pin measures at this moment, within its range.
+    pub fn millivolts(&self, pin: usize, now: i64) -> i64 {
+        let mv = match self.waves.iter().find(|w| w.pin as usize == pin) {
+            Some(w) => {
+                let i = w.points.partition_point(|p| p.0 <= now).clamp(1, w.points.len() - 1);
+                let ((t0, a), (t1, b)) = (w.points[i - 1], w.points[i]);
+                i64::from(a) + i64::from(b - a) * (now - t0).clamp(0, t1 - t0) / (t1 - t0).max(1)
+            }
+            None => i64::from(self.pins[pin].mv),
+        };
+        mv.clamp(0, 3300)
     }
 
     fn high(&self, pin: Option<u8>) -> bool {

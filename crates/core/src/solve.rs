@@ -4,6 +4,7 @@
 use crate::board::{Board, Led};
 use crate::check::{Pads, pads};
 use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
+use crate::generator::{Generator, Wave, pieces};
 use crate::engine::{Engine, Frame, PartState, Pin, Reading, Sensed};
 use crate::mishap::Mishap;
 use crate::motor::{self, Motor as Brushed};
@@ -475,6 +476,14 @@ pub struct World {
     inner: HashMap<u32, usize>,
     shown: HashMap<u32, Arc<Shown>>,
     registers: HashMap<u32, Vec<f64>>,
+    /// Where each signal generator is in its period, and how many seconds from there
+    /// the circuit is solved for.
+    phases: HashMap<u32, f64>,
+    offset: f64,
+    /// Seconds by which `trace` is behind.
+    behind: f64,
+    /// Volts and level that the pins ended with, while there is a generator.
+    ended: BTreeMap<u8, (f64, bool)>,
     /// Seconds since the start.
     time: f64,
     /// Seconds for which some gates have kept changing.
@@ -516,6 +525,10 @@ impl World {
             inner: HashMap::new(),
             shown: HashMap::new(),
             registers: HashMap::new(),
+            phases: HashMap::new(),
+            offset: 0.,
+            behind: 0.,
+            ended: BTreeMap::new(),
             time: 0.,
             ringing: 0.,
             circuit: Circuit::default(),
@@ -795,6 +808,7 @@ impl World {
                     let (volts, ohms) = self.cell(p);
                     els.push(El::Supply(n("+"), n("-"), volts, ohms));
                 }
+                (Kind::Generator, _) => els.push(El::Supply(n("OUT"), n("GND"), self.wave(p), crate::generator::OHMS)),
                 (Kind::Resistor, _) => els.push(El::Resistor(n("1"), n("2"), p.value.max(0.1))),
                 (Kind::Buzzer, _) => els.push(El::Resistor(n("+"), n("-"), 150.)),
                 (Kind::Button, _) => {
@@ -1073,7 +1087,14 @@ impl World {
             return out;
         }
         let moving = |p: &Part| matches!(p.kind, Kind::Capacitor | Kind::DcMotor | Kind::EncoderMotor) || matches!(p.kind, Kind::Own(own) if own.has_capacitor());
-        let moving = self.circuit.parts.iter().any(moving);
+        // The sketch lives one step behind the circuit, and so does what it reports.
+        if !(dt * 0.5..=dt * 8.).contains(&(self.behind - dt)) {
+            self.behind = 2. * dt;
+        }
+        let from = -self.behind;
+        self.behind -= dt;
+        let pieces = self.pieces(from, dt);
+        let moving = !pieces.is_empty() || self.circuit.parts.iter().any(moving);
         let edges = changes.chunk_by(|a, b| a.0 == b.0).count();
         // The solutions for all edges must fit in a part of the time that passes.
         let most = if linear(&self.elements(dt, Some(dt)).0) { 400. } else { 60. } * (dt / 0.01).max(0.3);
@@ -1097,6 +1118,7 @@ impl World {
         // Few combinations of levels come back again and again.
         type State = Vec<(crate::logic::Register, u32)>;
         let mut known: Vec<(BTreeMap<u8, Pin>, State, Vec<Option<f64>>, State)> = Vec::new();
+        let mut piece = 0;
         // Within so short a time a coil's current does not change.
         let still = (dt / (edges + 1) as f64).min(5e-6);
         let (mut at, mut next) = (0., 0);
@@ -1114,12 +1136,18 @@ impl World {
                 // A coil's current may stop within microseconds of an edge.
                 let mut h = if jump && sharp { 5e-6 } else { most };
                 if jump {
+                    self.offset = from + at;
                     guess = self.moment(&pins, 0., h.min(still), &guess);
                     out.push(Reading { at, jump, volts: self.read(&guess) });
                 }
                 while end - at > 1e-9 {
                     // Without a sliver at the end.
+                    while pieces.get(piece).is_some_and(|p| *p <= at + 1e-9) {
+                        piece += 1;
+                    }
+                    let end = pieces.get(piece).map_or(end, |p| p.min(end));
                     let step = if end - at < 1.5 * h { end - at } else { h };
+                    self.offset = from + at + step - 1e-9;
                     guess = self.moment(&pins, step, step, &guess);
                     self.settle(&guess, step);
                     at += step;
@@ -1127,6 +1155,10 @@ impl World {
                     h = (2. * h).min(most);
                 }
             } else if jump || last {
+                self.offset = from + at;
+                if !pieces.is_empty() {
+                    known.clear();
+                }
                 let before = self.logic.state();
                 let ix = known.iter().position(|(p, s, ..)| *p == pins && *s == before).unwrap_or_else(|| {
                     guess = self.moment(&pins, 0., still, &guess);
@@ -1148,6 +1180,7 @@ impl World {
             }
             at = end;
         }
+        self.offset = 0.;
         self.traced = Some(std::mem::replace(&mut self.logic, now));
         if let Some((c, w)) = &mut self.fine {
             std::mem::swap(&mut self.capacitors, c);
@@ -1190,8 +1223,100 @@ impl World {
         }
     }
 
+    /// Volts that a signal generator makes at the moment that is being solved.
+    fn wave(&self, p: &Part) -> f64 {
+        let turns = self.phases.get(&p.id).copied().unwrap_or(0.);
+        Generator::of(p).map_or(0., |g| g.volts(turns + g.hz * self.offset))
+    }
+
+    /// The ends of the pieces for `dt` seconds that start this many seconds from now.
+    /// Empty without a signal generator.
+    fn pieces(&self, from: f64, dt: f64) -> Vec<f64> {
+        let all: Vec<_> = self.circuit.parts.iter().filter_map(|p| Some((p.id, Generator::of(p)?)))
+            .map(|(id, g)| (g, self.phases.get(&id).copied().unwrap_or(0.) + g.hz * from)).collect();
+        if all.is_empty() {
+            return Vec::new();
+        }
+        pieces(&all, dt, if linear(&self.elements(dt, Some(dt)).0) { 400 } else { 240 })
+    }
+
     /// Advances by `dt` seconds with the sketch's pins held as given.
     pub fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
+        let ends = self.pieces(0., dt);
+        if ends.is_empty() {
+            self.ended.clear();
+            return self.advance_all(pins, dt);
+        }
+        let mut lines: BTreeMap<u8, Vec<(f64, f64)>> = self.ended.iter().map(|(g, e)| (*g, vec![(0., e.0)])).collect();
+        let mut means: HashMap<u32, [f64; 3]> = HashMap::new();
+        let mut gpio: BTreeMap<u8, f64> = BTreeMap::new();
+        let mut alerts: Vec<(u32, String)> = Vec::new();
+        let mut turned: BTreeMap<(u8, u8), i32> = BTreeMap::new();
+        let (mut start, mut last) = (0., None);
+        for end in ends {
+            // Just before a jump at the end of this piece.
+            self.offset = end - 1e-9;
+            let (frame, sensed) = self.advance_all(pins, end - start);
+            let share = (end - start) / dt;
+            for (id, s) in &frame.parts {
+                let sum = means.entry(*id).or_default();
+                [s.level, s.amps, s.volts].iter().zip(sum).for_each(|(x, sum)| *sum += *x as f64 * share);
+            }
+            for (g, v) in &frame.gpio {
+                *gpio.entry(*g).or_default() += v * share;
+                let line = lines.entry(*g).or_default();
+                if line.is_empty() {
+                    line.push((0., *v));
+                }
+                line.push((end / dt, *v));
+            }
+            // The same warning comes with other numbers in each piece.
+            let words = |s: &str| s.replace(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'), "");
+            for a in frame.alerts.iter() {
+                if !alerts.iter().any(|b| a.0 == b.0 && words(&a.1) == words(&b.1)) {
+                    alerts.push(a.clone());
+                }
+            }
+            for (a, b, n) in &sensed.encoders {
+                *turned.entry((*a, *b)).or_default() += n;
+            }
+            start = end;
+            last = Some((frame, sensed));
+        }
+        self.offset = 0.;
+        for p in &self.circuit.parts {
+            if let Some(g) = Generator::of(p) {
+                let turns = self.phases.entry(p.id).or_default();
+                *turns = (*turns + g.hz * dt).fract();
+            }
+        }
+        self.behind += dt;
+        let (mut frame, mut sensed) = last.unwrap_or_default();
+        for p in &self.circuit.parts {
+            let (Some(s), Some([level, amps, volts])) = (frame.parts.get_mut(&p.id), means.get(&p.id)) else { continue };
+            (s.amps, s.volts) = (*amps as f32, *volts as f32);
+            if matches!(p.kind, Kind::Led | Kind::Buzzer) {
+                s.level = *level as f32;
+            }
+        }
+        sensed.encoders = turned.into_iter().map(|((a, b), n)| (a, b, n)).collect();
+        for (g, line) in lines.iter().filter(|(g, _)| frame.gpio.contains_key(g)) {
+            let before = self.ended.get(g).map_or(line[0].1 > 1.5, |e| e.1);
+            let end = line[line.len() - 1].1;
+            let wave = Wave::new(*g, line, before);
+            let level = wave.as_ref().map_or(if end > 2. { true } else if end < 1. { false } else { before }, Wave::last);
+            self.ended.insert(*g, (end, level));
+            // An output does not listen.
+            if !matches!(pins.get(g), Some(Pin::Drive { .. } | Pin::Volts(_))) {
+                sensed.waves.extend(wave);
+            }
+        }
+        (frame.gpio, frame.alerts) = (gpio, alerts);
+        (frame, sensed)
+    }
+
+    /// Advances everything at once, with signal generators as they are at `offset`.
+    fn advance_all(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
         // A level shifter only passes the steps on while it has power and is enabled.
         if !self.steppers.is_empty() && !self.logic.is_empty() {
             self.wire_steppers();
@@ -1271,6 +1396,7 @@ impl World {
                             let (volts, ohms) = self.cell(p);
                             (volts - across("+", "-")) / ohms
                         }
+                        (Kind::Generator, _) => (self.wave(p) - across("OUT", "GND")) / crate::generator::OHMS,
                         (Kind::Buzzer, _) => across("+", "-") / 150.,
                         (Kind::Lcd, _) => lcd::light_amps(across("A", "K")),
                         (Kind::StepperDriver, _) => {
@@ -1336,6 +1462,9 @@ impl World {
             let v = volt(&average, self.node[*net]);
             if v > 3.7 {
                 frame.alerts.push((board_id, format!("GPIO{g} is at {v:.1} V. ESP32 pins tolerate 3.3 V.")));
+            }
+            if v < -0.5 {
+                frame.alerts.push((board_id, format!("GPIO{g} is at {v:.1} V, below ground, which destroys the chip.")));
             }
             frame.gpio.insert(*g, v);
         }
@@ -1431,6 +1560,7 @@ impl World {
                 s.volts = across as f32;
                 self.capacitors.insert((p.id, 0), across);
             }
+            Kind::Generator => s.volts = across(self, "OUT", "GND") as f32,
             Kind::Battery => s.volts = across(self, "+", "-") as f32,
             Kind::DcMotor | Kind::EncoderMotor => {
                 s.volts = if p.kind == Kind::DcMotor { across(self, "+", "-") } else { across(self, "M+", "M-") } as f32;
@@ -1821,6 +1951,88 @@ mod tests {
             }
             f
         }
+    }
+
+    /// A generator with its ground on the board's.
+    fn generator(t: &mut Bench, model: usize, hz: f64, low: f64, high: f64) -> u32 {
+        let g = t.add(Kind::Generator, model, hz);
+        t.c.part_mut(g).unwrap().set_dial(1, low);
+        t.c.part_mut(g).unwrap().set_dial(2, high);
+        t.wire((g, "GND"), (t.esp, "GND"));
+        g
+    }
+
+    #[test]
+    fn a_generator_s_wave_passes_a_filter_as_on_paper() {
+        // 1 kΩ and 1 µF let 159 Hz through at 71 %, and 10 Hz almost whole.
+        for (hz, want) in [(159.15, 0.707), (10., 0.998), (1000., 0.157)] {
+            let mut t = Bench::new();
+            let (g, r, c) = (generator(&mut t, 0, hz, 0.5, 2.5), t.add(Kind::Resistor, 0, 950.), t.add(Kind::Capacitor, 0, 1.));
+            t.wire((g, "OUT"), (r, "1"));
+            t.wire((r, "2"), (c, "+"));
+            t.wire((c, "-"), (t.esp, "GND"));
+            t.wire((c, "+"), (t.esp, "GPIO34"));
+            let mut w = World::new(t.c.clone(), t.b);
+            let (mut least, mut most, mut sum, steps) = (f64::MAX, f64::MIN, 0., 60);
+            for k in 0..steps {
+                let (f, s) = w.step(&t.pins, 0.01);
+                if k >= 20 {
+                    sum += f.gpio[&34];
+                    let volts = s.waves.iter().find(|w| w.gpio == 34).unwrap().points.iter().map(|p| p.1);
+                    (least, most) = volts.fold((least, most), |(a, b), v| (a.min(v), b.max(v)));
+                }
+            }
+            let share = (most - least) / 2.;
+            assert!((share - want).abs() < 0.05 * want + 0.003, "{hz} Hz: {share} instead of {want}");
+            assert!((sum / (steps - 20) as f64 - 1.5).abs() < 0.03, "{hz} Hz: on average {sum}");
+        }
+    }
+
+    #[test]
+    fn edges_of_a_generator_come_at_their_times_and_the_scope_sees_the_same() {
+        let mut t = Bench::new();
+        let g = generator(&mut t, 1, 330., 0., 3.3);
+        t.c.part_mut(g).unwrap().set_dial(3, 20.);
+        t.wire((g, "OUT"), (t.esp, "GPIO4"));
+        let end = End { part: g, terminal: 0 };
+        let mut w = World::new(t.c.clone(), t.b);
+        Engine::set_probes(&mut w, &[end]);
+        let (mut told, mut seen) = (Vec::new(), Vec::new());
+        for k in 0..50 {
+            let start = k as f64 * 0.01;
+            let (_, s) = w.step(&t.pins, 0.01);
+            told.extend(s.waves.iter().flat_map(|w| w.edges.iter().skip(1).map(|e| (start + e.0 * 0.01, e.1))));
+            // One step later, as the sketch reports it.
+            let trace = w.trace(&t.pins, &[], 0.01);
+            seen.extend(trace.windows(2).filter(|w| (w[0].volts[0].unwrap() > 1.5) != (w[1].volts[0].unwrap() > 1.5)).map(|w| (start - 0.01 + w[1].at, w[1].volts[0].unwrap() > 1.5)));
+        }
+        let ups: Vec<f64> = told.iter().filter(|e| e.1).map(|e| e.0).collect();
+        assert!((164..=166).contains(&ups.len()), "{}", ups.len());
+        assert!(ups.windows(2).all(|w| (w[1] - w[0] - 1. / 330.).abs() < 3e-6), "{ups:?}");
+        assert!(told.windows(2).filter(|w| w[0].1).all(|w| (w[1].0 - w[0].0 - 0.2 / 330.).abs() < 3e-6));
+        for (at, up) in seen.iter().filter(|e| e.0 > 0.) {
+            assert!(told.iter().any(|t| t.1 == *up && (t.0 - at).abs() < 1e-5), "the scope shows an edge at {at} that the sketch did not get");
+        }
+        assert!(seen.len() > 300, "{}", seen.len());
+    }
+
+    #[test]
+    fn a_generator_lights_leds_and_warns_of_too_many_volts() {
+        let mut t = Bench::new();
+        let (g, r, l) = (generator(&mut t, 1, 500., 0., 5.), t.add(Kind::Resistor, 0, 220.), t.add(Kind::Led, 0, 0.));
+        t.wire((g, "OUT"), (r, "1"));
+        t.wire((r, "2"), (l, "A"));
+        t.wire((l, "K"), (t.esp, "GND"));
+        let mean = t.run(0.3).parts[&l].amps;
+        t.c.part_mut(g).unwrap().set_dial(3, 25.);
+        let quarter = t.run(0.3).parts[&l].amps;
+        assert!((mean / quarter - 2.).abs() < 0.1, "{mean} {quarter}");
+        assert!((0.004..0.007).contains(&mean), "{mean}");
+        t.wire((g, "OUT"), (t.esp, "GPIO4"));
+        let f = t.run(0.1);
+        assert_eq!(f.alerts.iter().filter(|a| a.1.contains("tolerate 3.3 V")).count(), 1, "{:?}", f.alerts);
+        t.c.part_mut(g).unwrap().set_dial(1, -5.);
+        assert!(t.run(0.1).alerts.iter().any(|a| a.1.contains("below ground")));
     }
 
     #[test]

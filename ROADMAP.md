@@ -25,7 +25,6 @@ Next are the points below, in this order.
 
 ## Later
 
-- Signal generator that feeds a circuit
 - Networking: MQTT, web requests and Bluetooth
 - Battery life, with sleep modes
 - A schematic made from the breadboard and back, parts lists, and exchange with KiCad and xschem
