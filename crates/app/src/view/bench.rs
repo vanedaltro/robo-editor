@@ -1184,7 +1184,7 @@ impl Workspace {
                 .child(h_flex().gap_2().text_xs()
                     .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(v.label))
                     .child(div().w(px(76.)).child(Input::new(input).xsmall()))
-                    .child(div().w(px(24.)).text_color(theme.muted_foreground).child(v.unit)))
+                    .child(div().w(px(28.)).whitespace_nowrap().text_color(theme.muted_foreground).child(v.unit)))
                 .children(hint)
         })).collect();
         let faults = self.bench.faults.iter().filter(|f| f.part == id).map(|f| (f.severity, f.message.clone()));

@@ -11,6 +11,7 @@ use crate::motor::{self, Motor as Brushed};
 use crate::lcd;
 use crate::logic::Logic;
 use crate::own::{self, Formula, Own, Shown, What};
+use crate::power::{self, Feed, Sleep};
 use crate::stepper::{Motor, Rotor, coils};
 use crate::world::place::Sense;
 use std::collections::{BTreeMap, HashMap};
@@ -365,6 +366,20 @@ impl Engine for World {
     fn hold_low(&mut self, parts: Vec<u32>) {
         self.low = parts;
     }
+    fn set_sleep(&mut self, sleep: Sleep) {
+        self.sleep = sleep;
+    }
+    fn rest(&mut self, seconds: f64) -> bool {
+        if self.states.values().any(|s| s.rpm.abs() > 0.5) || self.circuit.parts.iter().any(|p| p.kind == Kind::Generator) {
+            return false;
+        }
+        for (id, (used, time)) in &mut self.used {
+            *used += self.states.get(id).map_or(0., |s| s.amps as f64) * seconds;
+            *time += seconds;
+        }
+        self.time += seconds;
+        true
+    }
     fn light(&mut self, gpio: u8, data: &[u8]) -> bool {
         World::light(self, gpio, data)
     }
@@ -439,6 +454,8 @@ pub struct World {
     capacitors: HashMap<(u32, usize), f64>,
     /// Winding current at this point of the PWM period.
     windings: HashMap<u32, f64>,
+    /// While the scope follows single moments.
+    tracing: bool,
     /// Fractional encoder counts, LED overload time and ESC arming time.
     fraction: HashMap<u32, f64>,
     /// Nodes of each resistor, and phase nodes of each ESC.
@@ -488,6 +505,20 @@ pub struct World {
     time: f64,
     /// Seconds for which some gates have kept changing.
     ringing: f64,
+    sleep: Sleep,
+    feed: Feed,
+    /// Volts at the pin that feeds the board, and amps that the 3.3 V side gives to the circuit,
+    /// both as they were last.
+    fed: f64,
+    given: f64,
+    /// Ampere-seconds that each battery has given, and in how many seconds.
+    used: HashMap<u32, (f64, f64)>,
+}
+
+/// How much of a winding's first current is in its average over `h` seconds, and how much is left at the end.
+fn lag(m: &Brushed, h: f64) -> (f64, f64) {
+    let x = (m.ohms * h / m.henry).max(1e-6);
+    (-(-x).exp_m1() / x, (-x).exp())
 }
 
 impl World {
@@ -501,6 +532,7 @@ impl World {
             states: HashMap::new(),
             capacitors: HashMap::new(),
             windings: HashMap::new(),
+            tracing: false,
             fraction: HashMap::new(),
             resistors: Vec::new(),
             escs: Vec::new(),
@@ -531,6 +563,11 @@ impl World {
             ended: BTreeMap::new(),
             time: 0.,
             ringing: 0.,
+            sleep: Sleep::Awake,
+            feed: Feed::Usb,
+            fed: 5.,
+            given: 0.,
+            used: HashMap::new(),
             circuit: Circuit::default(),
             board,
         };
@@ -576,6 +613,11 @@ impl World {
                 self.nodes += own.inner;
             }
         }
+        let feed = power::feed(&circuit, &self.nets, &self.pads, self.board);
+        if std::mem::replace(&mut self.feed, feed) != feed {
+            self.fed = if feed == Feed::V3 { 3.3 } else { 5. };
+        }
+        self.used.retain(|id, _| circuit.part(*id).is_some());
         self.guess = Vec::new();
         self.states.retain(|id, _| circuit.part(*id).is_some());
         self.shown.retain(|id, _| circuit.part(*id).is_some());
@@ -775,17 +817,57 @@ impl World {
     }
 
     fn cell(&self, p: &Part) -> (f64, f64) {
-        crate::mishap::cell(p.value, self.weak.get(&p.id).copied().unwrap_or(1.))
+        crate::mishap::cell(p.value, (self.left(p) / Self::holds(p)).clamp(0., 1.))
+    }
+    /// Ampere-seconds in a full battery.
+    fn holds(p: &Part) -> f64 {
+        p.dials().first().map_or(2000., |d| d.1).max(1.) * 3.6
+    }
+    /// And those that are left.
+    fn left(&self, p: &Part) -> f64 {
+        Self::holds(p) * self.weak.get(&p.id).copied().unwrap_or(1.) - self.used.get(&p.id).map_or(0., |u| u.0)
+    }
+    /// Volts that the board's 3V3 pin has, and what the board takes from the pin that feeds it.
+    fn board_supply(&self) -> (f64, f64) {
+        let volts = if self.feed == Feed::V5 { (self.fed - power::DROP).clamp(0., 3.3) } else { 3.3 };
+        (volts, power::chip(self.board.chip, self.sleep) + power::rest(self.board) + self.given.max(0.))
     }
 
     /// A motor as (volts, ohms) over a stretch of `h` seconds: back-EMF and
-    /// winding resistance, plus the inductance as a backward Euler step.
+    /// winding resistance, plus the inductance. The current through them is the
+    /// exact average over the stretch, not the one at its end: a battery behind a
+    /// slow PWM would seem to give almost twice what it does. The scope's `tracing`
+    /// wants the end, by a backward Euler step, and its steps are short enough for that.
     fn motor(&self, id: u32, h: Option<f64>) -> (f64, f64) {
         let m = self.motors.get(&id).copied().unwrap_or_default();
         let back = m.volts_per_rpm * self.states.get(&id).map_or(0., |s| s.rpm as f64);
         let Some(h) = h else { return (back, m.ohms) };
         let i = self.windings.get(&id).copied().unwrap_or(0.);
-        (back - m.henry / h * i, m.ohms + m.henry / h)
+        if self.tracing {
+            return (back - m.henry / h * i, m.ohms + m.henry / h);
+        }
+        let (kept, _) = lag(&m, h);
+        let ohms = m.ohms / (1. - kept);
+        (back - ohms * kept * i, ohms)
+    }
+
+    /// The current at the end of a stretch that began with `from` and had this `mean`.
+    fn wound(&self, p: &Part, from: f64, mean: f64, h: f64) -> f64 {
+        let m = self.motors.get(&p.id).copied().unwrap_or_default();
+        let (kept, left) = lag(&m, h);
+        let goal = (mean - kept * from) / (1. - kept);
+        let end = goal + (from - goal) * left;
+        // Elsewhere a diode or switch stops the current at zero.
+        if end * mean < 0. && !self.bridged(p) { 0. } else { end }
+    }
+
+    /// Whether a driver pushes and pulls at both ends of this motor.
+    fn bridged(&self, p: &Part) -> bool {
+        let legs = if p.kind == Kind::DcMotor { ["+", "-"] } else { ["M+", "M-"] };
+        legs.into_iter().all(|leg| {
+            let node = self.n(p, leg);
+            self.circuit.parts.iter().any(|d| d.kind == Kind::MotorDriver && ["AO1", "AO2", "BO1", "BO2"].iter().any(|o| self.n(d, o) == node))
+        })
     }
 
     /// Everything except the GPIO drivers. Returns the elements and the node count,
@@ -793,8 +875,15 @@ impl World {
     fn elements(&self, dt: f64, h: Option<f64>) -> (Vec<El>, usize) {
         let (mut els, mut nodes) = (Vec::new(), self.nodes);
         let rail = |net: Option<usize>| net.map_or(NONE, |n| self.node[n]);
-        for (net, volts) in [(self.pads.v3, 3.3), (self.pads.v5, 5.0)] {
-            if rail(net) != NONE {
+        let (inner, takes) = self.board_supply();
+        for (net, volts, own) in [(self.pads.v3, inner, Feed::V3), (self.pads.v5, 5.0, Feed::V5)] {
+            if rail(net) == NONE {
+                continue;
+            }
+            if self.feed == own {
+                // As a resistor, so that nothing flows without a voltage.
+                els.push(El::Resistor(rail(net), NONE, self.fed.max(1.) / takes));
+            } else if own == Feed::V3 || self.feed == Feed::Usb {
                 els.push(El::Supply(rail(net), NONE, volts, 0.15));
             }
         }
@@ -1106,6 +1195,7 @@ impl World {
             self.fine = None;
         }
 
+        self.tracing = true;
         // Shift registers begin as they were before these edges, and gates as they stood here last.
         let mut chips = self.earlier.take().unwrap_or_else(|| self.logic.clone());
         if let Some(last) = &self.traced {
@@ -1181,6 +1271,7 @@ impl World {
             at = end;
         }
         self.offset = 0.;
+        self.tracing = false;
         self.traced = Some(std::mem::replace(&mut self.logic, now));
         if let Some((c, w)) = &mut self.fine {
             std::mem::swap(&mut self.capacitors, c);
@@ -1338,10 +1429,15 @@ impl World {
             _ => None,
         });
         let period = hz.reduce(f64::max).filter(|_| self.has_motor).map(|hz| 1. / hz.max(1.));
-        if period.is_some() {
+        if let Some(t) = period {
+            // Behind a single switch the current may stop at any moment, which needs a closer look.
+            let widest = self.circuit.parts.iter().filter(|p| motor::is_dc(p.kind) && !self.bridged(p)).map(|p| {
+                let m = self.motors.get(&p.id).copied().unwrap_or_default();
+                (0.2 * m.henry / m.ohms / t).clamp(0.08, 0.34)
+            }).fold(0.34, f64::min);
             let long: Vec<(f64, f64)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
             for (a, b) in long {
-                let parts = ((b - a) / 0.34).ceil() as i32;
+                let parts = ((b - a) / widest).ceil() as i32;
                 cuts.extend((1..parts).map(|k| a + (b - a) * k as f64 / parts as f64));
             }
             cuts.sort_by(f64::total_cmp);
@@ -1351,11 +1447,12 @@ impl World {
         let mut amps: HashMap<u32, f64> = HashMap::new();
         let mut pin_amps: BTreeMap<u8, f64> = BTreeMap::new();
         let mut rail_amps = 0.;
+        let (mut given, inner) = (0., self.board_supply().0);
         let (mut settled, mut restless) = (true, None);
         // A tick spans many periods, so only the steady one matters. Repeating finds it.
         for _ in 0..if period.is_some() { 3 } else { 1 } {
             let first = self.windings.clone();
-            (average, amps, pin_amps, rail_amps) = (Vec::new(), HashMap::new(), BTreeMap::new(), 0.);
+            (average, amps, pin_amps, rail_amps, given) = (Vec::new(), HashMap::new(), BTreeMap::new(), 0., 0.);
             self.logic.unload();
             for w in cuts.windows(2) {
                 let (span, middle) = (w[1] - w[0], (w[0] + w[1]) / 2.);
@@ -1377,9 +1474,13 @@ impl World {
                         let i = (if middle < *duty { 3.3 } else { 0. } - volt(&s.v, node)) / 30.;
                         let worst = pin_amps.entry(*g).or_default();
                         *worst = worst.max(i.abs());
+                        given += i.max(0.) * span;
                     }
                 }
-                if let Some(n) = self.pads.v5.map(|n| self.node[n]) {
+                if let Some(n) = self.pads.v3.map(|n| self.node[n]).filter(|n| *n != NONE && self.feed != Feed::V3) {
+                    given += (inner - volt(&s.v, n)) / 0.15 * span;
+                }
+                if let Some(n) = self.pads.v5.map(|n| self.node[n]).filter(|_| self.feed == Feed::Usb) {
                     rail_amps += (5. - volt(&s.v, n)) / 0.15 * span;
                 }
                 for p in &self.circuit.parts {
@@ -1424,7 +1525,9 @@ impl World {
                         _ => 0.,
                     };
                     if matches!(p.kind, Kind::DcMotor | Kind::EncoderMotor) {
-                        self.windings.insert(p.id, i);
+                        let from = self.windings.get(&p.id).copied().unwrap_or(0.);
+                        let end = h.map_or(i, |h| self.wound(p, from, i, h));
+                        self.windings.insert(p.id, end);
                     }
                     *amps.entry(p.id).or_default() += i * span;
                 }
@@ -1435,7 +1538,7 @@ impl World {
             if let Some(t) = period {
                 for (id, end) in &mut self.windings {
                     let m = self.motors.get(id).copied().unwrap_or_default();
-                    let step = 1. - (1. + m.ohms * t / m.henry).recip();
+                    let step = 1. - lag(&m, t).1;
                     let start = first.get(id).copied().unwrap_or(0.);
                     let steady = start + (*end - start) / step;
                     if end.abs() > 1e-3 && steady * *end > 0. {
@@ -1457,6 +1560,15 @@ impl World {
         }
         if rail_amps > 0.9 {
             frame.alerts.push((board_id, format!("The 5V pin supplies {rail_amps:.1} A. USB gives about 0.5 A, so a real board would reset.")));
+        }
+        self.given = given;
+        if let Some(n) = match self.feed { Feed::Usb => None, Feed::V5 => self.pads.v5, Feed::V3 => self.pads.v3 } {
+            self.fed = volt(&average, self.node[n]);
+            let volts = if self.feed == Feed::V5 { self.board_supply().0 } else { self.fed };
+            if volts < power::LEAST && self.time > 0.1 {
+                let pin = if self.feed == Feed::V5 { "5V" } else { "3V3" };
+                frame.alerts.push((board_id, format!("The board gets only {:.1} V at its {pin} pin, so the ESP32 would reset.", self.fed.max(0.))));
+            }
         }
         for (g, net) in &self.pads.gpio {
             let v = volt(&average, self.node[*net]);
@@ -1483,6 +1595,11 @@ impl World {
             self.advance(p, pins, &average, amps.get(&p.id).copied().unwrap_or(0.), dt, &mut frame, &mut sensed);
         }
         self.circuit.parts = parts;
+        let takes = self.board_supply().1 + rail_amps.max(0.);
+        let level = match self.sleep { Sleep::Awake => 1., Sleep::Light => 0.5, Sleep::Deep => 0. };
+        if board_id > 0 {
+            self.states.insert(board_id, PartState { level, amps: takes as f32, volts: self.fed as f32, ..PartState::default() });
+        }
         frame.parts = self.states.clone();
         frame.onboard = match self.board.led {
             Led::Plain { gpio, active_low } => match pins.get(&gpio) {
@@ -1561,7 +1678,18 @@ impl World {
                 self.capacitors.insert((p.id, 0), across);
             }
             Kind::Generator => s.volts = across(self, "OUT", "GND") as f32,
-            Kind::Battery => s.volts = across(self, "+", "-") as f32,
+            Kind::Battery => {
+                s.volts = across(self, "+", "-") as f32;
+                let used = self.used.entry(p.id).or_default();
+                // One that is charged gets no fuller than full.
+                *used = ((used.0 + amps * dt).max(0.), used.1 + dt);
+                let (mean, time, left) = (used.0 / used.1.max(1e-9), used.1, self.left(p));
+                s.level = (left / Self::holds(p)).clamp(0., 1.) as f32;
+                s.angle = if time > 1. && mean > 1e-7 { (left.max(0.) / mean / 3600.) as f32 } else { 0. };
+                if left <= 0. && self.weak.get(&p.id).is_none_or(|w| *w > 0.) {
+                    frame.alerts.push((p.id, "This battery is empty.".into()));
+                }
+            }
             Kind::DcMotor | Kind::EncoderMotor => {
                 s.volts = if p.kind == Kind::DcMotor { across(self, "+", "-") } else { across(self, "M+", "M-") } as f32;
                 // Torque in rpm it could sustain, less friction.

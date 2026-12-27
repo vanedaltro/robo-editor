@@ -36,7 +36,10 @@ typedef uint16_t word;
 #define IRAM_ATTR
 #define ARDUINO_ISR_ATTR
 #define DRAM_ATTR
-#define RTC_DATA_ATTR
+#define RTC_DATA_ATTR __solder_kept
+#define RTC_NOINIT_ATTR __solder_kept
+#define RTC_SLOW_ATTR __solder_kept
+#define RTC_FAST_ATTR __solder_kept
 #define PROGMEM
 #define F(s) (s)
 #define PSTR(s) (s)
@@ -558,3 +561,14 @@ struct EspClass {
   uint32_t getFlashChipSize() { return 4194304; }
 };
 EspClass ESP;
+
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL -1
+uint64_t solderPlan[9] = {0, UINT64_MAX, 0, 0, 0, 0, 0, 0, 0};
+[[sleep]] void solderSleepAs(const uint64_t *plan);
+[[woke]] uint64_t solderWoke(int what);
+inline void solderSleep() { solderSleepAs(solderPlan); }
+inline int solderCause() { return solderWoke(0); }
+inline uint64_t solderWakers() { return solderWoke(1); }
+#include "esp_sleep.h"

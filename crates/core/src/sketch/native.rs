@@ -36,7 +36,7 @@ natives! {
     millis micros clock delay delay_us idle handling serial_write serial_available serial_peek serial_read serial_wait
     pin_mode digital_write digital_read analog_read analog_volts analog_bits analog_write pwm_bits pwm_hz dac_write touch_read pulse_in tone strip machine
     ledc_attach ledc_setup ledc_attach_pin ledc_detach ledc_write ledc_read ledc_tone attach attach_arg detach
-    task_start task_delete task_current restart bus letter inset paint
+    task_start task_delete task_current restart sleep woke bus letter inset paint
     part_next part_done part_span part_volts part_get part_set part_take part_give
 }
 
@@ -448,6 +448,19 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             v.restart = true;
             return Ok(Stop);
         }
+        Native::sleep => {
+            // A handler of an interrupt cannot sleep.
+            if v.handling {
+                return Ok(Next);
+            }
+            let mut words = [0; crate::power::Nap::WORDS];
+            for (i, w) in words.iter_mut().enumerate() {
+                *w = v.mem.load(Cell::W64, p(0).wrapping_add(8 * i as u32))?;
+            }
+            v.nap = Some(crate::power::Nap::new(words));
+            return Ok(Stop);
+        }
+        Native::woke => a[0] = if a[0] == 0 { v.woke.0 } else { v.woke.1 },
         Native::millis => a[0] = u64::from((v.clock() / 1_000_000) as u32),
         Native::micros => a[0] = u64::from((v.clock() / 1000) as u32),
         Native::clock => a[0] = (v.clock() / 1000) as u64,

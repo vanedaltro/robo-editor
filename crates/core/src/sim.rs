@@ -6,6 +6,8 @@ pub(crate) mod tether;
 #[cfg(test)]
 mod core_tests;
 #[cfg(test)]
+mod sleep_tests;
+#[cfg(test)]
 mod runtime_tests;
 
 use crate::board::{Board, Chip, Led};
@@ -17,6 +19,7 @@ use crate::engine::{self, Activity, Engine, Frame, Pin};
 use crate::bus::Buses;
 use crate::libraries;
 use crate::mishap::{Mishap, Wear};
+use crate::power::{Cause, Nap, Sleep};
 use crate::scope::Point;
 use crate::toolchain::{Missing, Step, find};
 use crate::world::Scene;
@@ -50,6 +53,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("esp_idf_version.h", include_str!("../sim/esp_idf_version.h")),
     ("esp_timer.h", include_str!("../sim/esp_timer.h")),
     ("esp32-hal-rmt.h", include_str!("../sim/esp32-hal-rmt.h")),
+    ("esp_sleep.h", include_str!("../sim/esp_sleep.h")), ("driver/rtc_io.h", "#pragma once\n#include \"../esp_sleep.h\"\n"),
     ("driver/gpio.h", include_str!("../sim/driver/gpio.h")),
     ("driver/rmt_tx.h", include_str!("../sim/driver/rmt_tx.h")),
     ("driver/rmt_encoder.h", "#pragma once\n#include \"rmt_tx.h\"\n"), ("driver/rmt_common.h", "#pragma once\n#include \"rmt_tx.h\"\n"), ("driver/rmt_types.h", "#pragma once\n#include \"rmt_tx.h\"\n"),
@@ -321,6 +325,8 @@ pub struct Simulation {
 }
 
 const TICK: Duration = Duration::from_millis(10);
+/// The share of what is left of a long sleep that each step leaves out, if nothing moves.
+const SKIP: f64 = 0.02;
 /// Samples or edges kept for each channel: at most 8 MB with the picture held.
 const MEMORY: usize = 1 << 18;
 
@@ -352,9 +358,14 @@ impl Simulation {
             let bus = Arc::new(Mutex::new(bus));
             let mut recorder = Recorder::new(shown.clone());
             move || {
+                let mut woke = None;
                 while !stop.load(Ordering::SeqCst) {
-                    match run(&program, &mut *world, &bus, &mut recorder, &shared, &stop, tether.as_ref(), &on_event) {
+                    match run(&program, &mut *world, &bus, &mut recorder, &shared, &stop, tether.as_ref(), woke.take(), &on_event) {
                         Ok(Exit::Restart) => on_event(Event::Line("Simulated board restarted.".into())),
+                        Ok(Exit::Woke(cause, pins)) => {
+                            on_event(Event::Line(format!("Simulated board woke up by {}.", cause.name())));
+                            woke = Some((cause, pins));
+                        }
                         Ok(Exit::Stopped) => return,
                         Ok(Exit::Ended(why)) => return on_event(Event::Ended(why)),
                         Err(e) => return on_event(Event::Ended(format!("Cannot run the sketch: {e}"))),
@@ -478,6 +489,8 @@ impl Drop for Simulation {
 enum Exit {
     Stopped,
     Restart,
+    /// From deep sleep, by this and these pins.
+    Woke(Cause, u64),
     Ended(String),
 }
 
@@ -510,6 +523,8 @@ struct Pins {
     asked: BTreeSet<u8>,
     /// Time that the sketch has left out and the physics have yet to pause.
     owed: Duration,
+    /// The sleep that the sketch is in.
+    nap: Option<Nap>,
     /// Colours sent to LEDs that the circuit has not taken yet.
     lights: Vec<(u8, Vec<u8>)>,
     /// Pins of which the user knows that no LED is there.
@@ -526,6 +541,15 @@ impl Pins {
             }
         }
         lost
+    }
+
+    /// What the pins do now, asleep or awake.
+    fn now(&self) -> BTreeMap<u8, Pin> {
+        match &self.nap {
+            // Without a level, this is the PWM hardware.
+            Some(n) => n.pins(&self.held, |g| !self.levels.contains_key(&g)),
+            None => self.held.clone(),
+        }
     }
 
     fn activity(&self, gpio: u8, read: bool) -> Activity {
@@ -556,14 +580,18 @@ fn ended(child: &mut Child, held: bool) -> std::io::Result<Option<std::process::
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, tether: Option<&Tether>, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
+fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, tether: Option<&Tether>, woke: Option<(Cause, u64)>, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
     bus.lock().unwrap().restart();
+    world.set_sleep(Sleep::Awake);
     // The parts have power before the sketch starts, or its first words on the bus go unheard.
     bus.lock().unwrap().follow(&mut world.step(&BTreeMap::new(), TICK.as_secs_f64()).0, TICK.as_secs_f64());
     recorder.choose(world);
     recorder.restart();
     let mut command = crate::toolchain::command(program);
     command.env("SOLDER_WATCH", recorder.order()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some((cause, pins)) = woke {
+        command.env("SOLDER_WOKE", format!("{} {pins}", cause as u8));
+    }
     if tether.is_some() {
         command.env("SOLDER_DEBUG", "1").stderr(Stdio::piped());
     }
@@ -651,7 +679,8 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             if let Some(why) = pins.shine(world) {
                 on_event(Event::Line(why));
             }
-            pins.held.clone()
+            world.set_sleep(pins.nap.as_ref().map_or(Sleep::Awake, Nap::sleep));
+            pins.now()
         };
         let (mut frame, sensed) = world.step(&held, TICK.as_secs_f64());
         {
@@ -703,7 +732,29 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             out += &format!("\x01Q {} -1 -1 -1 -\n", a.data);
         }
         shifts = sensed.answers;
-        out += &format!("\x01T {} {}\n", TICK.as_micros(), paused.as_micros());
+        let mut napping = false;
+        if let Some(nap) = &mut pins.lock().unwrap().nap {
+            // A long sleep would be dull to watch.
+            if let Some(left) = nap.left().filter(|l| nap.slept > 1. && l * SKIP > TICK.as_secs_f64())
+                && world.rest(left * SKIP)
+            {
+                nap.slept += left * SKIP;
+            }
+            let (timer, before) = (nap.left(), nap.slept);
+            match nap.step(TICK.as_secs_f64(), |g| levels.get(&g) == Some(&true)) {
+                Some((cause, wakers)) if nap.deep => return Ok(Exit::Woke(cause, wakers)),
+                Some((cause, wakers)) => {
+                    // The physics slept in whole steps, and the sketch as long as it asked for.
+                    let own = if cause == Cause::Timer { before + timer.unwrap_or(0.) } else { nap.slept };
+                    out += &format!("\x01Z {} {wakers} {:.0} {:.0}\n", cause as u8, nap.slept * 1e6, own * 1e6);
+                }
+                None => napping = true,
+            }
+        }
+        if !napping {
+            pins.lock().unwrap().nap = None;
+            out += &format!("\x01T {} {}\n", TICK.as_micros(), paused.as_micros());
+        }
         let send = || {
             let mut input = input.lock().unwrap();
             input.write_all(out.as_bytes()).and_then(|_| input.flush())
@@ -736,7 +787,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             Some(rest) => std::thread::sleep(rest),
             None => next = now, // Fell behind, so slow down instead of rushing.
         }
-        let Some(l) = &mut leash else { continue };
+        let Some(l) = leash.as_mut().filter(|_| !napping) else { continue };
         l.sent();
         while !l.caught_up() && !l.cut() && !stop.load(Ordering::SeqCst) && !shared.lock().unwrap().restart && ended(&mut child.0, true)?.is_none() {
             if !l.stopped() {
@@ -815,6 +866,16 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
             continue;
         }
         let w: Vec<&str> = control.split(' ').collect();
+        if w[0] == "Z" {
+            let mut words = [0; Nap::WORDS];
+            words.iter_mut().zip(&w[1..]).for_each(|(to, from)| *to = from.parse().unwrap_or(0));
+            let nap = Nap::new(words);
+            if nap.deep {
+                on_event(Event::Line(nap.story()));
+            }
+            pins.lock().unwrap().nap = Some(nap);
+            continue;
+        }
         let number = |i: usize| w.get(i).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.);
         let gpio = number(1) as u8;
         let mut pins = pins.lock().unwrap();

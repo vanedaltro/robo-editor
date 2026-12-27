@@ -213,6 +213,28 @@ impl Hardware {
         self.plan();
     }
 
+    /// What the pins do while the chip sleeps.
+    pub fn sleep(&mut self, nap: &crate::power::Nap, now: i64) {
+        if nap.deep {
+            self.reset(now);
+        }
+        let to = nap.pins(&self.shown(), |g| self.pins[g as usize].pwm);
+        for (g, pin) in to {
+            self.set(g as usize, pin, now);
+        }
+    }
+    /// And when it goes on.
+    pub fn wake(&mut self, now: i64) {
+        for i in (0..self.pins.len()).filter(|i| self.pins[*i].shown.is_some()).collect::<Vec<_>>() {
+            self.note(i, now);
+        }
+    }
+    fn set(&mut self, pin: usize, to: Pin, at: i64) {
+        if self.pins[pin].shown.replace(to) != Some(to) {
+            self.changes.push(((at - self.from).max(0) as f64 / 1e9, pin as u8, to));
+        }
+    }
+
     /// Takes over what the circuit does during the step between these times.
     pub fn take(&mut self, sensed: &Sensed, from: i64, to: i64) {
         (self.from, self.to) = (from, to);

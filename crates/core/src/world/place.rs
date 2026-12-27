@@ -11,6 +11,7 @@ use crate::circuit::{Circuit, End, Kind};
 use crate::engine::{Engine, Frame, Pin, Reading, Sensed};
 use crate::mishap::{self, Mishap};
 use crate::motor::{self, Motor};
+use crate::power::Sleep;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -234,6 +235,13 @@ impl Engine for World {
     }
     fn set_registers(&mut self, parts: Vec<(u32, Vec<f64>)>) {
         self.inner.set_registers(parts);
+    }
+    fn set_sleep(&mut self, sleep: Sleep) {
+        self.inner.set_sleep(sleep);
+    }
+    fn rest(&mut self, seconds: f64) -> bool {
+        let still = |m: &crate::world::mechanics::Motion| m.speed.0.abs() < 1e-3 && m.speed.1.abs() < 1e-3;
+        self.stage.as_ref().is_none_or(|s| still(&s.mechanics.motion())) && self.inner.rest(seconds)
     }
     fn set_probes(&mut self, ends: &[End]) {
         self.inner.set_probes(ends);

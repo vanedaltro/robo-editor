@@ -38,6 +38,7 @@ pub mod mishap;
 pub mod motor;
 pub mod own;
 pub mod pins;
+pub mod power;
 pub mod probe;
 pub mod project;
 pub mod reality;

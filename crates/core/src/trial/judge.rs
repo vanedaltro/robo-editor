@@ -30,9 +30,10 @@ const WAYS: [(&str, Way); 9] = [("x", Way::X), ("y", Way::Y), ("heading", Way::H
     ("turned", Way::Turned), ("line", Way::Line), ("touches", Way::Touches), ("slips", Way::Slips)];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Field { Rpm, Amps, Volts, Level, Angle, Turns }
+enum Field { Rpm, Amps, Volts, Level, Angle, Turns, Hours, Charge }
 
-const FIELDS: [(&str, Field); 6] = [("rpm", Field::Rpm), ("amps", Field::Amps), ("volts", Field::Volts), ("level", Field::Level), ("angle", Field::Angle), ("turns", Field::Turns)];
+const FIELDS: [(&str, Field); 8] = [("rpm", Field::Rpm), ("amps", Field::Amps), ("volts", Field::Volts), ("level", Field::Level), ("angle", Field::Angle), ("turns", Field::Turns),
+    ("hours", Field::Hours), ("charge", Field::Charge)];
 
 fn source(name: &str, circuit: &Circuit, scene: Option<&Scene>) -> Result<Source, String> {
     if name == "time" {
@@ -53,6 +54,9 @@ fn source(name: &str, circuit: &Circuit, scene: Option<&Scene>) -> Result<Source
         && let Ok(p) = find_part(circuit, part)
     {
         let f = FIELDS.iter().find(|f| f.0 == field).ok_or_else(|| format!("{part} has no {field}, only {}.", FIELDS.map(|f| f.0).join(", ")))?;
+        if matches!(f.1, Field::Hours | Field::Charge) && p.kind != crate::circuit::Kind::Battery {
+            return Err(format!("{part} is no battery, so it has no {field}."));
+        }
         return Ok(Source::Part(p.id, f.1));
     }
     Ok(Source::Printed(name.into()))
@@ -180,12 +184,15 @@ impl Judge {
                 Source::Time => Some(at),
                 Source::Pin(g) => f.gpio.get(g).copied(),
                 Source::Printed(n) => self.printed.get(n).copied(),
+                // Not known in the first second.
+                Source::Part(id, Field::Hours) if f.parts.get(id).is_none_or(|p| p.angle <= 0. && p.level > 0.) => None,
                 Source::Part(id, field) => f.parts.get(id).map(|p| match field {
                     Field::Rpm => p.rpm,
                     Field::Amps => p.amps,
                     Field::Volts => p.volts,
                     Field::Level => p.level,
-                    Field::Angle => p.angle,
+                    Field::Angle | Field::Hours => p.angle,
+                    Field::Charge => p.level * 100.,
                     Field::Turns => p.angle / 360.,
                 } as f64),
                 Source::Robot(way) => f.place.as_ref().zip(robot).and_then(|(p, (x, y, heading))| Some(match way {

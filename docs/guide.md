@@ -180,12 +180,13 @@ It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on ma
 - Interrupts and other tasks also run while your sketch polls or waits in an empty loop such as `while (!flag) {}`. On Windows they wait until the sketch calls an Arduino function, so put `yield()` in such a loop. There, a deleted task also runs on until its next such call.
 - Tasks take turns of a few milliseconds, longer when they work a lot with text or exceptions. Priorities and cores are ignored.
 - `Preferences` and `EEPROM` keep their values in the project's `.solder/sim` folder, so they outlast a restart. Delete `sketch.flash` there to start empty.
-- Not simulated: suspending tasks, sleep, Bluetooth, SD cards and file systems. Sketches that use them do not compile in the simulator.
+- [Sleep](#batteries-and-sleep) works, with a timer and pins that wake the board.
+- Not simulated: suspending tasks, Bluetooth, SD cards and file systems. Sketches that use them do not compile in the simulator.
 - Keep times in `unsigned long`, as Arduino's examples do. In the simulator, a sketch that keeps `micros()` in a `uint32_t` goes wrong after 71 minutes, and `millis()` after 49 days. On a board both are right.
 - `Wire` and `SPI` reach the displays, motion sensors and laser distance sensors in the circuit, and `Wire` your own I2C parts.
 - WiFi always connects.
 - Most ordinary Arduino libraries work, see below.
-- Memory limits, exact timing, brownouts and electrical noise are not modelled. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
+- Memory limits, exact timing and electrical noise are not modelled. When the supply is too low, Solder says that a real board would reset, and the sketch runs on. Pulses timed with `pulseIn` or an interrupt are more exact than those timed by polling `digitalRead`.
 - When your computer is busy, the simulation runs slower than real time. The sketch's clock slows down with it, so motor speeds stay right.
 - ESP-IDF projects cannot be simulated.
 - You can stop a simulated sketch at a line and step through it: see [Debugging in the simulator](#debugging-in-the-simulator).
@@ -242,6 +243,45 @@ Chips in DIP cases sit across the middle gap of the breadboard. Leg 1 is at the 
 Power HC chips from 3V3. At 5 V they want 3.5 V for a high level, which an ESP32 does not promise; use the 74HCT595 or 74AHCT125 there, and never let a 5 V output reach a pin of the ESP32. Solder warns about both, about inputs that nothing holds at a level, and about outputs that give too much current.
 
 Shift registers follow every edge of the sketch. Everything else follows in steps of a hundredth of a second, so you see no delay of a gate, and an RC oscillator only if it is slow. Gates that feed back into themselves without rest get a warning instead. A shift register hears a pin that is wired to it directly or through gates, not through a resistor. After power-on a real 74HC595 shows anything; here it starts with zeros.
+
+### Batteries and sleep
+
+How long does your robot run on its battery? Set the battery's **Capacity** in mAh, and while you simulate, Solder shows its current and how long it lasts. It counts with the average current since the start, so let the program go through everything it does once.
+
+- **A battery that feeds the board** pays for the board too. Join its + to the `5V` or `3V3` pin and its - to `GND`. A regulator, switch, diode, relay or transistor may lie in between. Solder then takes the USB cable to be unplugged. Below about 3.3 V at the `5V` pin, or 2.8 V at `3V3`, it says that a real board would reset.
+- **The voltage falls** as the charge goes. This is a simple model, not the curve of a certain battery.
+- **In [robot tests](tests.md),** `finally battery2.hours > 24` is a rule like any other.
+
+`esp_deep_sleep_start()` and `esp_light_sleep_start()` work as on the chip:
+
+```cpp
+RTC_DATA_ATTR int boots = 0;  // keeps its value in deep sleep
+
+void setup() {
+  Serial.begin(115200);
+  Serial.printf("start %d\n", ++boots);
+  esp_sleep_enable_timer_wakeup(60 * 1000000ULL);      // after a minute,
+  esp_sleep_enable_ext0_wakeup(GPIO_NUM_33, 0);        // or when GPIO33 is low
+  esp_deep_sleep_start();
+}
+void loop() {}
+```
+
+- After deep sleep the program starts anew, and all pins let go meanwhile. After light sleep it goes on with the next line; outputs keep their level, but PWM stops.
+- Pins wake the board with `ext0`, `ext1` and `gpio_wakeup_enable`, and on the ESP32-C3 with `esp_deep_sleep_enable_gpio_wakeup`. `rtc_gpio_pullup_en` and `rtc_gpio_pulldown_en` work in deep sleep.
+- When nothing moves, a sleep of more than a second passes much faster than real time. The battery still pays for all of it.
+- Not simulated: waking by touch, serial input or the ULP, and `gpio_hold_en`. Rust programs cannot sleep yet.
+
+What the board takes, with the radio off:
+
+| | Awake | Light sleep | Deep sleep |
+| --- | --- | --- | --- |
+| ESP32 | 50 mA | 0.8 mA | 10 µA |
+| ESP32-S3 | 51 mA | 0.24 mA | 7 µA |
+| ESP32-C3 | 23 mA | 0.13 mA | 5 µA |
+| The rest of the board | 6 mA | 6 mA | 6 mA |
+
+The chips' numbers come from Espressif's datasheets; awake, a real ESP32 takes 30 to 68 mA, by what the program does. The last row stands for the regulator, the power light and the USB chip, which never sleep. It is a rough number: people measured 4 to 12 mA on common boards, so on those deep sleep saves far less than the chip's datasheet promises. The XIAO ESP32-S3 is made for batteries and takes about 14 µA in all. **WiFi and Bluetooth are not counted,** and they take much more. Neither is the moment that a chip needs to start after deep sleep. Measure your own board before you rely on it.
 
 ### Signal generator
 
@@ -684,7 +724,7 @@ The [demo](https://vanedaltro.github.io/robo-editor/demo/) is the desktop app co
 A web page has no C++ compiler, so there a small interpreter in `crates/core/src/sketch.rs` runs the sketch. The desktop app uses it only for the [code in your own parts](parts.md#code).
 
 - **It knows** classes, structs, pointers, lambdas without captures and several source files; `String`, `Serial`, pins, PWM, interrupts, `pulseIn`, servos and I2C; the Adafruit libraries for the SSD1306 display and the MPU6050 motion sensor; LiquidCrystal and LiquidCrystal_I2C; Adafruit_NeoPixel; the VL53L0X libraries of Pololu and Adafruit; and FreeRTOS tasks and queues.
-- **It does not know** templates, `std::` containers, exceptions, WiFi, hardware timers, sleep and other libraries. It names the line that uses one, before the sketch starts. The demo therefore leaves out the "WiFi switch" project.
+- **It does not know** templates, `std::` containers, exceptions, WiFi, hardware timers and other libraries. It names the line that uses one, before the sketch starts. The demo therefore leaves out the "WiFi switch" project.
 - **Left out:** building, uploading, serial ports, debugging, clangd, assistants, the second ESP32 and Rust projects.
 - **Nothing is kept.** Reloading the page starts again.
 

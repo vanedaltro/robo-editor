@@ -12,6 +12,9 @@
 //     input without a pull resistor, with a pull-up or with a pull-down.
 //   L microseconds: the sketch leaves this much out of its time, so the physics pause too
 //   B: setup() begins
+//   Z and nine numbers: the sketch sleeps, as `solderPlan` in esp_sleep.h says. No T lines come
+//     until it wakes. After deep sleep, Solder starts the program anew with SOLDER_WOKE in the
+//     environment: the number of the cause, and the pins that did it.
 //   D: what happens on the SPI bus, in spi.inc
 // From Solder:
 //   A pin millivolts    E pinA pinB edges
@@ -27,6 +30,8 @@
 //     also when the SPI hardware moves them. Also in SOLDER_WATCH at the start.
 //   T microseconds paused: the physics moved on by this much, so the sketch may too.
 //     `paused` is the sum of all they have paused for L lines.
+//   Z cause pins microseconds own: the end of light sleep, how long the physics went on
+//     meanwhile, and how much of that is the sketch's
 //   K count: the A lines from here on come from a circuit that knows this many M lines
 // Anything else is serial text.
 //
@@ -1613,6 +1618,71 @@ void vTaskDelayUntil(TickType_t *last, TickType_t period) {
 #include "timers.inc"
 #include "more.inc"
 
+// ---- Sleep ----
+
+uint64_t solderPlan[9] = {0, UINT64_MAX};
+static std::atomic<int> wakeCause{0};
+static std::atomic<uint64_t> wakePins{0};
+static std::atomic<unsigned> naps{0};
+static std::atomic<int64_t> sleptFrom{0};
+int solderCause() { return wakeCause; }
+uint64_t solderWakers() { return wakePins; }
+
+// The variables that survive. There is always one, or the section would be missing.
+RTC_DATA_ATTR static int solderKept = 0;
+#if defined(_WIN32)
+__attribute__((section("rtc$a"), used)) static char keptFrom[8] = {1};
+__attribute__((section("rtc$z"), used)) static char keptEnd[8] = {1};
+#elif defined(__APPLE__)
+extern char keptFrom[] __asm("section$start$__DATA$solder_rtc");
+extern char keptEnd[] __asm("section$end$__DATA$solder_rtc");
+#else
+extern "C" char __start_solder_rtc[], __stop_solder_rtc[];
+#define keptFrom __start_solder_rtc
+#define keptEnd __stop_solder_rtc
+#endif
+static std::string keptFile() { return flashFile + ".rtc"; }
+static void keep(bool save) {
+  char *from = keptFrom;
+  size_t n = keptEnd - keptFrom;
+  if (FILE *f = fopen(keptFile().c_str(), save ? "wb" : "rb")) {
+    (void)!(save ? fwrite(from, 1, n, f) : fread(from, 1, n, f));
+    fclose(f);
+  }
+}
+// Runs on the thread that reads stdin, while the sketch waits in `solderSleep`.
+static void wakeUp(int cause, unsigned long long by, int64_t us, int64_t own) {
+  wakeCause = cause, wakePins = by;
+  std::lock_guard<std::mutex> l(mailLock);
+  int64_t to = sleptFrom + own * 1000;
+  // The physics sleep in whole steps. Too far ahead of the sketch, they would pull its clock along.
+  granted = std::max<int64_t>(granted, std::min<int64_t>(granted + us * 1000, to + 10000000));
+  lost = wall() - to;
+  naps++;
+  delivered.notify_all();
+}
+void solderSleep() {
+  Call c;
+  if (!begun || inHandler) return;
+  int64_t now = pump();
+  sleptFrom = now;
+  unsigned before = naps;
+  bool deep = solderPlan[0];
+  if (deep) say("\n", 1, now), keep(true);
+  report(now, true);
+  out += "\x01Z";
+  for (uint64_t w : solderPlan) out += " " + std::to_string(w);
+  out += "\n";
+  report(now, true);
+  {
+    // This keeps its turn and the lock, so that everything else stands still too. From deep
+    // sleep nothing comes back: Solder ends the program.
+    std::unique_lock<std::mutex> l(mailLock);
+    delivered.wait(l, [&] { return naps != before; });
+  }
+  pump();
+}
+
 // Solder restarts the sketch when it exits with this code.
 void EspClass::restart() {
   chip.lock();
@@ -1681,6 +1751,11 @@ String Stream::readNumber(bool point) {
 int main(int, char **argv) {
   flashFile = std::string(argv[0]) + ".flash";
   debugged = getenv("SOLDER_DEBUG") != nullptr;
+  if (const char *why = getenv("SOLDER_WOKE")) {
+    unsigned long long by = 0;
+    int cause = 0;
+    if (sscanf(why, "%d %llu", &cause, &by) == 2) wakeCause = cause, wakePins = by, keep(false);
+  }
 #ifdef __linux__
   // Otherwise only a debugger that started this program may stop it.
   if (debugged) prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);
@@ -1718,6 +1793,14 @@ int main(int, char **argv) {
         answer.swap(line);
         line.clear();
         answered.notify_all();
+        continue;
+      }
+      int cause;
+      unsigned long long by;
+      long long whole, own;
+      if (sscanf(line.c_str(), "\x01Z %d %llu %lld %lld", &cause, &by, &whole, &own) == 4) {
+        wakeUp(cause, by, whole, own);
+        line.clear();
         continue;
       }
       long long us, paused = 0;

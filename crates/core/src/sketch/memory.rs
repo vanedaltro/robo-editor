@@ -133,6 +133,10 @@ impl Memory {
             None => Err(self.why(at, 1, write)),
         }
     }
+    /// Without a check, for addresses that the compiler made.
+    pub fn bytes(&mut self, at: u32, n: u32) -> &mut [u8] {
+        &mut self.bytes[at as usize..at as usize + n as usize]
+    }
     pub fn read(&self, at: u32, n: u32) -> Result<&[u8], Crash> {
         Ok(&self.bytes[self.all(at, n, false)?])
     }

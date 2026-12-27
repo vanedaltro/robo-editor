@@ -294,7 +294,7 @@ const PLAIN: &[&str] = &[
     "cctype", "limits.h", "climits", "float.h", "cfloat", "algorithm", "functional", "utility", "type_traits", "inttypes.h", "cinttypes", "stdarg.h", "cstdarg", "numeric",
     "initializer_list", "esp_system.h", "esp_random.h", "driver/gpio.h", "esp_attr.h", "esp32-hal-ledc.h", "pgmspace.h", "avr/pgmspace.h",
 ];
-const FROM_ARDUINO: &[&str] = &["freertos/FreeRTOS.h", "freertos/task.h", "freertos/queue.h", "freertos/semphr.h", "esp_timer.h", "Print.h", "Stream.h", "WString.h", "HardwareSerial.h", "Esp.h"];
+const FROM_ARDUINO: &[&str] = &["freertos/FreeRTOS.h", "freertos/task.h", "freertos/queue.h", "freertos/semphr.h", "esp_timer.h", "Print.h", "Stream.h", "WString.h", "HardwareSerial.h", "Esp.h", "driver/rtc_io.h"];
 
 impl<'a> Preprocessor<'a> {
     /// The first `own` files are the sketch's. `defines` are `NAME value` pairs.
