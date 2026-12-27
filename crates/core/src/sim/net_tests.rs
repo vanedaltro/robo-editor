@@ -203,9 +203,10 @@ mod secure {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use rustls::{ServerConfig, ServerConnection};
 
-    fn paper(name: &str) -> &'static str {
-        let all = include_str!("test_certificates.txt");
-        all.split("== ").find_map(|p| p.strip_prefix(name)?.strip_prefix('\n')).unwrap()
+    fn paper(name: &str) -> String {
+        // Git gives the file other line ends on Windows.
+        let all = include_str!("test_certificates.txt").replace('\r', "");
+        all.split("== ").find_map(|p| p.strip_prefix(name)?.strip_prefix('\n')).unwrap().into()
     }
 
     /// Answers every request with a greeting.
