@@ -251,7 +251,7 @@ fn what_the_guide_shows_is_right() {
     let blocks: Vec<&str> = guide.split("```json\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
     Suite::from_text(blocks[0]).unwrap();
     let steps = blocks[1].replace("\"do\":", "{\"tests\": [{\"name\": \"a\", \"seconds\": 5, \"expect\": [\"never gpio2\"], \"do\":") + "}]}";
-    assert_eq!(Suite::from_text(&steps).unwrap().tests[0].steps.len(), 4);
+    assert_eq!(Suite::from_text(&steps).unwrap().tests[0].steps.len(), 5);
     let quoted = |l: &str| l.split('`').nth(1).map(str::to_string);
     let rules: Vec<String> = guide.lines().filter(|l| ["| `always", "| `never", "| `once", "| `finally"].iter().any(|w| l.starts_with(w))).filter_map(quoted).collect();
     assert_eq!(rules.len(), 7);
