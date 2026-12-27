@@ -117,7 +117,7 @@ jobs:
       - run: solder-cli test
 ```
 
-This needs a version of Solder newer than 0.5.0.
+This needs Solder 0.6.0 or newer.
 
 ## Limits
 
