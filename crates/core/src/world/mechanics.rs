@@ -4,6 +4,7 @@
 
 use super::math::{Pose, Quat, V3, v3};
 use super::scene::Scene;
+use crate::motor::{Motor, Rotor};
 use super::shapes::{Form, Room, STEP, Solid};
 
 pub const GRAVITY: f64 = 9.80665;
@@ -11,9 +12,9 @@ pub const GRAVITY: f64 = 9.80665;
 /// What a motor does to its shaft: one port of the mechanism, named by the part in the circuit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Drive {
-    /// Newton metres in the rotor, averaged over the step, before any friction. The inertia
-    /// and the friction of the rotor and its gears are up to the mechanics.
-    Torque(f64),
+    /// Newton metres in the rotor, averaged over the step, before any friction, and what the
+    /// rotor and its gears are like. Their inertia and friction are up to the mechanics.
+    Torque(f64, Rotor),
     /// Radians a second, for motors that hold their speed whatever the load.
     Speed(f64),
 }
@@ -53,10 +54,6 @@ pub trait Mechanics: Send {
     fn motion(&self) -> Motion;
 }
 
-/// The inertia of a small gear motor with its wheel, in kg m², and its dry friction in N m,
-/// both at the shaft of the wheel. The same motor as in the circuit.
-const ROTOR: f64 = 1.86e-3;
-const DRAG: f64 = 0.0195;
 /// The part of a wheel's load that rolling costs.
 const ROLLING: f64 = 0.015;
 /// Tyres and the ground move against each other a little even where they grip, in m/s.
@@ -150,20 +147,22 @@ impl Rover {
         let load = self.mass * GRAVITY * self.pitch.cos() * self.roll.cos() / self.tyres.len().max(2) as f64;
         let (ahead, left) = (self.turned(1., 0.), self.turned(0., 1.));
         // All wheels push at once, so that none is ahead of the others.
+        let idle = Motor::default().rotor();
         let mut pushes = Vec::with_capacity(self.tyres.len());
         for i in 0..self.tyres.len() {
             let mut t = self.tyres[i];
             let drive = drives.iter().find(|d| d.0 == t.part).map(|d| d.1);
             let given = matches!(drive, Some(Drive::Speed(_)));
-            let free = 1. / ROTOR;
+            let rotor = if let Some(Drive::Torque(_, r)) = drive { r } else { idle };
+            let free = 1. / rotor.inertia;
             match drive {
                 Some(Drive::Speed(w)) => t.speed = w * t.sign,
-                Some(Drive::Torque(n)) => t.speed += n * t.sign * dt * free,
+                Some(Drive::Torque(n, _)) => t.speed += n * t.sign * dt * free,
                 None => {}
             }
             if !given {
                 // Dry friction slows down, but never turns anything round.
-                let drag = (DRAG + ROLLING * load * t.radius) * dt * free;
+                let drag = (rotor.drag + ROLLING * load * t.radius) * dt * free;
                 t.speed -= t.speed.clamp(-drag, drag);
             }
             let arm = self.turned(t.at.0, t.at.1);

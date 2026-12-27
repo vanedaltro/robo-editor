@@ -10,11 +10,10 @@ use super::shapes::Room;
 use crate::circuit::{Circuit, End, Kind};
 use crate::engine::{Engine, Frame, Pin, Reading, Sensed};
 use crate::mishap::{self, Mishap};
+use crate::motor::{self, Motor};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-/// Newton metres for each ampere of the gear motors in the parts list.
-const K: f64 = 6. / 210. * 60. / std::f64::consts::TAU;
 /// How high a sensor on a servo sits over the servo's own place.
 const MM: f64 = 1e-3;
 
@@ -89,6 +88,7 @@ pub struct World {
     inner: Box<dyn Engine>,
     make: Make,
     kinds: HashMap<u32, Kind>,
+    motors: HashMap<u32, Motor>,
     stage: Option<Stage>,
     /// Buttons that the user holds, and those that the room does.
     fingers: HashSet<u32>,
@@ -103,7 +103,7 @@ impl World {
     }
 
     pub fn with(inner: Box<dyn Engine>, circuit: &Circuit, make: Make) -> Self {
-        Self { inner, make, kinds: kinds(circuit), stage: None, fingers: HashSet::new(), bumped: HashSet::new(), mishaps: Vec::new(), time: 0. }
+        Self { inner, make, kinds: kinds(circuit), motors: motors(circuit), stage: None, fingers: HashSet::new(), bumped: HashSet::new(), mishaps: Vec::new(), time: 0. }
     }
 
     fn play(&mut self, frame: &mut Frame, dt: f64) {
@@ -112,7 +112,10 @@ impl World {
         for w in &stage.scene.robot.wheels {
             let (Some(kind), Some(s)) = (self.kinds.get(&w.part), frame.parts.get(&w.part)) else { continue };
             match kind {
-                Kind::DcMotor | Kind::EncoderMotor => drives.push((w.part, Drive::Torque(s.amps as f64 * K))),
+                Kind::DcMotor | Kind::EncoderMotor => {
+                    let m = self.motors.get(&w.part).copied().unwrap_or_default();
+                    drives.push((w.part, Drive::Torque(s.amps as f64 * m.torque(), m.rotor())));
+                }
                 Kind::Stepper | Kind::GearedStepper => {
                     let now = (s.angle as f64).to_radians();
                     let before = stage.last.insert(w.part, now).unwrap_or(now);
@@ -131,7 +134,7 @@ impl World {
         self.time += dt;
         let motion = stage.mechanics.step(&drives, dt);
         let speeds: Vec<(u32, f64)> = motion.shafts.iter()
-            .filter(|s| drives.iter().any(|d| d.0 == s.part && matches!(d.1, Drive::Torque(_))))
+            .filter(|s| drives.iter().any(|d| d.0 == s.part && matches!(d.1, Drive::Torque(..))))
             .map(|s| (s.part, s.speed)).collect();
         self.inner.set_shafts(&speeds);
         let servos = frame.parts.iter().filter(|(id, _)| self.kinds.get(id) == Some(&Kind::Servo)).map(|(id, s)| (*id, s.angle as f64)).collect();
@@ -169,6 +172,10 @@ pub fn mount(scene: &Scene, part: u32, servos: &HashMap<u32, f64>) -> Pose {
     }
 }
 
+fn motors(circuit: &Circuit) -> HashMap<u32, Motor> {
+    circuit.parts.iter().filter(|p| motor::is_dc(p.kind)).map(|p| (p.id, Motor::of(p))).collect()
+}
+
 fn kinds(circuit: &Circuit) -> HashMap<u32, Kind> {
     circuit.parts.iter().map(|p| (p.id, p.kind)).collect()
 }
@@ -201,7 +208,7 @@ impl Engine for World {
         }
     }
     fn set_circuit(&mut self, circuit: Circuit) {
-        self.kinds = kinds(&circuit);
+        (self.kinds, self.motors) = (kinds(&circuit), motors(&circuit));
         self.inner.set_circuit(circuit);
     }
     fn set_pressed(&mut self, buttons: HashSet<u32>) {

@@ -501,6 +501,17 @@ fn plot(app: &App) -> Node {
             ChartDataset::new(ChartDatasetKind::Line, points).with_name(RichText::plain(&c.name)).with_style(ink(color)),
         )
     });
+    // What the real robot did, from the moment this run began to print.
+    let begun = app.telemetry.first.unwrap_or(0.);
+    let real = app.measured.iter().flat_map(|r| &r.curves).filter_map(|m| {
+        let i = app.telemetry.channels.iter().filter(|c| c.visible).position(|c| c.name == m.name)?;
+        Some((i, m))
+    });
+    let chart = real.fold(chart, |chart, (i, m)| {
+        let points = m.points.iter().map(|p| (p.0 + begun, p.1)).filter(|p| p.0 >= from && p.0 <= end);
+        let color = crate::canvas::mix(CURVES[i % CURVES.len()], DIM, 0.55);
+        chart.with_dataset(ChartDataset::new(ChartDatasetKind::Line, points).with_name(RichText::plain(format!("{} measured", m.name))).with_style(ink(color)))
+    });
     Node::chart_presentation(9, chart).with_class("fill")
 }
 

@@ -1163,6 +1163,15 @@ impl Workspace {
                         "Enter {} to {} {}.", format_value(v.min), format_value(v.max), v.unit)))
                 })
         });
+        let fields: Vec<_> = inspector.into_iter().flat_map(|i| part.dials().into_iter().zip(&i.fields).enumerate().map(|(ix, ((v, _), input))| {
+            let hint = i.wrong.contains(&ix).then(|| div().text_xs().text_color(theme.danger).child(format!("{} to {} {}", v.min, v.max, v.unit)));
+            v_flex().gap_0p5()
+                .child(h_flex().gap_2().text_xs()
+                    .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(v.label))
+                    .child(div().w(px(76.)).child(Input::new(input).xsmall()))
+                    .child(div().w(px(24.)).text_color(theme.muted_foreground).child(v.unit)))
+                .children(hint)
+        })).collect();
         let faults = self.bench.faults.iter().filter(|f| f.part == id).map(|f| (f.severity, f.message.clone()));
         let alerts = self.bench.alerts.iter().filter(|a| a.0 == id).map(|a| (Severity::Error, a.1.clone()));
         let notes: Vec<_> = faults.chain(alerts).map(|(s, text)| {
@@ -1173,6 +1182,7 @@ impl Workspace {
             .children(about)
             .children(model)
             .children(dials)
+            .children(fields)
             .children(value)
             .children(live)
             .children(notes)

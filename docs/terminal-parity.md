@@ -21,6 +21,7 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | SPICE code beside the drawing | Yes, values can be changed in it | Yes, values can be changed in it | `spice netlist` | |
 | State machines (`*.fsm`) | Drawing, details, code beside it, live state while simulating | As text; saving writes the code and names mistakes | `machine new`, `check`, `generate`, `draw` | Large |
 | The robot's world | Plan and 3D, both to build in; sensors' beams, the way driven | Alt+W: the same with keys and mouse; lines get their points from the file or an assistant | `world`, `simulate` | Small |
+| Compare with a recording, match the motors | Plotter: dashed curves, buttons | Command list; the measured curves are dimmed | `monitor --record`, `compare` | |
 | Break things on purpose | Menu beside the circuit | `x`, `X` in the circuit | `simulate --break` | |
 | Robot tests (`tests.json`) | Tests tab | Alt+T | `test` | |
 | Finding the best values | Tests tab, with a chart of the tries; writes all values at once | Command list; moves the sliders, each is written by itself | `tune --write` | Small |

@@ -18,6 +18,7 @@ mod live;
 mod log;
 mod outline;
 mod plugged;
+mod reality;
 mod recent;
 mod machine;
 mod schematic;

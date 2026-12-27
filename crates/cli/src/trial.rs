@@ -151,6 +151,7 @@ fn search(project: &Project, suite: Suite) -> Result<Work, String> {
 pub enum Said {
     Runs(usize, usize),
     /// Lines for the panel, and the values that a search found.
+    Matched(Result<solder_core::reality::Found, String>),
     Done(Result<(Vec<(Mark, String)>, Vec<(Param, f64)>), String>),
 }
 
@@ -158,6 +159,12 @@ pub enum Said {
 pub struct Trials {
     cancel: Cancel,
     pub label: String,
+}
+
+impl Trials {
+    pub fn new(cancel: Cancel, label: &str) -> Self {
+        Self { cancel, label: label.into() }
+    }
 }
 
 impl Drop for Trials {
@@ -238,6 +245,10 @@ impl App {
                     let what = t.label.split(' ').next().unwrap_or("").to_string();
                     t.label = format!("{what} {n} of {total}");
                 }
+            }
+            Said::Matched(result) => {
+                self.trials = None;
+                self.matched(result);
             }
             Said::Done(result) => {
                 self.trials = None;

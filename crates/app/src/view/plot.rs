@@ -13,7 +13,9 @@ const WINDOW: f64 = 10.;
 
 impl Workspace {
     pub(super) fn render_plotter(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let plot = if self.session.telemetry.channels.is_empty() {
+        let plot = if self.session.telemetry.channels.is_empty() && self.reality.said.is_some() {
+            v_flex().size_full().children(self.render_said(cx)).into_any_element()
+        } else if self.session.telemetry.channels.is_empty() {
             empty(
                 if DEMO {
                     "Print lines such as speed:12.5,target:20 and each name becomes a curve. Simulate the motor template to see some."
@@ -26,6 +28,7 @@ impl Workspace {
             v_flex()
                 .relative()
                 .size_full()
+                .children(self.render_said(cx))
                 .child(self.render_channels(cx))
                 .child(self.render_plot(cx))
                 .children(self.render_standstill(cx))
@@ -36,6 +39,52 @@ impl Workspace {
             .items_start()
             .child(div().flex_1().min_w_0().h_full().child(plot))
             .child(self.render_knobs(cx))
+    }
+
+    pub(super) fn render_reality_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (row, r) = (h_flex().gap_1(), &self.reality);
+        if let Some(run) = &r.running {
+            return row
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("Matching, run {} of {}", run.done, run.total.max(run.done))))
+                .child(Button::new("stop-match").ghost().xsmall().icon(IconName::Square).label("Stop").on_click(cx.listener(|this, _, _, cx| this.stop_matching(cx))));
+        }
+        let some = r.measured.is_some();
+        row.child(
+            Button::new("keep").ghost().xsmall().label("Keep as measured").disabled(self.project.is_none() || self.session.telemetry.channels.is_empty())
+                .tooltip("Keep these curves from the real robot in measured.csv, to compare the simulation with")
+                .on_click(cx.listener(|this, _, window, cx| this.keep_measured(window, cx))),
+        )
+        .when(some, |d| {
+            d.child(
+                Button::new("show-measured").ghost().xsmall().label(if r.hidden { "Show measured" } else { "Hide measured" }).on_click(cx.listener(|this, _, _, cx| {
+                    this.reality.hidden = !this.reality.hidden;
+                    cx.notify();
+                })),
+            )
+            .child(
+                Button::new("match").ghost().xsmall().icon(IconName::SlidersHorizontal).label("Match motors").disabled(self.busy())
+                    .tooltip("Find DC motors that make the simulation do what was measured")
+                    .on_click(cx.listener(|this, _, window, cx| this.match_motors(window, cx))),
+            )
+        })
+    }
+
+    /// What came of keeping or matching, until it is closed.
+    fn render_said(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (lines, found) = self.reality.said.as_ref()?;
+        Some(
+            h_flex().flex_none().items_start().px_3().py_2().gap_3().border_b_1().border_color(cx.theme().border)
+                .child(v_flex().flex_1().min_w_0().gap_0p5().text_xs().children(lines.iter().enumerate().map(|(i, l)| {
+                    div().when(i > 0, |d| d.text_color(cx.theme().muted_foreground)).child(l.clone())
+                })))
+                .children(found.is_some().then(|| {
+                    Button::new("use-motors").primary().xsmall().label("Use these motors").on_click(cx.listener(|this, _, window, cx| this.use_motors(window, cx)))
+                }))
+                .child(Button::new("close-said").ghost().xsmall().icon(IconName::Close).on_click(cx.listener(|this, _, _, cx| {
+                    this.reality.said = None;
+                    cx.notify();
+                }))),
+        )
     }
 
     fn render_channels(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -71,7 +120,21 @@ impl Workspace {
         let t = &self.session.telemetry;
         let end = t.latest_time().max(WINDOW);
         let start = end - WINDOW;
-        let range = t.range(start);
+        // What the real robot did, from the moment this run began to print.
+        let begun = t.first.unwrap_or(0.);
+        let measured = self.reality.measured.iter().filter(|_| !self.reality.hidden).flat_map(|r| &r.curves);
+        let real: Vec<(Hsla, Vec<(f64, f64)>)> = measured
+            .filter_map(|m| {
+                let ix = t.channels.iter().position(|c| c.visible && c.name == m.name)?;
+                let from = m.points.partition_point(|p| p.0 + begun < start).saturating_sub(1);
+                let points: Vec<_> = m.points[from..].iter().map(|p| (p.0 + begun, p.1)).take_while(|p| p.0 <= end).collect();
+                Some((theme::series(ix, cx), points))
+            })
+            .collect();
+        let range = t.range(start).map(|(lo, hi)| {
+            let values = || real.iter().flat_map(|r| &r.1).map(|p| p.1);
+            (values().fold(lo, f64::min), values().fold(hi, f64::max))
+        });
         let series: Vec<(Hsla, Vec<(f64, f64)>)> = t
             .channels
             .iter()
@@ -121,6 +184,27 @@ impl Workspace {
                     text(format!("{t:.0} s"), point(left, area.bottom() + px(4.)), TextAlign::Left, window, cx);
                 }
                 window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
+                    for (color, points) in &real {
+                        // Dashes of the same length, whatever the points are apart.
+                        let (mut path, mut gone, mut drawn) = (PathBuilder::stroke(px(1.5)), 0f32, false);
+                        for pair in points.windows(2) {
+                            let (a, b) = (point(x(pair[0].0), y(pair[0].1)), point(x(pair[1].0), y(pair[1].1)));
+                            let long = f32::from(b.x - a.x).hypot(f32::from(b.y - a.y));
+                            let steps = (long / 2.).ceil().clamp(1., 400.) as usize;
+                            for i in 1..=steps {
+                                let at = |i: usize| a + (b - a) * (i as f32 / steps as f32);
+                                if gone % 9. < 5. {
+                                    path.move_to(at(i - 1));
+                                    path.line_to(at(i));
+                                    drawn = true;
+                                }
+                                gone += long / steps as f32;
+                            }
+                        }
+                        if drawn && let Ok(path) = path.build() {
+                            window.paint_path(path, color.opacity(0.75));
+                        }
+                    }
                     for (color, points) in &series {
                         let mut path = PathBuilder::stroke(px(1.75));
                         for (i, (t, v)) in points.iter().enumerate() {
