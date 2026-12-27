@@ -44,6 +44,7 @@ pub mod project;
 pub mod reality;
 pub mod recent;
 mod rustsim;
+pub mod shopping;
 pub mod scope;
 pub mod serial;
 pub mod schematic;

@@ -38,6 +38,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 - **Failures on purpose.** [Shake a wire loose, drain the battery, make a sensor noisy or hold a motor](docs/guide.md#break-it-on-purpose), and see whether your program copes.
 - **Battery life.** [See how long your battery lasts](docs/guide.md#batteries-and-sleep), and what `esp_deep_sleep_start()` saves.
 - **On the network.** [Simulated sketches talk to real servers](docs/guide.md#the-network): web requests, secure connections and MQTT.
+- **Parts list.** [What to buy for your circuit](docs/guide.md#parts-list), as a table for a spreadsheet.
 - **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
 - **A full parts box.** Batteries, resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:

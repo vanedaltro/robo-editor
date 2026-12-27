@@ -416,6 +416,18 @@ A robot that works on the desk may stop when a wire shakes loose or the battery 
 
 All of it can change while the simulation runs. It is never saved in `circuit.json`. The same faults come at the same simulated times in every run, so a robot test gives the same result each time. How weak batteries and loose contacts behave is a simple model, not a measurement of your parts. Contacts open and close in steps of 10 ms at the shortest.
 
+### Parts list
+
+What do you need to buy? The button with the arrow under the circuit saves a list of its parts for a spreadsheet, counted by kind. In a schematic it is **Parts list** in the menu of the export button. On the command line:
+
+```sh
+solder-cli parts                     # the circuit of this project
+solder-cli parts filter.schem        # a schematic, with the parts in its sheets
+solder-cli parts --csv > parts.csv   # for a spreadsheet
+```
+
+Sources and meters of a schematic are left out, because they stand for a supply or an instrument. The list has no prices or shops, and it does not say how much power or voltage a part must bear.
+
 ## Scope and logic analyser
 
 ![A simulated motor circuit with the encoder and PWM signals on the scope](scope.png)

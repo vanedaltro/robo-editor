@@ -671,6 +671,11 @@ impl Schem {
         let svg = solder_core::schematic::draw::svg(self.stage.ed.schematic(), self.stage.ed.sheet_index(), dark);
         cx.emit(Happened::Export { name: "schematic.svg", text: Cell::new(Some(gpui::Task::ready(Some(svg)))) });
     }
+    /// What to buy, for a spreadsheet.
+    pub fn export_parts(&mut self, cx: &mut Context<Self>) {
+        let text = solder_core::shopping::spreadsheet(&solder_core::shopping::schematic(self.stage.ed.schematic()));
+        cx.emit(Happened::Export { name: "parts.csv", text: Cell::new(Some(gpui::Task::ready(Some(text)))) });
+    }
     pub fn export_netlist(&mut self, cx: &mut Context<Self>) {
         let text = self.stage.ed.netlist().text.clone();
         cx.emit(Happened::Export { name: "circuit.cir", text: Cell::new(Some(gpui::Task::ready(Some(text)))) });

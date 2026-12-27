@@ -38,6 +38,7 @@ impl Schem {
             menu.item(item("Drawing as SVG, for paper", |this, cx| this.export_drawing(false, cx)))
                 .item(item("Drawing as SVG, for dark pages", |this, cx| this.export_drawing(true, cx)))
                 .item(item("SPICE code", |this, cx| this.export_netlist(cx)))
+                .item(item("Parts list, for a spreadsheet", |this, cx| this.export_parts(cx)))
         });
         h_flex()
             .relative()

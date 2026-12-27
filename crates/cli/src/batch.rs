@@ -102,6 +102,18 @@ pub fn check(project: &Project) -> Result<bool> {
     Ok(!found.iter().any(|p| p.severity == Severity::Error))
 }
 
+pub fn parts(path: std::path::PathBuf, csv: bool) -> Result<bool> {
+    use solder_core::{schematic::Schematic, shopping};
+    let items = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("schem")) {
+        shopping::schematic(&Schematic::load(&path)?)
+    } else {
+        let project = open(&path)?;
+        shopping::circuit(&Circuit::load(&project.root, project.board)?, project.board)
+    };
+    print!("{}", if csv { shopping::csv(&items) } else { shopping::text(&items) });
+    Ok(true)
+}
+
 /// The user asked for the end, and everything Solder started has ended. Says
 /// what that left behind.
 #[derive(Debug)]
