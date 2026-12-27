@@ -13,6 +13,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [Verilog and SPICE](#verilog-and-spice)
 - [State machines](#state-machines)
 - [A world for the robot](world.md)
+- [Robot tests and tuning](tests.md)
 - [Debugging on the board](#debugging-on-the-board)
 - [Debugging in the simulator](#debugging-in-the-simulator)
 - [Assistants](#assistants)
@@ -74,6 +75,7 @@ This needs only Rust and, on Linux, `pkg-config` and `libudev-dev`. The editor h
 | Alt+A, Alt+S | Ask the assistant or answer its question, stop it |
 | Alt+D | Displays and live pins |
 | Alt+W | The robot's world |
+| Alt+T | Run [the robot's tests](tests.md), or stop them |
 
 Replacing in all files changes the open text only. Nothing is written until you save, so look at it first.
 
@@ -141,6 +143,8 @@ The same tools work in scripts and CI:
 | `solder-cli build`, `solder-cli upload` | Use the project's own build tool. Ctrl+C stops it |
 | `solder-cli monitor` | Serial output; typed lines are sent |
 | `solder-cli simulate --seconds 5` | Run the program, then show each part, what a display shows and where the robot drove. Fails on a crash or an overloaded part |
+| `solder-cli test` | Run [the robot's tests](tests.md). Fails if one does. `--new` makes a first `tests.json` |
+| `solder-cli tune` | Find the best `@tune` values that pass all tests. `--write` puts them into the code |
 | `solder-cli world` | The [robot's world](world.md) in words. `--new` makes one. Fails if something in it looks wrong |
 | `solder-cli scope --pins 4,18` | Show signals of the simulation as text, with measurements |
 | `solder-cli scope --port PORT --pins 18 --trigger 18:rising` | The same from a second ESP32. Exit code 3 if no trigger came |
@@ -534,7 +538,7 @@ It needs a debugger for your computer:
 
 ## Assistants
 
-A language model can work on a project with 19 tools: read and edit files, check pins and wiring, make state machines and descriptions of new parts, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), build [a world](world.md) for the robot, simulate with button presses and serial input, hear where the robot drove, read pin states, and capture and decode signals. One more builds the project for the board. Over MCP it is offered only if you allow it.
+A language model can work on a project with 22 tools: read and edit files, check pins and wiring, make state machines and descriptions of new parts, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), build [a world](world.md) for the robot, simulate with button presses and serial input, hear where the robot drove, [test the robot and search for better values](tests.md), read pin states, and capture and decode signals. One more builds the project for the board. Over MCP it is offered only if you allow it.
 
 These limits hold for every assistant:
 
@@ -764,6 +768,7 @@ The mouse chooses, moves parts, scrolls and zooms.
   - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
   - `machine.rs` has state machines: `machine/write.rs` makes the code, `machine/check.rs` finds mistakes, `machine/draw.rs` knows where lines and boxes are, and `machine/files.rs` keeps the code beside the file. The app's editor is `machine.rs` and `view/machine.rs` in `crates/app`.
   - `world.rs` has [the robot's world](world.md): `world/scene.rs` is the file, `world/mechanics.rs` what moves the robot, `world/sense.rs` what sensors notice, `world/place.rs` ties these to a circuit engine, `world/edit.rs` is editing with undo, `world/draw.rs` makes the pictures without a graphics card, and `world/story.rs` tells a run in words. The apps' views are `arena.rs` and `view/arena.rs` in `crates/app`, and `world.rs` in `crates/cli`.
+  - `trial.rs` has [robot tests and tuning](tests.md): `trial/rule.rs` reads rules and goals, `trial/judge.rs` checks them during a run, `trial/run.rs` does the runs, `trial/search.rs` chooses what to try, and `trial/report.rs` puts it into words. The apps' sides are `trial.rs` and `view/trial.rs` in `crates/app`, and `trial.rs` in `crates/cli`.
   - `syntax.rs` says which language a file is and how to edit it, for both apps. `syntax/lex.rs` finds the words of Verilog and SPICE, `syntax/words/` lists and describes them. `index.rs` knows what is defined where, with `index/verilog.rs` and `index/netlist.rs`. To look for false alarms in real designs, run `SOLDER_CORPUS=~/designs cargo test -p solder-core --lib -- --ignored corpus --nocapture`.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
@@ -779,7 +784,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
 ## Limits
 
-- The robot's world has [limits of its own](world.md#limits).
+- The robot's world has [limits of its own](world.md#limits), and so have [its tests](tests.md#limits).
 - State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
 - Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.

@@ -896,3 +896,25 @@ fn a_simulation_tells_where_the_line_follower_drove() {
     let said = b.ok("simulate", json!({"seconds": 4}));
     assert!(said.contains("In its world:") && said.contains("The robot drove") && said.contains("line sensors were"), "{said}");
 }
+
+#[test]
+fn a_model_tests_the_robot_and_finds_values() {
+    let mut b = bench(Template::MotorPid);
+    fs::remove_file(b.root().join("tests.json")).unwrap();
+    assert!(b.no("test_robot", json!({})).contains("test_format"));
+    let how = b.ok("test_format", json!({}));
+    let first = how.split_once("could be:\n").unwrap().1;
+    crate::trial::Suite::from_text(first).unwrap();
+    assert!(b.no("create_file", json!({"path": "tests.json", "text": "{\"tests\": [{\"name\": \"a\", \"seconds\": 1, \"expect\": [\"rpm > 3\"]}]}"})).contains("begins with"));
+    b.ok("create_file", json!({"path": "tests.json", "text": first.replace("\"seconds\": 6.0", "\"seconds\": 4.0")}));
+    let said = b.ok("test_robot", json!({}));
+    assert!(said.contains("PASSED") && said.contains("The test passed."), "{said}");
+    assert!(b.no("test_robot", json!({"only": "nothing"})).contains("Reaches its speed"));
+    let code = fs::read_to_string(b.root().join("src/main.cpp")).unwrap();
+    b.ok("edit_file", json!({"path": "src/main.cpp", "old": "float kp = 1.2;", "new": "float kp = 0.1;"}));
+    let said = b.ok("tune_robot", json!({"tries": 16, "values": ["kp", "ki"]}));
+    assert!(said.contains("Tried ") && said.contains("  kp 0.1 -> "), "{said}");
+    assert_ne!(fs::read_to_string(b.root().join("src/main.cpp")).unwrap(), code, "the search wrote nothing");
+    assert!(b.no("tune_robot", json!({"goal": "fastest"})).contains("least or most"));
+    assert!(b.no("tune_robot", json!({"values": ["nose"]})).contains("nose"));
+}

@@ -31,12 +31,7 @@ impl Story {
     pub fn take(&mut self, at: f64, scene: &Scene, circuit: &Circuit, placed: &Placed, lines: &[Tape]) {
         let m = &placed.motion;
         let p = m.robot.at;
-        let on = |k: Kind| matches!(k, Kind::LineSensor | Kind::LineArray);
-        let eyes: Vec<_> = scene.robot.mounts.iter().filter(|o| circuit.part(o.part).is_some_and(|p| on(p.kind)))
-            .map(|o| m.robot.then(&super::place::mount(scene, o.part, &placed.servos)).at).collect();
-        let n = eyes.len() as f64;
-        let eye = eyes.iter().fold((0., 0.), |a, e| (a.0 + e.x / n, a.1 + e.y / n));
-        let off = (!eyes.is_empty() && !lines.is_empty()).then(|| lines.iter().map(|l| l.away(eye.0, eye.1)).fold(f64::MAX, f64::min));
+        let off = off_line(scene, circuit, placed, lines);
         self.way.push(Step { at, x: p.x, y: p.y, heading: tilt(m.robot.turn).2.to_degrees(), speed: m.speed.0, touches: m.touches, slips: m.slips.contains(&true), off });
     }
 
@@ -133,6 +128,23 @@ pub fn describe(s: &Scene, circuit: &Circuit, part: &dyn Fn(u32) -> String) -> V
         out.push(line);
     }
     out
+}
+
+fn eyes<'a>(scene: &'a Scene, circuit: &'a Circuit) -> impl Iterator<Item = u32> + 'a {
+    scene.robot.mounts.iter().map(|m| m.part).filter(|m| circuit.part(*m).is_some_and(|p| matches!(p.kind, Kind::LineSensor | Kind::LineArray)))
+}
+
+/// Whether the robot has sensors for a line.
+pub fn follows(scene: &Scene, circuit: &Circuit) -> bool {
+    eyes(scene, circuit).next().is_some()
+}
+
+/// How far the middle of the robot's line sensors is from the nearest line, in metres.
+pub fn off_line(scene: &Scene, circuit: &Circuit, placed: &Placed, lines: &[Tape]) -> Option<f64> {
+    let eyes: Vec<_> = eyes(scene, circuit).map(|e| placed.motion.robot.then(&super::place::mount(scene, e, &placed.servos)).at).collect();
+    let n = eyes.len() as f64;
+    let eye = eyes.iter().fold((0., 0.), |a, e| (a.0 + e.x / n, a.1 + e.y / n));
+    (!eyes.is_empty() && !lines.is_empty()).then(|| lines.iter().map(|l| l.away(eye.0, eye.1)).fold(f64::MAX, f64::min))
 }
 
 /// The lines on a floor, for [`Story::take`].

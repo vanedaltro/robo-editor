@@ -32,6 +32,8 @@ Simulate as always. The bar shows where the robot is, how fast it goes, and what
 
 `solder-cli simulate --seconds 10` tells how far the robot drove, what it touched, and how far its line sensors were from the line. [Assistants](guide.md#assistants) get the same report and can build the world, so you can ask for "a track with a tight bend, and tune the robot until it stays on it".
 
+[Robot tests](tests.md) check such things by themselves, for example that it never leaves the line, and can search for the values that make it fastest.
+
 ## What the parts do
 
 | Part | In the world |

@@ -170,6 +170,7 @@ pub enum Incoming {
     Debugger(debug::Event),
     Assistant(assistant::Say),
     Spice(solder_core::spice::Event),
+    Trials(crate::trial::Said),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -239,6 +240,7 @@ pub struct App {
     pub assistant: Assistant,
     pub telemetry: Telemetry,
     pub job: Option<Job>,
+    pub trials: Option<crate::trial::Trials>,
     pub link: Option<Connection>,
     pub port: Option<String>,
     pub baud: u32,
@@ -279,7 +281,7 @@ pub struct App {
     /// What the mounted log shows: its panel, how often it was cleared, and the line count.
     pub shown: Option<(Panel, usize, usize)>,
     /// Number of the running job or connection; older events are dropped.
-    epoch: [usize; 5],
+    epoch: [usize; 6],
     tx: Sender<(Instant, usize, Incoming)>,
     rx: Receiver<(Instant, usize, Incoming)>,
     pub changed_at: Option<Instant>,
@@ -398,6 +400,7 @@ impl App {
             sliders: WidgetHandle::new(Sliders::default()),
             pressed: HashSet::new(),
             frame: None,
+            trials: None,
             pins: Pins::new(),
             scope: Scope::default(),
             warned: HashSet::new(),
@@ -416,7 +419,7 @@ impl App {
             next_key: view::EDITORS,
             input: view::INPUTS,
             shown: None,
-            epoch: [0; 5],
+            epoch: [0; 6],
             tx,
             rx,
             changed_at: None,
@@ -906,6 +909,8 @@ impl App {
                     self.focus_editor(session)?;
                 }
             }
+            actions::TEST => self.try_robot(false, session)?,
+            actions::TUNE => self.try_robot(true, session)?,
             actions::SHOW_WORLD => self.toggle_world(session)?,
             actions::SHOW_SCREENS => self.toggle_screens(session)?,
             actions::SHOW_SCHEMATIC => self.toggle_schematic(session)?,
@@ -1584,6 +1589,7 @@ impl App {
             Incoming::Planned(_) | Incoming::Debugger(_) => 2,
             Incoming::Assistant(_) => 3,
             Incoming::Spice(_) => 4,
+            Incoming::Trials(_) => 5,
         };
         if epoch != self.epoch[slot] {
             if let Incoming::Assistant(assistant::Say::Result(tool, _, wrong)) = event {
@@ -1593,6 +1599,7 @@ impl App {
         }
         match event {
             Incoming::Assistant(say) => self.on_assistant(say, session)?,
+            Incoming::Trials(said) => self.on_trials(said),
             Incoming::Spice(e) => self.on_simulated(e, session)?,
             Incoming::Planned(p) => self.on_planned(p, session)?,
             Incoming::Debugger(e) => self.on_debugger(e, session)?,

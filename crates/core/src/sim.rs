@@ -1,7 +1,6 @@
 //! Compiles a sketch for this computer and runs it against the circuit solver.
 
-#[cfg(any(target_family = "wasm", test))]
-mod inside;
+pub mod inside;
 mod record;
 pub(crate) mod tether;
 #[cfg(test)]
@@ -308,7 +307,6 @@ pub struct Simulation {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// In place of the thread, where the sketch runs inside this program.
-    #[cfg(any(target_family = "wasm", test))]
     runner: Option<Mutex<inside::Runner>>,
 }
 
@@ -354,20 +352,39 @@ impl Simulation {
                 }
             }
         });
-        Self { shared, shown, circuit: Mutex::default(), stop, thread: Some(thread), #[cfg(any(target_family = "wasm", test))] runner: None }
+        Self { shared, shown, circuit: Mutex::default(), stop, thread: Some(thread), runner: None }
     }
 
     /// Interprets the sketch inside this program. It only goes on in `advance`, and
     /// events come with the simulated time since the start.
-    #[cfg(any(target_family = "wasm", test))]
-    pub fn inside(program: Program, circuit: Circuit, board: &'static Board, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
+    pub fn inside(program: inside::Program, circuit: Circuit, board: &'static Board, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
         let shown = Arc::new(Shown { capture: Arc::new(Mutex::new(Capture::new(MEMORY))), points: Mutex::default() });
         let runner = inside::Runner::new(program, &circuit, board, shown.clone(), on_event);
         Self { shared: Arc::default(), shown, circuit: Mutex::new(Some((circuit, board))), stop: Arc::default(), thread: None, runner: Some(Mutex::new(runner)) }
     }
 
+    /// Like `inside`, with a frame for every step, so that nothing short is missed.
+    pub fn watched(program: inside::Program, circuit: Circuit, board: &'static Board, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
+        let mut sim = Self::inside(program, circuit, board, on_event);
+        if let Some(r) = &mut sim.runner {
+            r.get_mut().unwrap().each = 1;
+        }
+        sim
+    }
+
+    /// Lets one step of 10 ms pass for a sketch that runs `inside`, however long that takes.
+    pub fn tick(&self) {
+        if let Some(r) = &self.runner {
+            r.lock().unwrap().tick(&mut self.shared.lock().unwrap());
+        }
+    }
+
+    /// `start` under a name that is there for every kind of program.
+    pub fn program(program: PathBuf, circuit: Circuit, board: &'static Board, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self::debugged(program, circuit, board, None, on_event)
+    }
+
     /// Lets this much time pass for a sketch that runs `inside`, or less on a slow computer.
-    #[cfg(any(target_family = "wasm", test))]
     pub fn advance(&self, real: Duration) {
         if let Some(r) = &self.runner {
             r.lock().unwrap().advance(real, &self.shared);

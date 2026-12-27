@@ -215,10 +215,10 @@ pub fn simulate(s: &mut Session, a: &Value, context: &Context) -> Result<String>
 
 /// The notes on the plan, and the program with what the compiler said, or only
 /// what it said if there is no program.
-type Prepared = std::result::Result<(PathBuf, String, Vec<String>), String>;
+pub type Prepared = std::result::Result<(PathBuf, String, Vec<String>), String>;
 
 /// Compiles a copy of the project, apart from the user's files.
-fn prepare(s: &Session, stage: &Stage, context: &Context) -> Result<Prepared> {
+pub fn prepare(s: &Session, stage: &Stage, context: &Context) -> Result<Prepared> {
     let (copy, masked) = stage.fill(&s.folder, &s.project)?;
     let plan = match sim::plan_inside(&copy) {
         Ok(p) => p,

@@ -54,6 +54,7 @@ pub mod strip;
 pub mod syntax;
 pub mod telemetry;
 pub mod toolchain;
+pub mod trial;
 pub mod tune;
 pub mod world;
 #[cfg(target_family = "wasm")]

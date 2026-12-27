@@ -146,7 +146,7 @@ impl App {
     }
 
     /// Moves a slider and sends its value, if that changed.
-    fn set_knob(&mut self, ix: usize, value: f64) {
+    pub fn set_knob(&mut self, ix: usize, value: f64) {
         let Some(k) = self.knobs.get_mut(ix) else { return };
         let p = &k.param;
         // The value in the code may lie outside the slider's range.

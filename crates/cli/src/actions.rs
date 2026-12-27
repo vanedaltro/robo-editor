@@ -66,6 +66,8 @@ pub const LAST_PIN: u64 = 75;
 pub const RULE: u64 = 76;
 pub const RUN_TO: u64 = 77;
 pub const PINS: u64 = 78;
+pub const TEST: u64 = 80;
+pub const TUNE: u64 = 81;
 pub const SHOW_WORLD: u64 = 79;
 
 type Key = (KeySymbol, Modifiers);
@@ -98,6 +100,8 @@ pub fn all() -> Vec<Action> {
         a(BUILD, "Build, or cancel what is running", "F7", &[function(7), control('b')]),
         a(UPLOAD, "Upload to the board", "F8", &[function(8), control('u')]),
         a(SIMULATE, "Simulate, or stop the simulation", "F5", &[function(5), control('r')]),
+        a(TEST, "Test the robot, or stop the runs", "Alt+T", &[alt('t')]),
+        a(TUNE, "Find the best values for the robot, or stop", "", &[]),
         a(CONNECT, "Monitor: connect or disconnect the board", "F9", &[function(9), control('t')]),
         a(RESET, "Restart the board", "F10", &[function(10)]),
         a(CLEAN, "Clean build files", "", &[]),

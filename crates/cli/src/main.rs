@@ -28,6 +28,7 @@ mod search;
 mod stepping;
 mod terminal;
 mod traces;
+mod trial;
 mod view;
 mod world;
 #[cfg(test)]
@@ -112,6 +113,34 @@ enum Command {
         /// Make one for the robot of the circuit
         #[arg(long)]
         new: bool,
+    },
+    /// Run the tests in tests.json on the simulated robot; fails if one does
+    Test {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Only the test with this name. Repeat it for more
+        #[arg(long)]
+        only: Vec<String>,
+        /// Make a first tests.json
+        #[arg(long, conflicts_with = "only")]
+        new: bool,
+    },
+    /// Try many settings of the values marked with @tune, and find the best that passes all tests
+    Tune {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// What to reach, such as "least average robot.line" [default: the one in tests.json]
+        #[arg(long)]
+        goal: Option<String>,
+        /// How many settings to try
+        #[arg(long)]
+        tries: Option<usize>,
+        /// Only this value. Repeat it for more
+        #[arg(long = "value", value_name = "NAME")]
+        values: Vec<String>,
+        /// Write the best values into the code
+        #[arg(long)]
+        write: bool,
     },
     /// Run on the board or in the simulation, stop at breakpoints, step and read values
     Debug {
@@ -211,6 +240,8 @@ fn run(args: Args) -> Result<bool> {
         Command::Simulate { folder, seconds } => batch::simulate(&open(folder)?, seconds),
         Command::Debug { folder, breaks, probe, simulate } => debug::run(&open(folder)?, &breaks, probe.as_deref(), simulate),
         Command::World { folder, new } => world::run(&open(folder)?, new),
+        Command::Test { folder, only, new } => trial::test(&open(folder)?, new, &only),
+        Command::Tune { folder, goal, tries, values, write } => trial::tune(&open(folder)?, goal, tries, values, write),
         Command::Machine(c) => machine::run(c),
         Command::Scope(o) => scope::run(&o),
         Command::Instrument(o) => instrument::run(&o),
