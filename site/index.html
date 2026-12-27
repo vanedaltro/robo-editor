@@ -29,6 +29,7 @@
   <nav aria-label="Main">
     <a href="#simulate">Simulate</a>
     <a href="#world">World</a>
+    <a href="#tests">Tests</a>
     <a href="#signals">Signals</a>
     <a href="#machines">State machines</a>
     <a href="#schematics">Schematics</a>
@@ -96,6 +97,15 @@
   </div>
   <img src="img/world.png" width="1700" height="1000" loading="lazy" alt="A small green robot follows a black line around a track in a walled room, seen in 3D, with the beam of its distance sensor, its sensor readings on the left and the measured distance as a curve below">
   <p class="small">Pick up the running robot and put it elsewhere, or start with the Line follower template in the browser demo. The robot is one stiff body: it slides and climbs, but has no arms yet and does not tip over.</p>
+</section>
+
+<section id="tests" class="wide">
+  <div class="lead">
+    <h2>Say what it must do, and let it tune itself</h2>
+    <p>Write rules such as “always within 40 mm of the line”. Solder checks them on the simulated robot, in the app or on every push. It can also try a hundred settings of your code and keep the best one that passes.</p>
+  </div>
+  <img src="img/tests.png" width="1700" height="1000" loading="lazy" alt="The Tests tab after a search: both rules of a motor controller pass, a chart shows 103 tried settings getting better, and the values found are in the code above">
+  <p class="small">In this picture the average speed error fell from 7.41 to 4.29 rpm. The values are the best for the simulated robot, so try them on the real one too. Rust programs can be tested, but not tuned.</p>
 </section>
 
 <section id="signals" class="wide">
@@ -234,6 +244,7 @@
     <p>Edit, wire, simulate and measure over SSH. Every tool is also a command, so your CI can fail when a part would burn.</p>
     <pre tabindex="0"><code><b>$</b> solder-cli check
 <b>$</b> solder-cli simulate --seconds 5
+<b>$</b> solder-cli test
 <b>$</b> solder-cli scope --pins 32,33
 <b>$</b> solder-cli spice run amplifier.schem</code></pre>
   </div>
