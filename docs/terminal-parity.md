@@ -21,6 +21,8 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | SPICE code beside the drawing | Yes, values can be changed in it | Yes, values can be changed in it | `spice netlist` | |
 | State machines (`*.fsm`) | Drawing, details, code beside it, live state while simulating | As text; saving writes the code and names mistakes | `machine new`, `check`, `generate`, `draw` | Large |
 | The robot's world | Plan and 3D, both to build in; sensors' beams, the way driven | Alt+W: the same with keys and mouse; lines get their points from the file or an assistant | `world`, `simulate` | Small |
+| Robot tests (`tests.json`) | Tests tab | Alt+T | `test` | |
+| Finding the best values | Tests tab, with a chart of the tries; writes all values at once | Command list; moves the sliders, each is written by itself | `tune --write` | Small |
 | Your own parts (`parts/*.toml`) | Yes; **New part** makes a file with an example | Yes; you make the file yourself | `check`, `simulate` | Small |
 | Simulate a schematic | F5, and again after each change if wanted; sliders for values | F5 | `spice run` | |
 | Curves of a simulation | Cursors, Bode, FFT, measurements, probing by click, CSV | Cursors, Bode, measurements, CSV | `spice run --plot`, `--measure`, `--csv` | |

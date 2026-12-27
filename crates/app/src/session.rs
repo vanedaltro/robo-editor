@@ -37,6 +37,9 @@ pub enum Task {
     Tool(Action),
     /// Compiles the sketch for this computer into the given program, then runs it.
     Simulate(sim::Program),
+    /// The same, and then runs the robot's tests with it.
+    #[cfg(not(target_family = "wasm"))]
+    Test(PathBuf),
     /// Compiles for the debugger, then starts it.
     Debug(Box<Plan>),
     /// The same for the program of the simulator.
@@ -61,6 +64,8 @@ impl Task {
         match self {
             Task::Tool(a) => a.label(),
             Task::Simulate(_) => "Simulation build",
+            #[cfg(not(target_family = "wasm"))]
+            Task::Test(_) => "Test build",
             Task::Debug(_) | Task::DebugSimulated(_) => "Debug build",
             Task::Install(_) => "Installation",
             Task::Probe => "Measuring firmware installation",
@@ -262,6 +267,7 @@ const FRAME: Duration = Duration::from_millis(16);
 impl Workspace {
     /// Stops any job and closes the port, for example before leaving a project.
     pub fn end_sessions(&mut self) {
+        self.trials.forget();
         // First, because a simulation cannot end while a debugger holds it.
         self.debug.forget();
         let s = &mut self.session;
@@ -531,6 +537,8 @@ impl Workspace {
         let reconnect = std::mem::take(&mut self.session.reconnect);
         match (job.task, result) {
             (Task::Simulate(program), Some(true)) => self.launch(program, window, cx),
+            #[cfg(not(target_family = "wasm"))]
+            (Task::Test(program), Some(true)) => self.test_compiled(program, cx),
             (Task::Debug(plan), Some(true)) => self.launch_debugger(*plan, window, cx),
             (Task::DebugSimulated(plan), Some(true)) => self.launch_simulated_debugger(*plan, window, cx),
             (Task::Install(Next::Tool(action)), Some(true)) => self.start(action, window, cx),

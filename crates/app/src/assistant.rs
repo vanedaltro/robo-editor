@@ -277,6 +277,8 @@ fn what(tool: &Tool, a: &Value) -> String {
         "change_circuit" => match a["steps"].as_array().map_or(0, Vec::len) { 1 => "Change the circuit, 1 step".into(), n => format!("Change the circuit, {n} steps") },
         "change_world" => match a["steps"].as_array().map_or(0, Vec::len) { 1 => "Change the world, 1 step".into(), n => format!("Change the world, {n} steps") },
         "simulate" => format!("Simulate for {}", seconds()),
+        "test_robot" => a["only"].as_str().map_or("Test the robot".into(), |n| format!("Test: {}", brief(n))),
+        "tune_robot" => a["goal"].as_str().map_or("Search for better values".into(), |g| format!("Search for: {}", brief(g))),
         "capture_signals" => format!("Capture {} for {}", list("probes"), seconds()),
         "read_signals" => match a["decode"]["protocol"].as_str() { Some(p) => format!("Decode {}", brief(p)), None => "Measure signals".into() },
         _ => tool.title.into(),

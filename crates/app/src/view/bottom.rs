@@ -16,6 +16,7 @@ impl Workspace {
             BottomTab::Monitor => self.render_monitor(cx).into_any_element(),
             BottomTab::Plotter => self.render_plotter(cx).into_any_element(),
             BottomTab::Scope => self.render_scope(cx).into_any_element(),
+            BottomTab::Tests => self.render_trials(cx).into_any_element(),
             BottomTab::Debug => self.render_debugger(cx).into_any_element(),
         };
         let count = if problems.is_empty() { String::new() } else { format!(" ({})", problems.len()) };
@@ -25,6 +26,7 @@ impl Workspace {
             (BottomTab::Monitor, "Monitor".into()),
             (BottomTab::Plotter, "Plotter".into()),
             (BottomTab::Scope, "Scope".into()),
+            (BottomTab::Tests, "Tests".into()),
             (BottomTab::Debug, "Debug".into()),
         ];
         let tabs = tabs.into_iter().filter(|t| !DEMO || !matches!(t.0, BottomTab::Output | BottomTab::Debug));
@@ -122,6 +124,7 @@ impl Workspace {
                     cx.notify();
                 })))
             }
+            BottomTab::Tests => row.child(self.render_trial_tools(cx)),
             BottomTab::Debug => row.child(self.render_debug_buttons(cx)),
             BottomTab::Scope => row.child(self.render_scope_tools(cx)),
             BottomTab::Plotter => row

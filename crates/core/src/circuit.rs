@@ -511,13 +511,23 @@ impl Part {
                 _ => "EN".into(),
             };
         }
+        self.leg(t).into()
+    }
+
+    /// The name of a leg of a part that is neither a board nor a breadboard.
+    fn leg(&self, t: usize) -> &'static str {
         let legs = self.model().map_or(&[][..], |m| m.legs);
-        legs.get(t).copied().or(self.kind.spec().terminals.get(t).map(|t| t.0)).unwrap_or("").into()
+        legs.get(t).copied().or(self.kind.spec().terminals.get(t).map(|t| t.0)).unwrap_or("")
     }
 
     /// Finds a terminal by name, such as `G` or `AIN1`.
     pub fn terminal(&self, name: &str, board: &Board) -> Option<usize> {
-        (0..self.terminal_count(board)).find(|t| self.terminal_name(*t, board) == name)
+        let count = self.terminal_count(board);
+        if self.kind == Kind::Board || self.kind.columns().is_some() {
+            return (0..count).find(|t| self.terminal_name(*t, board) == name);
+        }
+        // The solver asks for every leg in every step, so without making a text for each.
+        (0..count).find(|t| self.leg(*t) == name)
     }
 
     /// Outline after rotation: left, top, right, bottom, in grid units.

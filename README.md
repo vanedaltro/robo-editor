@@ -33,6 +33,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
 - **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer.
 - **A world to drive in.** [Build a floor](docs/world.md) with walls, ramps, lines and lamps, in 2D or 3D. The simulated motors drive the robot through it, and its distance, line, light and motion sensors see what is around it.
+- **Tests for the robot.** Write ["always robot.line < 40"](docs/tests.md) and Solder checks it on every push. It can also try a hundred settings of your code and keep the best one that passes.
 - **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
 - **A full parts box.** Batteries, resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:
@@ -76,7 +77,7 @@ New to it? Choose **New schematic** and start from an example, such as the ampli
 
 ## Bring an assistant
 
-Claude Code, Codex, Cursor and VS Code connect over MCP. A built-in assistant works with your own OpenAI key. They read and write code, draw state machines, wire parts, build a world for the robot, simulate, and measure the result. In the desktop app you see each change before it happens, and none of them can touch a real board.
+Claude Code, Codex, Cursor and VS Code connect over MCP. A built-in assistant works with your own OpenAI key. They read and write code, draw state machines, wire parts, build a world for the robot, test and tune it, simulate, and measure the result. In the desktop app you see each change before it happens, and none of them can touch a real board.
 
 ```sh
 solder-cli ask "Wire an LED to GPIO4 and make it blink"
@@ -92,6 +93,8 @@ The terminal app has the editor, the circuit, the robot's world, schematics, sta
 ```sh
 solder-cli check                      # fails on wiring mistakes
 solder-cli simulate --seconds 5       # fails if a part burns out
+solder-cli test                       # fails if the robot breaks a rule
+solder-cli tune --write               # finds the best values and writes them
 solder-cli scope --pins 21,22 --decode i2c
 solder-cli spice run amplifier.schem  # simulates a schematic
 solder-cli machine generate door.fsm  # writes the C++ or C of a state machine
@@ -148,7 +151,7 @@ If PlatformIO is missing, Solder offers to install it. ESP-IDF projects build an
 Solder is young, so here is what has been tried and what has not:
 
 - **Tried:** both apps and the simulator on macOS. On one real ESP32, from the terminal: the instrument, live pins and chip reading.
-- **New and little used:** schematics, state machines and the robot's world. Their desktop editors were tried in the browser build, not yet in the real window, and the code of a state machine not yet on a board.
+- **New and little used:** schematics, state machines, the robot's world, and robot tests. Their desktop editors were tried in the browser build, not yet in the real window, and the code of a state machine not yet on a board.
 - **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3, and wired to another board.
 - **The browser demo** was tried in Chromium on macOS only.
 - **Linux and Windows:** the tests run there on every change, and each download is installed, opened and simulated with. Nobody has worked with them for longer, or uploaded to a real board from there.

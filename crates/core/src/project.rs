@@ -2,6 +2,7 @@
 
 use crate::board::{self, Board, Led};
 use crate::circuit::Circuit;
+use crate::trial::Suite;
 use crate::world::Scene;
 use crate::disk as fs;
 use crate::syntax::Language;
@@ -494,6 +495,15 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
     let circuit = Circuit::starter(template, board);
     if let Some(scene) = Scene::starter(template, &circuit) {
         files.push((Scene::FILE, scene.to_text()));
+    }
+    if matches!(template, Template::LineFollower | Template::MotorPid) {
+        let params = crate::tune::find(Path::new(""), &template.main_source(board));
+        let mut suite = Suite::first(&circuit, template == Template::LineFollower, &params);
+        if let Some(t) = suite.tune.as_mut().filter(|_| template == Template::MotorPid) {
+            // The speed that is asked for is no setting to improve.
+            t.values = ["kp", "ki", "kd"].map(String::from).to_vec();
+        }
+        files.push((Suite::FILE, suite.to_text()));
     }
     files.push((Circuit::FILE, serde_json::to_string_pretty(&circuit)? + "\n"));
     files.push((SETTINGS, serde_json::to_string_pretty(&settings)? + "\n"));

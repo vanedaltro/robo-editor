@@ -66,6 +66,9 @@ pub fn problems(report: &Report, compiler: &[Diagnostic], circuit: Option<&Circu
             Ok(None) => {}
             Err(e) => out.push(Problem { severity: Severity::Error, message: format!("{e:#}"), at: here, part: None }),
         }
+        if let Err(e) = solder_core::trial::check(&project.root, c, world::of(project, c).ok().flatten().as_ref()) {
+            out.push(Problem { severity: Severity::Error, message: e, at: Some((project.root.join(solder_core::trial::Suite::FILE), 0, 0)), part: None });
+        }
     }
     out.extend(Shelf::of(&project.root).mistakes().into_iter().map(|(id, line, message)| {
         Problem { severity: Severity::Error, message, at: Some((project.root.join(own::path(&id)), line as u32, 0)), part: None }

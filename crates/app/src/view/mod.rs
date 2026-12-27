@@ -12,6 +12,7 @@ mod plugged;
 mod machine;
 mod schematic;
 mod scope;
+mod trial;
 mod welcome;
 
 pub use schematic::Palette;

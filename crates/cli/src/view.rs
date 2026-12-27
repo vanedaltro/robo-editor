@@ -295,6 +295,7 @@ fn follow(app: &mut App, session: &mut Session) -> Result<(), Error> {
 fn title(app: &App) -> Node {
     let state = match (&app.job, &app.link) {
         _ if app.desk.run.is_some() => span(app.simulation_progress().unwrap_or_default(), YELLOW),
+        _ if app.trials.is_some() => span(app.trials.as_ref().map(|t| t.label.clone()).unwrap_or_default(), YELLOW),
         (Some(j), _) => span(
             format!("{}{}...", j.label, j.progress.map(|p| format!(" {p}%")).unwrap_or_default()),
             YELLOW,

@@ -70,7 +70,7 @@ pub fn inside(relative: &str) -> Result<PathBuf> {
 /// programs run during a build is left to the user.
 pub fn writable(s: &Session, relative: &str) -> Result<PathBuf> {
     let path = inside(relative)?;
-    if path == Path::new(crate::circuit::Circuit::FILE) || path == Path::new(crate::world::Scene::FILE) || own::id_of(&path).is_some() {
+    if path == Path::new(crate::circuit::Circuit::FILE) || path == Path::new(crate::world::Scene::FILE) || path == Path::new(crate::trial::Suite::FILE) || own::id_of(&path).is_some() {
         return Ok(path);
     }
     let name = folded(&path.file_name().unwrap_or_default().to_string_lossy());
@@ -367,6 +367,9 @@ fn whole_part(path: &Path, text: &str) -> Result<()> {
             },
         };
         bail!("Nothing was changed, because the state machine has a mistake. {why} machine_format explains the file.");
+    }
+    if path == Path::new(crate::trial::Suite::FILE) {
+        return crate::trial::Suite::from_text(text).map(drop).map_err(|e| anyhow::anyhow!("Nothing was changed. {e} test_format explains the file."));
     }
     let Some((line, why)) = own::id_of(path).and_then(|id| own::mistake(&id, text)) else { return Ok(()) };
     bail!("Nothing was changed, because Solder could not use this part. Line {}: {why}. part_format explains the file.", line + 1);

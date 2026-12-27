@@ -9,10 +9,28 @@ use crate::diagnostics::Diagnostic;
 use crate::i2c::Bus;
 use crate::pins::Severity;
 use crate::sketch::Vm;
+use crate::tune::Param;
 
 /// The code of a project that `compile` has found good, by file name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program(Vec<(String, String)>);
+
+impl Program {
+    /// The same with other values for what the code marks with `@tune`.
+    pub fn with(&self, params: &[Param], values: &[f64]) -> Self {
+        let mut new = self.clone();
+        for (p, v) in params.iter().zip(values) {
+            // The files go by their names inside the project, and the values by whole paths.
+            for (_, text) in new.0.iter_mut().filter(|f| p.path.ends_with(&f.0)) {
+                if let Some((range, to)) = crate::tune::write_back(text, &p.name, p.line, *v) {
+                    text.replace_range(range, &to);
+                    break;
+                }
+            }
+        }
+        new
+    }
+}
 
 /// Checks the code of a project, and returns the mistakes in it.
 pub fn compile(project: &Project) -> Result<Program, Vec<Diagnostic>> {
@@ -52,6 +70,8 @@ pub(super) struct Runner {
     /// Real time that has passed and is not simulated yet.
     owed: Duration,
     ticks: u32,
+    /// Steps from one frame to the next.
+    pub each: u32,
     /// When this run of the sketch began, in ticks.
     begun: u32,
     fresh: bool,
@@ -73,6 +93,7 @@ impl Runner {
             sensed: engine::Sensed::default(),
             owed: Duration::ZERO,
             ticks: 0,
+            each: 3,
             begun: 0,
             fresh: true,
             on_event: Box::new(on_event),
@@ -113,7 +134,7 @@ impl Runner {
         }
     }
 
-    fn tick(&mut self, shared: &mut Shared) {
+    pub fn tick(&mut self, shared: &mut Shared) {
         let restart = std::mem::take(&mut shared.restart);
         if restart {
             self.say(Event::Line("Simulated board restarted.".into()));
@@ -176,7 +197,7 @@ impl Runner {
         self.pins.moved.extend(&self.turned);
         self.pins.moved.extend(sensed.encoders.iter().filter(|e| e.2 != 0).flat_map(|e| [e.0, e.1]));
         self.sensed = sensed;
-        if self.ticks.is_multiple_of(3) {
+        if self.ticks.is_multiple_of(self.each) {
             frame.pins = frame.gpio.keys().map(|g| (*g, self.pins.activity(*g, self.levels.get(g) == Some(&true)))).collect();
             self.pins.moved.clear();
             self.say(Event::Frame(frame));

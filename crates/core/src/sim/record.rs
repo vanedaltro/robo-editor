@@ -22,7 +22,6 @@ pub(super) enum State {
 
 impl State {
     /// `high` is what the sketch reads from an input.
-    #[cfg(any(target_family = "wasm", test))]
     pub fn of(pin: Pin, high: bool) -> Self {
         match pin {
             Pin::Drive { duty, hz } if duty > 0. && duty < 1. => Self::Pwm { duty, hz },
@@ -171,7 +170,6 @@ impl Recorder {
 
     /// Notes what the pins did until `until`, in order, for the next `feed`. A `fresh`
     /// report begins a recording and has the state of every pin first.
-    #[cfg(any(target_family = "wasm", test))]
     pub fn take(&mut self, until: Ns, fresh: bool, changes: Vec<(Ns, u8, State)>) {
         self.reports.lock().unwrap().push(Report { number: self.number, until, fresh, changes });
     }

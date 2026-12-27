@@ -86,19 +86,21 @@ impl System {
                 }
                 self.i.swap(k, p);
             }
-            for r in k + 1..n {
+            // As slices, because this is where a simulation spends its time.
+            let (above, below) = self.g.split_at_mut((k + 1) * n);
+            let pivot = &above[k * n + k..];
+            for (r, row) in below.chunks_exact_mut(n).enumerate() {
+                let row = &mut row[k..];
                 // Most entries are zero, and dividing is slow.
-                if self.g[r * n + k] != 0. {
-                    let f = self.g[r * n + k] / self.g[k * n + k];
-                    for c in k..n {
-                        self.g[r * n + c] -= f * self.g[k * n + c];
-                    }
-                    self.i[r] -= f * self.i[k];
+                if row[0] != 0. {
+                    let f = row[0] / pivot[0];
+                    row.iter_mut().zip(pivot).for_each(|(a, b)| *a -= f * b);
+                    self.i[k + 1 + r] -= f * self.i[k];
                 }
             }
         }
         for k in (0..n).rev() {
-            let s: f64 = (k + 1..n).map(|c| self.g[k * n + c] * self.i[c]).sum();
+            let s: f64 = self.g[k * n + k + 1..(k + 1) * n].iter().zip(&self.i[k + 1..]).map(|(g, i)| g * i).sum();
             self.i[k] = (self.i[k] - s) / self.g[k * n + k];
         }
         true

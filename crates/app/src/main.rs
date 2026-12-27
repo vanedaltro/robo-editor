@@ -24,6 +24,7 @@ mod schematic;
 mod scope;
 mod session;
 mod theme;
+mod trial;
 mod view;
 #[cfg(target_family = "wasm")]
 mod web;

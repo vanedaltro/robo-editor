@@ -339,7 +339,16 @@ impl Workspace {
             source: "Part",
             part: None,
         });
-        faults.chain(files).chain(self.bench.alerts.iter().map(|a| make(a.0, Severity::Error, &a.1, "Simulation"))).collect()
+        let tests = self.trials.suite.as_ref().and_then(|s| s.as_ref().err()).map(|why| Problem {
+            path: p.root.join(solder_core::trial::Suite::FILE),
+            line: 0,
+            column: 0,
+            severity: Severity::Error,
+            message: why.clone().into(),
+            source: "Tests",
+            part: None,
+        });
+        faults.chain(files).chain(tests).chain(self.bench.alerts.iter().map(|a| make(a.0, Severity::Error, &a.1, "Simulation"))).collect()
     }
 
     /// Takes over parts whose files have changed, also into a running simulation.
