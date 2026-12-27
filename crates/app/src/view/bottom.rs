@@ -128,6 +128,7 @@ impl Workspace {
             BottomTab::Debug => row.child(self.render_debug_buttons(cx)),
             BottomTab::Scope => row.child(self.render_scope_tools(cx)),
             BottomTab::Plotter => row
+                .child(self.render_reality_tools(cx))
                 .child(pause)
                 .child(
                     tool("export", IconName::Download, "Export as CSV")

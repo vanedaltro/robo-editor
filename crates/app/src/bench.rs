@@ -38,6 +38,9 @@ pub struct Inspector {
     pub input: Option<Entity<InputState>>,
     /// One for each of the part's dials.
     pub sliders: Vec<Entity<SliderState>>,
+    /// In place of the sliders, for numbers from a data sheet, and which of them is not usable.
+    pub fields: Vec<Entity<InputState>>,
+    pub wrong: std::collections::BTreeSet<usize>,
     /// The typed text is not a usable value.
     pub invalid: bool,
     _changes: Vec<Subscription>,
@@ -554,9 +557,29 @@ impl Workspace {
         self.bench.inspector = None;
         cx.notify();
         let Some(part) = id.and_then(|id| self.bench.circuit.part(id)).cloned() else { return };
-        let mut inspector = Inspector { part: part.id, input: None, sliders: Vec::new(), invalid: false, _changes: Vec::new() };
+        let mut inspector = Inspector { part: part.id, input: None, sliders: Vec::new(), fields: Vec::new(), wrong: Default::default(), invalid: false, _changes: Vec::new() };
         for (ix, (v, now)) in part.dials().into_iter().enumerate() {
             let id = part.id;
+            if solder_core::motor::is_dc(part.kind) {
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(format_value((now * 1000.).round() / 1000.)));
+                inspector._changes.push(cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
+                    let InputEvent::Change = event else { return };
+                    let value = parse_value(&input.read(cx).value()).filter(|x| (v.min..=v.max).contains(x));
+                    if let Some(i) = &mut this.bench.inspector {
+                        if value.is_some() { i.wrong.remove(&ix) } else { i.wrong.insert(ix) };
+                    }
+                    if let Some(x) = value {
+                        this.edit_circuit(window, cx, |c| {
+                            if let Some(p) = c.part_mut(id) {
+                                p.set_dial(ix, x);
+                            }
+                        });
+                    }
+                    cx.notify();
+                }));
+                inspector.fields.push(input);
+                continue;
+            }
             let slider = cx.new(|_| {
                 SliderState::new().min(v.min as f32).max(v.max as f32).step(v.step() as f32).default_value(now as f32)
             });

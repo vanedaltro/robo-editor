@@ -1322,3 +1322,38 @@ fn parts_break_with_a_key_and_are_mended_with_another() {
     b.wait(10, |a| rpm(a) > 60.);
     assert!(b.app.sheet.mishaps.is_empty() && !b.app.circuit_dirty());
 }
+
+#[test]
+fn a_kept_plot_brings_the_motors_in_line() {
+    let mut b = Bench::sized(Template::MotorPid, 140, 40);
+    b.app.keep_measured();
+    let said = b.app.status.clone().unwrap().0;
+    assert!(b.app.measured.is_none() && said.contains("no curves yet"), "{said}");
+    // The same program with a slower motor stands in for the real board.
+    let project = b.app.project.clone();
+    let motor = |c: &solder_core::circuit::Circuit| c.parts.iter().find(|p| solder_core::motor::is_dc(p.kind)).unwrap().clone();
+    let ours = b.app.circuit.clone().unwrap();
+    let id = motor(&ours).id;
+    let bench = solder_core::trial::Bench::quickly(&project, ours.clone(), None).unwrap();
+    let mut slow = ours.clone();
+    solder_core::reality::apply(&mut slow, &[id], &[150., 1.5, 500. / 7., 0.1]);
+    let real = solder_core::reality::simulate(&bench, &slow, 1., &|| false).unwrap().unwrap();
+    for (t, v) in &real.curves.iter().find(|c| c.name == "rpm").unwrap().points {
+        b.app.telemetry.push_line(*t, &format!("rpm:{v}"));
+    }
+    for (t, v) in &real.curves.iter().find(|c| c.name == "power").unwrap().points {
+        b.app.telemetry.push_line(*t, &format!("power:{v}"));
+    }
+    b.app.keep_measured();
+    assert!(project.root.join("measured.csv").exists() && b.app.measured.is_some());
+    b.app.keep_measured();
+    assert!(project.root.join("measured.old.csv").exists(), "the one before is kept");
+    b.app.matched(Ok(solder_core::reality::Found {
+        before: solder_core::reality::Gap { curves: vec![("rpm".into(), 0.4)], shift: 0. },
+        after: solder_core::reality::Gap { curves: vec![("rpm".into(), 0.02)], shift: 0. },
+        motors: vec![id], values: [150., 1.5, 500. / 7., 0.1],
+        changes: vec![("Speed at 6 V", "rpm", 200., 150.)], silent: Vec::new(),
+    }));
+    assert_eq!(motor(b.app.circuit.as_ref().unwrap()).dials()[0].1, 150.);
+    assert!(b.app.circuit_dirty(), "saving is up to the person");
+}

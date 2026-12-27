@@ -284,7 +284,7 @@ impl App {
     // ---- Edits ----
 
     /// Applies an undoable change.
-    fn edit_circuit(&mut self, change: impl FnOnce(&mut Circuit)) {
+    pub fn edit_circuit(&mut self, change: impl FnOnce(&mut Circuit)) {
         let Some(c) = &mut self.circuit else { return };
         let before = c.clone();
         change(c);

@@ -268,6 +268,7 @@ impl Workspace {
     /// Stops any job and closes the port, for example before leaving a project.
     pub fn end_sessions(&mut self) {
         self.trials.forget();
+        self.reality.forget();
         // First, because a simulation cannot end while a debugger holds it.
         self.debug.forget();
         let s = &mut self.session;

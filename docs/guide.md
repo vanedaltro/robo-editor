@@ -143,6 +143,7 @@ The same tools work in scripts and CI:
 | `solder-cli check` | Wiring and pin mistakes. Fails if there is an error |
 | `solder-cli build`, `solder-cli upload` | Use the project's own build tool. Ctrl+C stops it |
 | `solder-cli monitor` | Serial output; typed lines are sent |
+| `solder-cli compare` | Say how far the simulation is from [what the real board did](#compare-with-the-real-robot). `--match` finds the motors that fit |
 | `solder-cli simulate --seconds 5` | Run the program, then show each part, what a display shows and where the robot drove. Fails on a crash or an overloaded part. `--break "stuck motor3"` [breaks something](#break-it-on-purpose) |
 | `solder-cli test` | Run [the robot's tests](tests.md). Fails if one does. `--new` makes a first `tests.json` |
 | `solder-cli tune` | Find the best `@tune` values that pass all tests. `--write` puts them into the code |
@@ -301,6 +302,36 @@ Works: GPIO and its interrupts, delays and time, PWM (LEDC), ADC, UART0, USB ser
 - SPI, I2C, RMT, hardware timers, sleep, WiFi, Bluetooth, embassy, esp-alloc and defmt are not simulated, so Rust programs cannot use the display and motion sensor. Solder names what is missing.
 - `build.rs` is not run, and your own panic handler is replaced by one that shows the message.
 - Speed and memory are those of your computer, and `usize` has 64 bits.
+
+### Motors like yours
+
+A DC motor in the simulator starts as a common yellow gear motor. Yours may be faster, stronger or slower to start. Select it in the circuit to set four numbers, which a shop page or data sheet often has: the speed at 6 V, the stall current at 6 V, the no-load current, and the spin-up time, in which it reaches 63 % of its speed. A motor with an encoder also has the steps of the encoder in one turn. They count for the robot in [its world](world.md) too.
+
+### Compare with the real robot
+
+You need not know these numbers. Solder can find them from what your robot really did:
+
+1. Let your program print what it does, such as `rpm:118,power:180`, and connect the board. The curves appear in the **Plotter**.
+2. Press **Keep as measured**. The curves go into `measured.csv` in the project.
+3. Simulate the same program. The measured curves are drawn dashed behind the simulated ones.
+4. Press **Match motors**. Solder simulates your program some two hundred times with other motors and shows which one does what yours did. **Use these motors** puts it into the circuit, and undo takes it back.
+
+| Where | How |
+| --- | --- |
+| Terminal app | **Keep the plot as measured** and **Match the motors** in the command list, Ctrl+P |
+| Command | `solder-cli monitor --record measured.csv`, then `solder-cli compare`, and `compare --match --write` for the motors |
+| In a script | `solder-cli compare --within 10` fails if the two are more than 10 % apart |
+
+`measured.csv` can come from another tool too: the time in the first column and a name above each other one (`time_ms,rpm,power`).
+
+Good to know:
+
+- Record from the moment the board starts, with the same code. A motor that starts, stops and changes speed tells more than one that runs evenly.
+- Curves count by how far apart they usually are, as a share of how far the real one goes up and down. Curves that stay the same, such as a fixed target, do not count.
+- One recording rarely shows everything. A motor that turns freely says little about its stall current, for example. Solder then leaves that number alone and says so.
+- All DC motors of the circuit are taken to be alike. What you sent over serial while recording is not repeated.
+- It needs the quick simulator, so it works for Arduino sketches that its interpreter knows, and looks at the first 30 seconds.
+- So far this was tried with recordings made by the simulator itself, not with a real motor.
 
 ### Break it on purpose
 
@@ -786,6 +817,7 @@ The mouse chooses, moves parts, scrolls and zooms.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
   - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
+  - `motor.rs` is the DC motor, and `reality.rs` compares the simulation with a recording and finds the motors that match.
   - `mishap.rs` has what breaks on purpose: the words for it, and `Wear`, which changes the circuit while it runs.
   - `machine.rs` has state machines: `machine/write.rs` makes the code, `machine/check.rs` finds mistakes, `machine/draw.rs` knows where lines and boxes are, and `machine/files.rs` keeps the code beside the file. The app's editor is `machine.rs` and `view/machine.rs` in `crates/app`.
   - `world.rs` has [the robot's world](world.md): `world/scene.rs` is the file, `world/mechanics.rs` what moves the robot, `world/sense.rs` what sensors notice, `world/place.rs` ties these to a circuit engine, `world/edit.rs` is editing with undo, `world/draw.rs` makes the pictures without a graphics card, and `world/story.rs` tells a run in words. The apps' views are `arena.rs` and `view/arena.rs` in `crates/app`, and `world.rs` in `crates/cli`.

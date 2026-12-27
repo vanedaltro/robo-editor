@@ -6,6 +6,7 @@ use crate::check::{Pads, pads};
 use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
 use crate::engine::{Engine, Frame, PartState, Pin, Reading, Sensed};
 use crate::mishap::Mishap;
+use crate::motor::{self, Motor as Brushed};
 use crate::lcd;
 use crate::logic::Logic;
 use crate::own::{self, Formula, Own, Shown, What};
@@ -17,12 +18,6 @@ use std::sync::Arc;
 const VT: f64 = 0.02585;
 const GMIN: f64 = 1e-9;
 const NONE: usize = usize::MAX;
-/// Rising edges per output shaft turn, as in the motor template.
-const COUNTS: f64 = 330.;
-/// Back-EMF in volts per rpm, and winding resistance, of a common 6 V gear motor.
-const KE: f64 = 6. / 210.;
-const MOTOR_OHMS: f64 = 4.;
-const MOTOR_HENRY: f64 = 0.002;
 
 struct System {
     n: usize,
@@ -463,6 +458,8 @@ pub struct World {
     /// Motors that a world turns, in rpm, and what sensors notice there.
     shafts: HashMap<u32, f64>,
     senses: HashMap<u32, Sense>,
+    /// How each brushed motor is built.
+    motors: HashMap<u32, Brushed>,
     /// Batteries with the charge they have left, and motors that something holds.
     weak: HashMap<u32, f64>,
     stuck: std::collections::HashSet<u32>,
@@ -508,6 +505,7 @@ impl World {
             pressed: Default::default(),
             shafts: HashMap::new(),
             senses: HashMap::new(),
+            motors: HashMap::new(),
             weak: HashMap::new(),
             stuck: Default::default(),
             probes: Vec::new(),
@@ -571,6 +569,7 @@ impl World {
         self.circuit = circuit;
         self.notice();
         let of = |kind| self.circuit.parts.iter().filter(move |p| p.kind == kind);
+        self.motors = self.circuit.parts.iter().filter(|p| motor::is_dc(p.kind)).map(|p| (p.id, Brushed::of(p))).collect();
         self.has_motor = of(Kind::DcMotor).chain(of(Kind::EncoderMotor)).next().is_some();
         self.resistors = of(Kind::Resistor).map(|p| (self.n(p, "1"), self.n(p, "2"))).collect();
         self.escs = of(Kind::Esc).map(|p| (p.id, [self.n(p, "U"), self.n(p, "V"), self.n(p, "W")])).collect();
@@ -769,10 +768,11 @@ impl World {
     /// A motor as (volts, ohms) over a stretch of `h` seconds: back-EMF and
     /// winding resistance, plus the inductance as a backward Euler step.
     fn motor(&self, id: u32, h: Option<f64>) -> (f64, f64) {
-        let back = KE * self.states.get(&id).map_or(0., |s| s.rpm as f64);
-        let Some(h) = h else { return (back, MOTOR_OHMS) };
+        let m = self.motors.get(&id).copied().unwrap_or_default();
+        let back = m.volts_per_rpm * self.states.get(&id).map_or(0., |s| s.rpm as f64);
+        let Some(h) = h else { return (back, m.ohms) };
         let i = self.windings.get(&id).copied().unwrap_or(0.);
-        (back - MOTOR_HENRY / h * i, MOTOR_OHMS + MOTOR_HENRY / h)
+        (back - m.henry / h * i, m.ohms + m.henry / h)
     }
 
     /// Everything except the GPIO drivers. Returns the elements and the node count,
@@ -1307,8 +1307,9 @@ impl World {
             // Between periods the current closes in on its steady value by a known
             // factor, so jump there. A current that stopped within the period is steady.
             if let Some(t) = period {
-                let step = 1. - (1. + MOTOR_OHMS * t / MOTOR_HENRY).recip();
                 for (id, end) in &mut self.windings {
+                    let m = self.motors.get(id).copied().unwrap_or_default();
+                    let step = 1. - (1. + m.ohms * t / m.henry).recip();
                     let start = first.get(id).copied().unwrap_or(0.);
                     let steady = start + (*end - start) / step;
                     if end.abs() > 1e-3 && steady * *end > 0. {
@@ -1433,16 +1434,17 @@ impl World {
             Kind::Battery => s.volts = across(self, "+", "-") as f32,
             Kind::DcMotor | Kind::EncoderMotor => {
                 s.volts = if p.kind == Kind::DcMotor { across(self, "+", "-") } else { across(self, "M+", "M-") } as f32;
-                // Torque in rpm it could sustain, less friction worth 10 rpm.
-                let drive = amps * MOTOR_OHMS / KE;
+                // Torque in rpm it could sustain, less friction.
+                let m = self.motors.get(&p.id).copied().unwrap_or_default();
+                let (drive, drag) = (m.holds(amps), m.holds(m.idle));
                 let rpm = s.rpm as f64;
-                let friction = if rpm.abs() > 0.5 { 10. * rpm.signum() } else { drive.clamp(-10., 10.) };
-                let next = rpm + (drive - friction) * dt / 0.1;
+                let friction = if rpm.abs() > 0.5 { drag * rpm.signum() } else { drive.clamp(-drag, drag) };
+                let next = rpm + (drive - friction) * dt / m.spin_up;
                 s.rpm = match self.shafts.get(&p.id) {
                     _ if self.stuck.contains(&p.id) => 0.,
                     // The wheel on it has its own weight and friction.
                     Some(given) => *given,
-                    None if rpm != 0. && next.signum() != rpm.signum() && drive.abs() < 10. => 0.,
+                    None if rpm != 0. && next.signum() != rpm.signum() && drive.abs() < drag => 0.,
                     None => next,
                 } as f32;
                 s.angle = (s.angle + s.rpm * 6. * dt as f32).rem_euclid(360.);
@@ -1450,7 +1452,7 @@ impl World {
                     frame.alerts.push((p.id, format!("{:.0} V is too much for this 6 V motor.", s.volts.abs())));
                 }
                 if p.kind == Kind::EncoderMotor && across(self, "VCC", "GND") > 2.5 {
-                    let total = self.fraction.get(&p.id).copied().unwrap_or(0.) + s.rpm as f64 / 60. * COUNTS * dt;
+                    let total = self.fraction.get(&p.id).copied().unwrap_or(0.) + s.rpm as f64 / 60. * m.counts * dt;
                     self.fraction.insert(p.id, total.fract());
                     if let (Some(a), Some(b)) = (self.gpio_at(self.n(p, "A")), self.gpio_at(self.n(p, "B")))
                         && total.trunc() != 0.

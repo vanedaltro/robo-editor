@@ -213,7 +213,7 @@ pub fn wire_ink(color: usize) -> Color {
 
 pub const WIRE_NAMES: [&str; WIRE_COLORS.len()] = ["red", "black", "yellow", "blue", "green", "orange", "violet"];
 
-fn mix(a: Color, b: Color, share: f32) -> Color {
+pub fn mix(a: Color, b: Color, share: f32) -> Color {
     let (Color::Rgb(r, g, b1), Color::Rgb(x, y, z)) = (a, b) else { return a };
     let m = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * share.clamp(0., 1.)) as u8;
     Color::Rgb(m(r, x), m(g, y), m(b1, z))

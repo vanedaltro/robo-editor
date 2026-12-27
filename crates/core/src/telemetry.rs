@@ -61,6 +61,8 @@ pub struct Channel {
 
 pub struct Telemetry {
     pub channels: Vec<Channel>,
+    /// When the first value came, which may be gone from the channels by now.
+    pub first: Option<f64>,
     capacity: usize,
 }
 
@@ -68,12 +70,15 @@ const MAX_CHANNELS: usize = 12;
 
 impl Telemetry {
     pub fn new(capacity: usize) -> Self {
-        Self { channels: Vec::new(), capacity }
+        Self { channels: Vec::new(), first: None, capacity }
     }
 
     /// Returns whether the line held any data.
     pub fn push_line(&mut self, time: f64, line: &str) -> bool {
         let values = parse(line);
+        if !values.is_empty() {
+            self.first.get_or_insert(time);
+        }
         for (name, v) in &values {
             let ix = match self.channels.iter().position(|c| c.name == *name) {
                 Some(ix) => ix,
@@ -98,6 +103,7 @@ impl Telemetry {
 
     pub fn clear(&mut self) {
         self.channels.clear();
+        self.first = None;
     }
 
     pub fn latest_time(&self) -> f64 {

@@ -21,6 +21,7 @@ mod panel;
 mod picker;
 mod projects;
 mod schematic;
+mod reality;
 mod scope;
 mod spice;
 mod screens;
@@ -97,6 +98,26 @@ enum Command {
         port: Option<String>,
         #[arg(long, default_value_t = 115200)]
         baud: u32,
+        /// Also write the values it prints, such as rpm:120, to this new file, for `compare`
+        #[arg(long, value_name = "FILE")]
+        record: Option<PathBuf>,
+    },
+    /// Say how far the simulation is from what the real board printed, in measured.csv
+    Compare {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Another recording
+        #[arg(long, value_name = "FILE")]
+        with: Option<PathBuf>,
+        /// Find DC motors that bring the two together
+        #[arg(long = "match")]
+        matches: bool,
+        /// Write these motors into circuit.json
+        #[arg(long, requires = "matches")]
+        write: bool,
+        /// Fail if they are further apart than this many percent
+        #[arg(long, value_name = "PERCENT")]
+        within: Option<f64>,
     },
     /// Run the sketch on a simulated ESP32 wired as in circuit.json
     Simulate {
@@ -239,7 +260,8 @@ fn run(args: Args) -> Result<bool> {
         Command::Check { folder } => batch::check(&open(folder)?),
         Command::Build { folder } => batch::build(&open(folder)?, Action::Build, None),
         Command::Upload { folder, port } => batch::build(&open(folder)?, Action::Upload, Some(find_port(port)?)),
-        Command::Monitor { port, baud } => batch::monitor(&find_port(port)?, baud),
+        Command::Monitor { port, baud, record } => batch::monitor(&find_port(port)?, baud, record.as_deref()),
+        Command::Compare { folder, with, matches, write, within } => reality::run(&open(folder)?, with, matches, write, within),
         Command::Simulate { folder, seconds, breaks } => batch::simulate(&open(folder)?, seconds, &breaks),
         Command::Debug { folder, breaks, probe, simulate } => debug::run(&open(folder)?, &breaks, probe.as_deref(), simulate),
         Command::World { folder, new } => world::run(&open(folder)?, new),

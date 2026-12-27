@@ -36,7 +36,7 @@ fn a_robot_reaches_the_speed_that_its_torque_and_friction_allow() {
     let s = Scene { things: Vec::new(), floor: scene::Floor { width: 90_000., ..Scene::of(&circuit(&[])).floor }, ..Scene::of(&circuit(&[])) };
     let mut m = Rover::new(&s);
     let torque = 0.08;
-    let run = (0..100).map(|_| m.step(&[(1, Drive::Torque(torque)), (2, Drive::Torque(torque))], 0.01)).last().unwrap();
+    let run = (0..100).map(|_| m.step(&[(1, Drive::Torque(torque, crate::motor::Motor::default().rotor())), (2, Drive::Torque(torque, crate::motor::Motor::default().rotor()))], 0.01)).last().unwrap();
     // By hand: both rotors, and the mass of the robot at the radius of its wheels.
     let (r, mass) = (0.0325, 0.6);
     let load = mass * mechanics::GRAVITY / 2.;
@@ -64,7 +64,7 @@ fn wheels_steer_grip_and_slide() {
     let mut ice = s.clone();
     ice.robot.grip = 0.02;
     let mut m = Rover::new(&ice);
-    let run = (0..50).map(|_| m.step(&[(1, Drive::Torque(0.3)), (2, Drive::Torque(0.3))], 0.01)).last().unwrap();
+    let run = (0..50).map(|_| m.step(&[(1, Drive::Torque(0.3, crate::motor::Motor::default().rotor())), (2, Drive::Torque(0.3, crate::motor::Motor::default().rotor()))], 0.01)).last().unwrap();
     near(run.speed.0, 0.02 * mechanics::GRAVITY * 0.5, 0.02);
     assert!(run.slips == [true, true] && run.shafts[0].speed > 30.);
 }
@@ -82,7 +82,7 @@ fn walls_stop_a_robot_and_it_does_not_go_through() {
                 let mut m = Rover::new(&s);
                 let mut touched = false;
                 for _ in 0..400 {
-                    let run = m.step(&[(1, Drive::Torque(0.1)), (2, Drive::Torque(0.1))], 0.01);
+                    let run = m.step(&[(1, Drive::Torque(0.1, crate::motor::Motor::default().rotor())), (2, Drive::Torque(0.1, crate::motor::Motor::default().rotor()))], 0.01);
                     touched |= run.touches;
                     let at = run.robot.at;
                     assert!(at.x.is_finite() && (0. ..2.).contains(&at.x) && (0. ..1.5).contains(&at.y), "{round} {heading} {n}: {at:?}");

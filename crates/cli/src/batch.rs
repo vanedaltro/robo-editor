@@ -258,7 +258,8 @@ fn forward_typing(tx: mpsc::Sender<Event>) {
     });
 }
 
-pub fn monitor(port: &str, baud: u32) -> Result<bool> {
+pub fn monitor(port: &str, baud: u32, record: Option<&Path>) -> Result<bool> {
+    let mut recorder = record.map(crate::reality::Recorder::new).transpose()?;
     let (tx, rx) = mpsc::channel();
     forward_typing(tx.clone());
     let link = Link::open(port, baud, move |e| drop(tx.send(Event::Serial(e))));
@@ -267,6 +268,9 @@ pub fn monitor(port: &str, baud: u32) -> Result<bool> {
             Event::Serial(serial::Event::Connected) => eprintln!("Connected to {port} at {baud} baud. Ctrl+C ends."),
             Event::Serial(serial::Event::Line(l)) => {
                 println!("{l}");
+                if let Some(r) = &mut recorder {
+                    r.line(&l)?;
+                }
                 if let Some(hint) = diagnostics::explain(&l) {
                     eprintln!("  -> {hint}");
                 }

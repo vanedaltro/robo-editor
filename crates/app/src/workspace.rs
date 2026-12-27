@@ -153,6 +153,7 @@ pub struct Workspace {
     /// It is the robot's world then, and not the circuit itself.
     pub show_world: bool,
     pub trials: crate::trial::Trials,
+    pub reality: crate::reality::Reality,
     pub arena: Entity<Arena>,
     /// world.json as last read or written.
     pub world_on_disk: Option<String>,
@@ -222,6 +223,7 @@ impl Workspace {
             show_circuit: false,
             show_world: false,
             trials: Default::default(),
+            reality: Default::default(),
             arena,
             world_on_disk: None,
             palette: None,
@@ -287,6 +289,7 @@ impl Workspace {
         self.load_circuit(window, cx);
         self.load_world(window, cx);
         self.load_trials();
+        self.load_measured();
         self.refresh_tree(cx);
         self.start_language(window, cx);
         if let Some(main) = main {
@@ -408,6 +411,7 @@ impl Workspace {
     /// Picks up edits made by other programs. Files with unsaved changes stay as they are.
     pub fn sync_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_trials();
+        self.load_measured();
         if self.project.is_some() && self.circuit_changed_on_disk() {
             self.adopt_circuit(window, cx);
         }
@@ -732,6 +736,7 @@ impl Workspace {
         }
         if name == solder_core::trial::Suite::FILE {
             self.load_trials();
+        self.load_measured();
         }
         if name == solder_core::world::Scene::FILE && self.world_changed_on_disk() {
             self.adopt_world(window, cx);

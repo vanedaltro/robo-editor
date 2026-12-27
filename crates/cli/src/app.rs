@@ -241,6 +241,8 @@ pub struct App {
     pub telemetry: Telemetry,
     pub job: Option<Job>,
     pub trials: Option<crate::trial::Trials>,
+    /// What the real robot did, to compare with.
+    pub measured: Option<solder_core::reality::Recording>,
     pub link: Option<Connection>,
     pub port: Option<String>,
     pub baud: u32,
@@ -401,6 +403,7 @@ impl App {
             pressed: HashSet::new(),
             frame: None,
             trials: None,
+            measured: None,
             pins: Pins::new(),
             scope: Scope::default(),
             warned: HashSet::new(),
@@ -434,6 +437,7 @@ impl App {
         app.marks.restore(&app.project.root);
         app.read_tree();
         app.load_circuit();
+        app.load_measured();
         app.load_world();
         if let Some(main) = app.project.main_file() {
             app.load(&main)?;
@@ -910,6 +914,8 @@ impl App {
                 }
             }
             actions::TEST => self.try_robot(false, session)?,
+            actions::KEEP => self.keep_measured(),
+            actions::MATCH => self.match_motors(session)?,
             actions::TUNE => self.try_robot(true, session)?,
             actions::SHOW_WORLD => self.toggle_world(session)?,
             actions::SHOW_SCREENS => self.toggle_screens(session)?,

@@ -331,6 +331,8 @@ impl Kind {
             Kind::LineSensor => THRESHOLD,
             Kind::LineArray => LINE_WIDTH,
             Kind::LaserSensor => TARGET,
+            Kind::DcMotor => crate::motor::DIALS,
+            Kind::EncoderMotor => crate::motor::ENCODER_DIALS,
             Kind::Own(own) => &own.design().dials,
             _ => &[],
         }
