@@ -11,6 +11,7 @@ use super::native::{self, Flow};
 use super::types::Cell;
 use crate::engine::Sensed;
 use crate::i2c::Bus;
+use crate::power::{Nap, Sleep};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,6 +108,9 @@ pub struct Machine {
     /// The sketch stands still for the rest of the step.
     pub held: bool,
     pub restart: bool,
+    /// The sleep that it is in, and why the last one ended: the number of the cause, and the pins.
+    pub nap: Option<Nap>,
+    pub woke: (u64, u64),
     pub input: VecDeque<u8>,
     text: Vec<u8>,
     written: i64,
@@ -139,7 +143,7 @@ impl Machine {
         let program = program.into();
         let (mem, tasks) = fresh(&program);
         let mut m = Self {
-            program, mem, hw: Hardware::new(), tasks, current: 1, handling: false, now: 0, lost: 0, debt: 0, held: false, restart: false, input: VecDeque::new(),
+            program, mem, hw: Hardware::new(), tasks, current: 1, handling: false, now: 0, lost: 0, debt: 0, held: false, restart: false, nap: None, woke: (0, 0), input: VecDeque::new(),
             text: Vec::new(), written: 0, lines: Vec::new(), dice: 0, started: false, ended: None, port: None,
         };
         m.seed(RUNS.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15));
@@ -273,7 +277,7 @@ impl Machine {
                     t.s.wait = Wait::No;
                 }
             }
-            if let Err((task, why)) = self.work(end, bus) {
+            if let Err((task, why)) = self.live(end, bus) {
                 self.flush(true);
                 self.ended = Some(format!("The sketch crashed{}: {why}. A real board would restart here.", self.line(task)));
             }
@@ -287,14 +291,61 @@ impl Machine {
             ended: self.ended.clone(),
             pixels: std::mem::take(&mut self.hw.pixels),
             machines: std::mem::take(&mut self.hw.machines),
+            sleep: self.nap.as_ref().map_or(Sleep::Awake, Nap::sleep),
+        }
+    }
+
+    /// Works, and sleeps in between.
+    fn live(&mut self, end: i64, bus: &mut Bus) -> Result<(), (usize, Crash)> {
+        loop {
+            if let Some(nap) = &mut self.nap {
+                let room = (end - self.now) as f64 / 1e9;
+                let dt = nap.left().map_or(room, |l| l.min(room));
+                let woke = nap.step(dt, |g| self.hw.pins[g as usize].read());
+                self.now = (self.now + (dt * 1e9).round() as i64).min(end);
+                let Some((cause, pins)) = woke else {
+                    self.now = end;
+                    self.hw.serve(end);
+                    return Ok(());
+                };
+                let deep = self.nap.take().is_some_and(|n| n.deep);
+                if deep {
+                    let kept: Vec<Vec<u8>> = self.program.kept.iter().map(|(at, n)| self.mem.bytes(*at, *n).to_vec()).collect();
+                    self.reboot(&format!("Simulated board woke up by {}.", cause.name()));
+                    for ((at, n), bytes) in self.program.kept.iter().zip(kept) {
+                        self.mem.bytes(*at, *n).copy_from_slice(&bytes);
+                    }
+                } else {
+                    self.hw.wake(self.now);
+                }
+                self.woke = (cause as u64, pins);
+            }
+            self.work(end, bus)?;
+            let Some(nap) = &self.nap else { return Ok(()) };
+            self.hw.sleep(nap, self.now);
+            if nap.deep {
+                let story = nap.story();
+                self.flush(true);
+                self.lines.push(story);
+            }
+        }
+    }
+    pub fn doze(&mut self, seconds: f64) {
+        if let Some(n) = &mut self.nap {
+            n.slept += seconds;
+            self.now += (seconds * 1e9) as i64;
         }
     }
 
     fn work(&mut self, end: i64, bus: &mut Bus) -> Result<(), (usize, Crash)> {
         while self.now < end {
+            if self.nap.is_some() {
+                return Ok(());
+            }
             self.hw.serve(self.now);
             if std::mem::take(&mut self.restart) {
-                self.reboot();
+                self.reboot("Simulated board restarted.");
+                self.woke = (0, 0);
             }
             if std::mem::take(&mut self.held) {
                 self.lost += end - self.now;
@@ -348,9 +399,9 @@ impl Machine {
         Ok(())
     }
 
-    fn reboot(&mut self) {
+    fn reboot(&mut self, why: &str) {
         self.flush(true);
-        self.lines.push("Simulated board restarted.".into());
+        self.lines.push(why.into());
         (self.mem, self.tasks) = fresh(&self.program);
         self.hw.reset(self.now);
         (self.current, self.handling, self.held, self.lost) = (1, false, false, self.now);

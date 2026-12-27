@@ -11,6 +11,7 @@ use crate::lcd::Text;
 use crate::logic::Answer;
 use crate::mishap::Mishap;
 use crate::own::Shown;
+use crate::power::{self, Sleep};
 use crate::spi::Picture;
 use crate::world::Scene;
 use crate::world::place::{Placed, Sense};
@@ -54,6 +55,13 @@ pub trait Engine: Send {
     fn set_senses(&mut self, _senses: &HashMap<u32, Sense>) {}
     /// What is broken from now on. Lost contacts come with the circuit instead.
     fn set_mishaps(&mut self, _: &[Mishap]) {}
+    /// Whether the chip sleeps from now on, which changes what it takes from its supply.
+    fn set_sleep(&mut self, _: Sleep) {}
+    /// Lets time pass in which nothing happens, as in a long sleep: only batteries run down.
+    /// False if something still moves, and then no time has passed.
+    fn rest(&mut self, _seconds: f64) -> bool {
+        false
+    }
     /// The surroundings of the robot, or none. Only [`crate::world::World`] has them.
     fn set_scene(&mut self, _scene: Option<Scene>) {}
     /// Puts the robot somewhere: metres, and radians to the left.
@@ -99,9 +107,9 @@ pub enum Pin {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PartState {
-    /// Brightness, loudness or throttle, 0 to 1. For a regulator its heat, 1 being all it can bear. The I2C bus sets it for its own parts. For a text display the light behind the glass.
+    /// Brightness, loudness or throttle, 0 to 1. For a battery the share of its charge that is left. For the board 1 while it is awake, 0.5 in light sleep and 0 in deep sleep. For a regulator its heat, 1 being all it can bear. The I2C bus sets it for its own parts. For a text display the light behind the glass.
     pub level: f32,
-    /// Shaft position in degrees. For a stepper motor, counted on through all turns. For a shift register the byte it holds. For a text display its contrast from 0 to 1, or -1 until a program sets it up.
+    /// Shaft position in degrees. For a battery the hours that it lasts with what it gave on average since the start, or 0 while that is not known. For a stepper motor, counted on through all turns. For a shift register the byte it holds. For a text display its contrast from 0 to 1, or -1 until a program sets it up.
     pub angle: f32,
     pub rpm: f32,
     /// Amps through the part, averaged over the PWM period.
@@ -114,11 +122,15 @@ pub struct PartState {
 impl PartState {
     /// The reading shown under a part while the simulation runs.
     pub fn reading(&self, kind: Kind) -> Option<String> {
-        let current = |a: f32| if a.abs() < 0.1 { format!("{:.1} mA", a * 1000.) } else { format!("{a:.2} A") };
+        let current = |a: f32| if a.abs() < 1e-4 && a.abs() > 5e-8 { format!("{:.1} µA", a * 1e6) } else if a.abs() < 0.1 { format!("{:.1} mA", a * 1000.) } else { format!("{a:.2} A") };
         Some(match kind {
             Kind::Led if self.burnt => "burned out".into(),
             Kind::Led | Kind::Resistor | Kind::Diode => current(self.amps),
-            Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Battery | Kind::Generator => current(self.amps),
+            Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Generator => current(self.amps),
+            Kind::Battery if self.level <= 0. => "empty".into(),
+            Kind::Battery if self.angle > 0. => format!("{}, lasts {}", current(self.amps), power::lasts(self.angle as f64)),
+            Kind::Battery => current(self.amps),
+            Kind::Board => format!("{}, {}", if self.level == 0. { "deep sleep" } else if self.level < 1. { "light sleep" } else { "awake" }, current(self.amps)),
             Kind::DcMotor | Kind::EncoderMotor => format!("{:.0} rpm, {}", self.rpm, current(self.amps)),
             Kind::Brushless => format!("{:.0} rpm", self.rpm),
             Kind::Stepper | Kind::GearedStepper => {

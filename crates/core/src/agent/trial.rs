@@ -20,7 +20,7 @@ const FORMAT: &str = r#"tests.json lies beside circuit.json. Make it with create
 Each test has a name, seconds, and expect: a list of rules. A rule is WHEN CONDITION [after 2 s] [before 5 s] [for 1 s].
 - WHEN is always, never, once (at some moment) or finally (at the end). `for` goes with once and finally.
 - CONDITION compares numbers: rpm > 100, abs(target - rpm) < 5, rpm in 115..125. A number alone means more than zero. Or: says "ready", for a printed line, with once or never.
-- Numbers: anything the program prints as name:value; time in seconds; gpio5 in volts; motor3.rpm, .amps, .volts, .level, .angle, .turns for a part.
+- Numbers: anything the program prints as name:value; time in seconds; gpio5 in volts; motor3.rpm, .amps, .volts, .level, .angle, .turns for a part; battery2.hours it lasts at the average current since the start, and .charge left in percent.
 - With a world: robot.x and robot.y in mm, robot.heading and robot.turned in degrees, robot.speed in m/s, robot.driven in m, robot.line (mm from its line sensors to the middle of the nearest line), robot.touches, robot.slips.
 Optional in a test: starts (repeats it that often with the robot a little off its place), overloads_allowed, and do, a list of things that happen, each with `at` in seconds and one of: "press": "button5" (with "for"), "send": "target=60", "turn": "potentiometer4" with "value", "move": [x, y, heading], "break": "loose motor3.M+" (with "for" if it gets well again; also cut, for a wire12 or a leg; weak battery2 20%; noisy ultrasonic6 5%; stuck motor3).
 A crash or an overloaded part fails a test by itself.

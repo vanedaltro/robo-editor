@@ -54,6 +54,7 @@ Conditions compare numbers with `<`, `>`, `<=` or `>=`, or with a range. `+ - * 
 | `time` | Seconds since the start |
 | `gpio5` | The volts at a pin |
 | `motor3.rpm` | A part of the circuit with its number. Also `.amps`, `.volts`, `.level`, `.angle` and `.turns` |
+| `battery2.hours` | How long a battery lasts with the current it gave on average since the start. Not known in the first second. `.charge` is what is left, in percent |
 | `robot.line` | Millimetres from the line sensors to the middle of the nearest line |
 | `robot.x`, `robot.y`, `robot.heading` | Where it is, in millimetres and degrees |
 | `robot.speed`, `robot.driven`, `robot.turned` | Metres per second, metres, degrees |

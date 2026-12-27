@@ -341,6 +341,7 @@ impl Kind {
             Kind::LineArray => LINE_WIDTH,
             Kind::LaserSensor => TARGET,
             Kind::Generator => crate::generator::DIALS,
+            Kind::Battery => crate::power::DIALS,
             Kind::DcMotor => crate::motor::DIALS,
             Kind::EncoderMotor => crate::motor::ENCODER_DIALS,
             Kind::Own(own) => &own.design().dials,

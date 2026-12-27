@@ -57,6 +57,8 @@ pub struct Step {
     pub pixels: Vec<(u8, Vec<u8>)>,
     /// The states that drawn state machines went to, by the machine's name.
     pub machines: Vec<(String, usize)>,
+    /// Whether the chip sleeps at the end of the step.
+    pub sleep: crate::power::Sleep,
 }
 
 impl Step {
@@ -117,6 +119,7 @@ const LIBRARY: &[(&str, &str)] = &[
     ("core.h", include_str!("sketch/lib/core.h")),
     ("Arduino.h", include_str!("sketch/lib/Arduino.h")),
     ("binary.h", include_str!("../sim/binary.h")),
+    ("esp_sleep.h", include_str!("../sim/esp_sleep.h")),
     ("ESP32Servo.h", include_str!("sketch/lib/ESP32Servo.h")),
     ("SPI.h", include_str!("sketch/lib/SPI.h")),
     ("Wire.h", include_str!("sketch/lib/Wire.h")),
@@ -221,6 +224,15 @@ impl Vm {
     /// circuit made of the step before.
     pub fn advance(&mut self, dt: f64, sensed: &Sensed, bus: &mut Bus) -> Step {
         self.machine.advance(dt, sensed, bus)
+    }
+
+    /// Seconds that the chip still sleeps, once it has slept for a while.
+    pub fn sleeps(&self) -> Option<f64> {
+        self.machine.nap.as_ref().filter(|n| n.slept > 1.).and_then(|n| n.left())
+    }
+    /// Lets it sleep on for some seconds in which nothing happens.
+    pub fn doze(&mut self, seconds: f64) {
+        self.machine.doze(seconds);
     }
 
     /// A line typed in the monitor or sent by a tuning slider.

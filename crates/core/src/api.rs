@@ -49,6 +49,12 @@ pub static ITEMS: &[Item] = items![
     "Serial.println", "size_t Serial.println(value)", "Prints a value and a newline.";
     "Wire.begin", "bool Wire.begin(int sda, int scl)", "Starts I2C. SDA and SCL need pull-up resistors, which most breakout boards include.";
     "WiFi.begin", "wl_status_t WiFi.begin(const char *ssid, const char *password)", "Joins a 2.4 GHz network. ADC2 pins stop working while WiFi is on.";
+    "esp_deep_sleep_start", "void esp_deep_sleep_start()", "Switches almost everything off until what you set up wakes the board, which then starts anew with `setup()`. Only variables with `RTC_DATA_ATTR` keep their values.";
+    "esp_light_sleep_start", "esp_err_t esp_light_sleep_start()", "Stops the program until what you set up wakes it. It goes on with the next line and keeps all variables.";
+    "esp_sleep_enable_timer_wakeup", "esp_err_t esp_sleep_enable_timer_wakeup(uint64_t us)", "Wakes the board after this many microseconds of sleep. Write `10 * 1000000ULL` for ten seconds.";
+    "esp_sleep_enable_ext0_wakeup", "esp_err_t esp_sleep_enable_ext0_wakeup(gpio_num_t pin, int level)", "Wakes the board when one pin is at this level. ESP32: GPIO 0, 2, 4, 12-15, 25-27 and 32-39. ESP32-S3: 0-21. Not on the C3.";
+    "esp_sleep_enable_ext1_wakeup", "esp_err_t esp_sleep_enable_ext1_wakeup(uint64_t pins, esp_sleep_ext1_wakeup_mode_t mode)", "Wakes the board by any of several pins, given as bits: `1ULL << 33`. The same pins as `esp_sleep_enable_ext0_wakeup`.";
+    "esp_sleep_get_wakeup_cause", "esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause()", "Why the board woke up, such as `ESP_SLEEP_WAKEUP_TIMER`, or `ESP_SLEEP_WAKEUP_UNDEFINED` after power-on or a reset.";
     "xTaskCreatePinnedToCore", "BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t priority, TaskHandle_t *handle, BaseType_t core)", "Runs a function as its own task on one core. The function must loop forever or call `vTaskDelete(NULL)`.";
     "vTaskDelayUntil", "void vTaskDelayUntil(TickType_t *lastWake, TickType_t period)", "Sleeps until a fixed period has passed, which gives control loops a steady rate.";
 ];

@@ -112,6 +112,8 @@ pub struct VarX {
     pub ty: TypeX,
     pub init: Init,
     pub fixed: bool,
+    /// It survives deep sleep.
+    pub kept: bool,
     pub external: bool,
     pub constexpr: bool,
     /// The class of `int Counter::total = 0;`

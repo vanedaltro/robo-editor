@@ -22,11 +22,11 @@ Next are the points below, in this order.
 5. **Things that break on purpose:** done, for the next version. [A loose or cut wire, a weak battery, a noisy sensor, a stuck motor](docs/guide.md#break-it-on-purpose), while you simulate and in robot tests.
 6. **Automatic tuning:** done, in version 0.6.0. [Solder tries many `@tune` values](docs/tests.md#find-the-best-values) and keeps the best that passes all tests. Next for it: part tolerances.
 7. **Robot tests:** done, in version 0.6.0. [Rules such as "always robot.line < 40"](docs/tests.md), in the apps and on every push.
+8. **Battery life, with sleep modes:** done, for the next version. [How long a battery lasts](docs/guide.md#batteries-and-sleep), with sketches that sleep and wake by a timer or a pin. Next for it: what WiFi takes, and Rust programs that sleep.
 
 ## Later
 
 - Networking: MQTT, web requests and Bluetooth
-- Battery life, with sleep modes
 - A schematic made from the breadboard and back, parts lists, and exchange with KiCad and xschem
 - Mixed simulation: digital Verilog together with analog SPICE
 - Projects shared by a link in the browser demo

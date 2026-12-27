@@ -39,6 +39,8 @@ enum Def {
 struct Spec {
     ty: TypeX,
     fixed: bool,
+    /// It survives deep sleep.
+    kept: bool,
     external: bool,
     alias: bool,
     constexpr: bool,
@@ -58,7 +60,7 @@ struct Declared {
 const WORDS: &[(&str, Ty)] = &[("void", Ty::VOID), ("bool", Ty::BOOL), ("float", Ty::FLOAT)];
 const SPECIFIERS: &[&str] = &[
     "const", "volatile", "static", "extern", "constexpr", "inline", "register", "typedef", "virtual", "explicit", "mutable", "typename", "thread_local", "struct",
-    "class", "union", "enum", "unsigned", "signed", "long", "short", "int", "char", "double", "auto", "void", "bool", "float", "wchar_t", "decltype",
+    "class", "union", "enum", "unsigned", "signed", "long", "short", "int", "char", "double", "auto", "void", "bool", "float", "wchar_t", "decltype", "__solder_kept",
 ];
 const TEMPLATES: &[&str] = &[
     "vector", "map", "array", "list", "deque", "queue", "stack", "set", "unordered_map", "unordered_set", "pair", "tuple", "optional", "unique_ptr", "shared_ptr",
@@ -227,7 +229,7 @@ impl Parser {
 
     fn spec(&mut self) -> R<Spec> {
         let at = self.at();
-        let mut s = Spec { ty: TypeX { at, k: Tx::Auto }, fixed: false, external: false, alias: false, constexpr: false, virt: false, explicit: false };
+        let mut s = Spec { ty: TypeX { at, k: Tx::Auto }, fixed: false, kept: false, external: false, alias: false, constexpr: false, virt: false, explicit: false };
         let (mut steady, mut found, mut long, mut short, mut sign, mut base) = (false, None, 0, false, None, None);
         loop {
             self.check_template()?;
@@ -246,6 +248,7 @@ impl Parser {
                 "constexpr" => (steady, s.constexpr) = (true, true),
                 "volatile" | "inline" | "register" | "mutable" | "typename" | "thread_local" => {}
                 "static" => s.fixed = true,
+                "__solder_kept" => s.kept = true,
                 "extern" => s.external = true,
                 "typedef" => s.alias = true,
                 "virtual" => s.virt = true,
@@ -871,7 +874,7 @@ impl Parser {
     fn variable(&mut self, d: Declared, s: &Spec) -> R<VarX> {
         self.hide(&d.name);
         let mut v = VarX {
-            at: d.at, name: d.name, ty: d.ty, init: Init::None, fixed: s.fixed, external: s.external, constexpr: s.constexpr, owner: d.owner, order: self.i as u32,
+            at: d.at, name: d.name, ty: d.ty, init: Init::None, fixed: s.fixed, kept: s.kept, external: s.external, constexpr: s.constexpr, owner: d.owner, order: self.i as u32,
         };
         if self.take("=") {
             v.init = Init::Value(self.initial()?);

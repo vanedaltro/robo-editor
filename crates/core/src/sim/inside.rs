@@ -179,6 +179,18 @@ impl Runner {
         if let Some(why) = self.pins.shine(&mut *self.world) {
             self.say(Event::Line(why));
         }
+        self.world.set_sleep(step.sleep);
+        // A long sleep would be dull to watch. Tests see all of it, or they would miss their moments.
+        if self.each > 1
+            && let Some(vm) = &mut self.vm
+            && let Some(left) = vm.sleeps()
+        {
+            let ticks = (left * SKIP / TICK.as_secs_f64()) as u32;
+            if ticks > 1 && self.world.rest((TICK * ticks).as_secs_f64()) {
+                vm.doze((TICK * ticks).as_secs_f64());
+                self.ticks += ticks;
+            }
+        }
         let (mut frame, sensed) = self.world.step(&self.pins.held, dt);
         self.bus.follow(&mut frame, dt);
         self.world.hold_low(self.bus.low());

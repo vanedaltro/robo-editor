@@ -364,6 +364,8 @@ pub struct Program {
     /// 0 for none, 1 for all use, 2 for reading.
     pub image: Vec<u8>,
     pub open: Vec<u8>,
+    /// Where the variables are that survive deep sleep, and how long they are.
+    pub kept: Vec<(u32, u32)>,
     /// For each class its virtual functions.
     pub tables: Vec<Vec<u32>>,
     /// For each call with a variable number of arguments, whether they are floating point.

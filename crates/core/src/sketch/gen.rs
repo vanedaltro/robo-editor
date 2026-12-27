@@ -171,6 +171,7 @@ pub struct Gen {
     pub types: HashMap<Name, Ty>,
     pub image: Vec<u8>,
     pub open: Vec<u8>,
+    kept: Vec<(u32, u32)>,
     pub texts: HashMap<Rc<[u8]>, u32>,
     pub wide: Vec<u64>,
     pub extras: Vec<Vec<bool>>,
@@ -207,7 +208,7 @@ impl Gen {
     pub fn new(files: Vec<String>, own: u16, arduino: bool) -> Self {
         Self {
             t: Types::new(), classes: Vec::new(), funcs: Vec::new(), globals: HashMap::new(), types: HashMap::new(), image: vec![0; LOWEST as usize],
-            open: vec![0; LOWEST as usize], texts: HashMap::new(), wide: Vec::new(), extras: Vec::new(), f: State::default(), around: Vec::new(), queue: Vec::new(),
+            open: vec![0; LOWEST as usize], kept: Vec::new(), texts: HashMap::new(), wide: Vec::new(), extras: Vec::new(), f: State::default(), around: Vec::new(), queue: Vec::new(),
             done: Vec::new(), ops: Vec::new(), places: Vec::new(), fails: Vec::new(), wanted: Vec::new(), takers: HashSet::new(),
             sides: HashMap::new(), lambdas: HashMap::new(), looked: 0, deep: 0, own, files, arduino, tables: 0,
         }
@@ -293,6 +294,7 @@ impl Gen {
             wide: self.wide,
             image: self.image,
             open: self.open,
+            kept: self.kept,
             tables: self.classes.iter().map(|c| c.table.iter().map(|f| *f as u32).collect()).collect(),
             extras: self.extras,
             main: main as u32,
@@ -932,6 +934,9 @@ impl Gen {
             Some(g) => g,
             None => {
                 let at = self.reserve(self.t.size(ty), self.t.align(ty), 1, v.at)?;
+                if v.kept {
+                    self.kept.push((at, self.t.size(ty)));
+                }
                 Global { at, ty, value: None, order: v.order, place: v.at, external }
             }
         };
@@ -1532,6 +1537,9 @@ impl Gen {
             self.f.vars.push(Var { name: v.name.clone(), place: Place::Global(at), ty: self.t.target(ty), value: None });
             let (ops, next, frame) = (self.f.ops.len(), self.f.next, self.f.frame);
             let flag = self.reserve(1, 1, 1, v.at)?;
+            if v.kept {
+                self.kept.extend([(at, size), (flag, 1)]);
+            }
             let r = self.reg()?;
             self.emit(Op::Get { c: Cell::U8, d: r, at: flag });
             let known = self.emit(Op::IfTrue { a: r, to: 0 });

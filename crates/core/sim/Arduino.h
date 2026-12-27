@@ -62,8 +62,17 @@ typedef uint16_t word;
 #define SERIAL_8N1 0x800001c
 #define IRAM_ATTR
 #define DRAM_ATTR
-#define RTC_DATA_ATTR
-#define RTC_NOINIT_ATTR
+// Variables that survive deep sleep lie together, so that Solder can keep them.
+#if defined(__APPLE__)
+#define RTC_DATA_ATTR __attribute__((section("__DATA,solder_rtc"), used))
+#elif defined(_WIN32)
+#define RTC_DATA_ATTR __attribute__((section("rtc$m"), used))
+#else
+#define RTC_DATA_ATTR __attribute__((section("solder_rtc"), used))
+#endif
+#define RTC_NOINIT_ATTR RTC_DATA_ATTR
+#define RTC_SLOW_ATTR RTC_DATA_ATTR
+#define RTC_FAST_ATTR RTC_DATA_ATTR
 #define ARDUINO_ISR_ATTR
 #define EXT_RAM_ATTR
 #define ICACHE_RAM_ATTR
@@ -641,6 +650,7 @@ inline bool psramFound() { return false; }
 
 void setup();
 void loop();
+#include "esp_sleep.h"
 #endif
 
 #include "esp32-hal-rmt.h"
