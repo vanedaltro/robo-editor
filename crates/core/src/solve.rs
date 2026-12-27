@@ -5,6 +5,7 @@ use crate::board::{Board, Led};
 use crate::check::{Pads, pads};
 use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
 use crate::engine::{Engine, Frame, PartState, Pin, Reading, Sensed};
+use crate::mishap::Mishap;
 use crate::lcd;
 use crate::logic::Logic;
 use crate::own::{self, Formula, Own, Shown, What};
@@ -335,6 +336,10 @@ fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
 }
 
 impl Engine for World {
+    fn set_mishaps(&mut self, list: &[Mishap]) {
+        self.weak = list.iter().filter_map(|m| if let Mishap::Weak(id, charge) = m { Some((*id, *charge)) } else { None }).collect();
+        self.stuck = list.iter().filter_map(|m| if let Mishap::Stuck(id) = m { Some(*id) } else { None }).collect();
+    }
     fn set_circuit(&mut self, circuit: Circuit) {
         World::set_circuit(self, circuit);
     }
@@ -458,6 +463,9 @@ pub struct World {
     /// Motors that a world turns, in rpm, and what sensors notice there.
     shafts: HashMap<u32, f64>,
     senses: HashMap<u32, Sense>,
+    /// Batteries with the charge they have left, and motors that something holds.
+    weak: HashMap<u32, f64>,
+    stuck: std::collections::HashSet<u32>,
     probes: Vec<End>,
     /// Capacitor volts and winding amps as `trace` left them. It follows every
     /// edge, so between them its values swing around those of `step`.
@@ -500,6 +508,8 @@ impl World {
             pressed: Default::default(),
             shafts: HashMap::new(),
             senses: HashMap::new(),
+            weak: HashMap::new(),
+            stuck: Default::default(),
             probes: Vec::new(),
             fine: None,
             logic: Logic::default(),
@@ -640,7 +650,11 @@ impl World {
                         volts * 12. / 5.
                     }
                 };
-                s.rotor.turn(s.kind, volts, (at - now).max(0.));
+                if self.stuck.contains(&s.motor) {
+                    s.rotor.speed = 0.;
+                } else {
+                    s.rotor.turn(s.kind, volts, (at - now).max(0.));
+                }
             }
             now = at.max(now);
             if gpio == u8::MAX {
@@ -748,6 +762,10 @@ impl World {
         self.pads.gpio.iter().find(|(_, net)| self.node[**net] == node).map(|(g, _)| *g)
     }
 
+    fn cell(&self, p: &Part) -> (f64, f64) {
+        crate::mishap::cell(p.value, self.weak.get(&p.id).copied().unwrap_or(1.))
+    }
+
     /// A motor as (volts, ohms) over a stretch of `h` seconds: back-EMF and
     /// winding resistance, plus the inductance as a backward Euler step.
     fn motor(&self, id: u32, h: Option<f64>) -> (f64, f64) {
@@ -773,7 +791,10 @@ impl World {
             let state = self.states.get(&p.id).copied().unwrap_or_default();
             match (p.kind, p.device()) {
                 (Kind::Own(own), _) => self.own_elements(p, own, dt, &mut els),
-                (Kind::Battery, _) => els.push(El::Supply(n("+"), n("-"), p.value, 0.1)),
+                (Kind::Battery, _) => {
+                    let (volts, ohms) = self.cell(p);
+                    els.push(El::Supply(n("+"), n("-"), volts, ohms));
+                }
                 (Kind::Resistor, _) => els.push(El::Resistor(n("1"), n("2"), p.value.max(0.1))),
                 (Kind::Buzzer, _) => els.push(El::Resistor(n("+"), n("-"), 150.)),
                 (Kind::Button, _) => {
@@ -1246,7 +1267,10 @@ impl World {
                         (Kind::DcMotor, _) => (across("+", "-") - back) / ohms,
                         (Kind::EncoderMotor, _) => (across("M+", "M-") - back) / ohms,
                         (Kind::Resistor, _) => across("1", "2") / p.value.max(0.1),
-                        (Kind::Battery, _) => (p.value - across("+", "-")) / 0.1,
+                        (Kind::Battery, _) => {
+                            let (volts, ohms) = self.cell(p);
+                            (volts - across("+", "-")) / ohms
+                        }
                         (Kind::Buzzer, _) => across("+", "-") / 150.,
                         (Kind::Lcd, _) => lcd::light_amps(across("A", "K")),
                         (Kind::StepperDriver, _) => {
@@ -1415,6 +1439,7 @@ impl World {
                 let friction = if rpm.abs() > 0.5 { 10. * rpm.signum() } else { drive.clamp(-10., 10.) };
                 let next = rpm + (drive - friction) * dt / 0.1;
                 s.rpm = match self.shafts.get(&p.id) {
+                    _ if self.stuck.contains(&p.id) => 0.,
                     // The wheel on it has its own weight and friction.
                     Some(given) => *given,
                     None if rpm != 0. && next.signum() != rpm.signum() && drive.abs() < 10. => 0.,
@@ -1442,6 +1467,7 @@ impl World {
                 {
                     let target = ((us - 500.) / 2000. * 180.).clamp(0., 180.) as f32;
                     let most = 500. * dt as f32; // 60 degrees in 0.12 s
+                    let most = if self.stuck.contains(&p.id) { 0. } else { most };
                     let change = (target - s.angle).clamp(-most, most);
                     s.level = if change.abs() > 0.5 { 1. } else { 0. };
                     s.angle += change;
@@ -1471,6 +1497,9 @@ impl World {
                 let esc = self.circuit_esc(&phases);
                 let target = esc.map_or(0., |(level, volts, direction)| level * volts * p.value as f32 * 0.8 * direction);
                 s.rpm += (target - s.rpm) * (dt as f32 / 0.15).min(1.);
+                if self.stuck.contains(&p.id) {
+                    s.rpm = 0.;
+                }
                 s.angle = (s.angle + s.rpm * 6. * dt as f32).rem_euclid(360.);
             }
             Kind::Ultrasonic => {

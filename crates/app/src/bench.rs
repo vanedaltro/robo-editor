@@ -14,6 +14,7 @@ use solder_core::clock::Instant;
 use solder_core::disk;
 pub use solder_core::edit::{format_value, parse_value};
 use solder_core::edit::{self, History};
+use solder_core::mishap::Mishap;
 use solder_core::own::{self, Shelf};
 use solder_core::pins::Severity;
 use solder_core::engine::{Frame, PartState, gist};
@@ -69,6 +70,8 @@ pub struct Bench {
     pub inspector: Option<Inspector>,
 
     pub faults: Vec<Fault>,
+    /// What is broken on purpose, in this and the next simulation. Not saved.
+    pub mishaps: Vec<Mishap>,
     pub frame: Option<Frame>,
     pub alerts: Vec<(u32, String)>,
     pub pixel: Option<(u8, [u8; 3])>,
@@ -98,6 +101,7 @@ impl Bench {
             drag: None,
             inspector: None,
             faults: Vec::new(),
+            mishaps: Vec::new(),
             frame: None,
             alerts: Vec::new(),
             pixel: None,
@@ -237,6 +241,7 @@ impl Workspace {
                 b.unreadable = Some(format!("{e:#}"));
             }
         }
+        b.mishaps.clear();
         b.history.clear();
         b.drag = None;
         b.wiring = None;
@@ -304,7 +309,38 @@ impl Workspace {
         if let Some(s) = self.session.simulation() {
             s.set_circuit(self.bench.circuit.clone());
         }
+        let circuit = &self.bench.circuit;
+        if self.bench.mishaps.iter().any(|m| !m.fits(circuit)) {
+            self.bench.mishaps.retain(|m| m.fits(circuit));
+            self.give_mishaps();
+        }
         self.world_follows(cx);
+    }
+
+    /// Hands what is broken to a running simulation.
+    pub fn give_mishaps(&self) {
+        if let Some(s) = self.session.simulation() {
+            s.set_mishaps(self.bench.mishaps.clone());
+        }
+    }
+
+    /// Breaks something on purpose, or mends it.
+    pub fn toggle_mishap(&mut self, m: Mishap, cx: &mut Context<Self>) {
+        let list = &mut self.bench.mishaps;
+        match list.iter().position(|x| *x == m) {
+            Some(i) => {
+                list.remove(i);
+            }
+            None => list.push(m),
+        }
+        self.give_mishaps();
+        cx.notify();
+    }
+
+    pub fn mend_all(&mut self, cx: &mut Context<Self>) {
+        self.bench.mishaps.clear();
+        self.give_mishaps();
+        cx.notify();
     }
 
     pub fn check_circuit(&mut self) {

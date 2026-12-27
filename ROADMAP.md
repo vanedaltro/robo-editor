@@ -19,7 +19,7 @@ Next are the points below, in this order.
 
 3. **A world for the robot:** done, in version 0.5.0. [A floor with walls, ramps, lines and lamps](docs/world.md), in 2D and 3D, where the motors of the simulated circuit move the robot and its sensors see the surroundings. Next for it: arms and joints, things that can be pushed, and rustscape's mechanics.
 4. **Simulation against reality.** Simulated and measured signals on top of each other, and motor models that adjust to match.
-5. **Things that break on purpose:** a loose wire, a weak battery, a noisy sensor, a stalled motor.
+5. **Things that break on purpose:** done, for the next version. [A loose or cut wire, a weak battery, a noisy sensor, a stuck motor](docs/guide.md#break-it-on-purpose), while you simulate and in robot tests.
 6. **Automatic tuning:** done, in version 0.6.0. [Solder tries many `@tune` values](docs/tests.md#find-the-best-values) and keeps the best that passes all tests. Next for it: part tolerances.
 7. **Robot tests:** done, in version 0.6.0. [Rules such as "always robot.line < 40"](docs/tests.md), in the apps and on every push.
 

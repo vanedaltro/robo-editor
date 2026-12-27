@@ -34,6 +34,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 - **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer.
 - **A world to drive in.** [Build a floor](docs/world.md) with walls, ramps, lines and lamps, in 2D or 3D. The simulated motors drive the robot through it, and its distance, line, light and motion sensors see what is around it.
 - **Tests for the robot.** Write ["always robot.line < 40"](docs/tests.md) and Solder checks it on every push. It can also try a hundred settings of your code and keep the best one that passes.
+- **Failures on purpose.** [Shake a wire loose, drain the battery, make a sensor noisy or hold a motor](docs/guide.md#break-it-on-purpose), and see whether your program copes.
 - **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
 - **A full parts box.** Batteries, resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:

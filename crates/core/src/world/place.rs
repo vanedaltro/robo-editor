@@ -9,6 +9,7 @@ use super::scene::Scene;
 use super::shapes::Room;
 use crate::circuit::{Circuit, End, Kind};
 use crate::engine::{Engine, Frame, Pin, Reading, Sensed};
+use crate::mishap::{self, Mishap};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -92,6 +93,8 @@ pub struct World {
     /// Buttons that the user holds, and those that the room does.
     fingers: HashSet<u32>,
     bumped: HashSet<u32>,
+    mishaps: Vec<Mishap>,
+    time: f64,
 }
 
 impl World {
@@ -100,7 +103,7 @@ impl World {
     }
 
     pub fn with(inner: Box<dyn Engine>, circuit: &Circuit, make: Make) -> Self {
-        Self { inner, make, kinds: kinds(circuit), stage: None, fingers: HashSet::new(), bumped: HashSet::new() }
+        Self { inner, make, kinds: kinds(circuit), stage: None, fingers: HashSet::new(), bumped: HashSet::new(), mishaps: Vec::new(), time: 0. }
     }
 
     fn play(&mut self, frame: &mut Frame, dt: f64) {
@@ -119,13 +122,28 @@ impl World {
                 _ => {}
             }
         }
+        // Whatever turns a stuck wheel, it stands still.
+        for d in &mut drives {
+            if self.mishaps.contains(&Mishap::Stuck(d.0)) {
+                d.1 = Drive::Speed(0.);
+            }
+        }
+        self.time += dt;
         let motion = stage.mechanics.step(&drives, dt);
         let speeds: Vec<(u32, f64)> = motion.shafts.iter()
             .filter(|s| drives.iter().any(|d| d.0 == s.part && matches!(d.1, Drive::Torque(_))))
             .map(|s| (s.part, s.speed)).collect();
         self.inner.set_shafts(&speeds);
         let servos = frame.parts.iter().filter(|(id, _)| self.kinds.get(id) == Some(&Kind::Servo)).map(|(id, s)| (*id, s.angle as f64)).collect();
-        let placed = Placed::look(&stage.scene, &stage.room, &self.kinds, motion, servos);
+        let mut placed = Placed::look(&stage.scene, &stage.room, &self.kinds, motion, servos);
+        for m in &self.mishaps {
+            let Mishap::Noisy(id, amount) = m else { continue };
+            match (placed.senses.get_mut(id), self.kinds.get(id)) {
+                (Some(Sense::Dials(dials)), Some(kind)) => dials.iter_mut().for_each(|(i, v)| *v = mishap::jitter(*kind, *id, *i, *v, *amount, self.time)),
+                (Some(Sense::Dark(dark)), _) => mishap::blur(*id, dark, *amount, self.time),
+                _ => {}
+            }
+        }
         let bumped: HashSet<u32> = placed.senses.iter().filter(|(_, s)| **s == Sense::Held(true)).map(|(id, _)| *id).collect();
         if bumped != self.bumped {
             self.bumped = bumped;
@@ -156,6 +174,10 @@ fn kinds(circuit: &Circuit) -> HashMap<u32, Kind> {
 }
 
 impl Engine for World {
+    fn set_mishaps(&mut self, list: &[Mishap]) {
+        self.mishaps = list.to_vec();
+        self.inner.set_mishaps(list);
+    }
     fn set_scene(&mut self, scene: Option<Scene>) {
         match (scene, &mut self.stage) {
             (Some(scene), Some(stage)) => {

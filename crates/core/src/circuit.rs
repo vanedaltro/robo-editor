@@ -402,6 +402,9 @@ pub const WIRE_COLORS: [u32; 7] = [0xe5534b, 0x2b2f33, 0xe8b93c, 0x4aa8ff, 0x58c
 pub struct Circuit {
     pub parts: Vec<Part>,
     pub wires: Vec<Wire>,
+    /// Legs and holes that have lost contact in a simulation. Never saved.
+    #[serde(skip)]
+    pub open: Vec<End>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -729,14 +732,15 @@ impl Circuit {
             }
         }
         let mut joins: Vec<(usize, usize)> = Vec::new();
+        let lost = |e: &End| self.open.contains(e);
         for p in self.parts.iter().filter(|p| p.kind.columns().is_none()) {
             for t in 0..p.terminal_count(board) {
-                if let Some(h) = holes.get(&p.position(t, board)) {
+                if let Some(h) = holes.get(&p.position(t, board)) && !lost(&End { part: p.id, terminal: t }) && !self.open.iter().any(|e| index.get(e) == Some(h)) {
                     joins.push((index[&End { part: p.id, terminal: t }], *h));
                 }
             }
         }
-        joins.extend(self.wires.iter().filter_map(|w| Some((*index.get(&w.a)?, *index.get(&w.b)?))));
+        joins.extend(self.wires.iter().filter(|w| !lost(&w.a) && !lost(&w.b)).filter_map(|w| Some((*index.get(&w.a)?, *index.get(&w.b)?))));
         // All ground pads of a board, and equal supply pads, are one net.
         if let Some(b) = self.board_part() {
             let mut first: HashMap<String, usize> = HashMap::new();

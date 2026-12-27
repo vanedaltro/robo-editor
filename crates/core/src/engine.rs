@@ -9,6 +9,7 @@ use crate::circuit::{Circuit, End, Kind, Part};
 use crate::i2c::Screen;
 use crate::lcd::Text;
 use crate::logic::Answer;
+use crate::mishap::Mishap;
 use crate::own::Shown;
 use crate::spi::Picture;
 use crate::world::Scene;
@@ -51,6 +52,8 @@ pub trait Engine: Send {
     fn set_shafts(&mut self, _speeds: &[(u32, f64)]) {}
     /// What sensors notice around them, in place of what is set by hand.
     fn set_senses(&mut self, _senses: &HashMap<u32, Sense>) {}
+    /// What is broken from now on. Lost contacts come with the circuit instead.
+    fn set_mishaps(&mut self, _: &[Mishap]) {}
     /// The surroundings of the robot, or none. Only [`crate::world::World`] has them.
     fn set_scene(&mut self, _scene: Option<Scene>) {}
     /// Puts the robot somewhere: metres, and radians to the left.

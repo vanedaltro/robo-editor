@@ -1304,3 +1304,21 @@ fn the_robot_is_tested_and_tuned_beside_the_code() {
     b.alt('t');
     assert!(file.exists());
 }
+
+#[test]
+fn parts_break_with_a_key_and_are_mended_with_another() {
+    let mut b = Bench::sized(Template::MotorPid, 120, 36);
+    b.key(KeySymbol::Function(2));
+    let motor = b.app.circuit.as_ref().unwrap().parts.iter().find(|p| p.kind == solder_core::circuit::Kind::EncoderMotor).unwrap().id;
+    b.key(KeySymbol::Function(5));
+    let rpm = move |a: &App| a.frame.as_ref().and_then(|f| f.parts.get(&motor)).map_or(0., |p| p.rpm);
+    b.wait(90, |a| rpm(a) > 60.);
+    b.app.select(motor);
+    b.keys("x");
+    assert!(b.screen().contains("Stuck"), "{}", b.screen());
+    b.wait(10, |a| rpm(a) == 0.);
+    b.keys("X");
+    assert!(b.screen().contains("mended"), "{}", b.screen());
+    b.wait(10, |a| rpm(a) > 60.);
+    assert!(b.app.sheet.mishaps.is_empty() && !b.app.circuit_dirty());
+}

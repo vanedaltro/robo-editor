@@ -96,6 +96,7 @@ F2 shows the circuit instead of the code: breadboard, board pins, parts and wire
 | `+` `-`, `h` | Turn a knob, hold a button down |
 | `v` | Next value of a part with several, such as the tilt of a motion sensor |
 | `g` or Ctrl+F | Go to a pin, hole or part: `4`, `GND`, `a12`, `LED A` |
+| `x`, `X` | [Break the part or wire](#break-it-on-purpose) in the next way it can fail, mend everything |
 | `[` `]`, Space | Previous or next part or wire, what lies underneath |
 | `u`, `U` | Undo, redo (also Ctrl+Z, Ctrl+Y) |
 | `l` | Switch between drawing and list in a narrow terminal |
@@ -142,7 +143,7 @@ The same tools work in scripts and CI:
 | `solder-cli check` | Wiring and pin mistakes. Fails if there is an error |
 | `solder-cli build`, `solder-cli upload` | Use the project's own build tool. Ctrl+C stops it |
 | `solder-cli monitor` | Serial output; typed lines are sent |
-| `solder-cli simulate --seconds 5` | Run the program, then show each part, what a display shows and where the robot drove. Fails on a crash or an overloaded part |
+| `solder-cli simulate --seconds 5` | Run the program, then show each part, what a display shows and where the robot drove. Fails on a crash or an overloaded part. `--break "stuck motor3"` [breaks something](#break-it-on-purpose) |
 | `solder-cli test` | Run [the robot's tests](tests.md). Fails if one does. `--new` makes a first `tests.json` |
 | `solder-cli tune` | Find the best `@tune` values that pass all tests. `--write` puts them into the code |
 | `solder-cli world` | The [robot's world](world.md) in words. `--new` makes one. Fails if something in it looks wrong |
@@ -300,6 +301,25 @@ Works: GPIO and its interrupts, delays and time, PWM (LEDC), ADC, UART0, USB ser
 - SPI, I2C, RMT, hardware timers, sleep, WiFi, Bluetooth, embassy, esp-alloc and defmt are not simulated, so Rust programs cannot use the display and motion sensor. Solder names what is missing.
 - `build.rs` is not run, and your own panic handler is replaced by one that shows the message.
 - Speed and memory are those of your computer, and `usize` has 64 bits.
+
+### Break it on purpose
+
+A robot that works on the desk may stop when a wire shakes loose or the battery runs down. Try that in the simulator first, and see what your program does.
+
+| What you write | What happens |
+| --- | --- |
+| `loose wire12`, `loose motor3.M+` | The contact of a wire or a leg comes and goes, with better and worse spells |
+| `cut wire12`, `cut motor3.M+` | No contact at all |
+| `weak battery2 20%` | Only this share of the charge is left: a lower voltage, which sags further under load. 20 % if you name none |
+| `noisy ultrasonic6 5%` | Each reading is off by up to this share of the sensor's range. 5 % if you name none |
+| `stuck motor3` | Something holds the shaft. A DC motor then draws far more current |
+
+- **In the desktop app,** select a wire or part and choose from **Break it** in the panel beside the circuit. A cross marks what is broken. **Mend all** makes everything well again.
+- **In the terminal app,** `x` in the circuit (F2) breaks the selected wire or part in the next way it can fail, and mends it after the last. `X` mends everything.
+- **On the command line,** `solder-cli simulate --break "loose motor3.M+"`. Repeat `--break` for more.
+- **In [robot tests](tests.md#do-something-to-the-robot),** `"break"` does it at a moment of your choice, and `"for"` mends it again. Assistants can do the same when they simulate.
+
+All of it can change while the simulation runs. It is never saved in `circuit.json`. The same faults come at the same simulated times in every run, so a robot test gives the same result each time. How weak batteries and loose contacts behave is a simple model, not a measurement of your parts. Contacts open and close in steps of 10 ms at the shortest.
 
 ## Scope and logic analyser
 
@@ -766,6 +786,7 @@ The mouse chooses, moves parts, scrolls and zooms.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
   - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
+  - `mishap.rs` has what breaks on purpose: the words for it, and `Wear`, which changes the circuit while it runs.
   - `machine.rs` has state machines: `machine/write.rs` makes the code, `machine/check.rs` finds mistakes, `machine/draw.rs` knows where lines and boxes are, and `machine/files.rs` keeps the code beside the file. The app's editor is `machine.rs` and `view/machine.rs` in `crates/app`.
   - `world.rs` has [the robot's world](world.md): `world/scene.rs` is the file, `world/mechanics.rs` what moves the robot, `world/sense.rs` what sensors notice, `world/place.rs` ties these to a circuit engine, `world/edit.rs` is editing with undo, `world/draw.rs` makes the pictures without a graphics card, and `world/story.rs` tells a run in words. The apps' views are `arena.rs` and `view/arena.rs` in `crates/app`, and `world.rs` in `crates/cli`.
   - `trial.rs` has [robot tests and tuning](tests.md): `trial/rule.rs` reads rules and goals, `trial/judge.rs` checks them during a run, `trial/run.rs` does the runs, `trial/search.rs` chooses what to try, and `trial/report.rs` puts it into words. The apps' sides are `trial.rs` and `view/trial.rs` in `crates/app`, and `trial.rs` in `crates/cli`.

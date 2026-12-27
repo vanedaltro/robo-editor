@@ -5,6 +5,7 @@ use crate::canvas::{Canvas, HELP, Hit, Spot, Tool, WIRE_NAMES, end_name, ghost, 
 use crate::view::{self, COPPER, DIM, RED, SILK, severity_color};
 use anyhow::Result;
 use solder_core::circuit::{Circuit, End, Kind, Part, Value};
+use solder_core::mishap::Mishap;
 use solder_core::own::Shelf;
 use solder_core::edit::{History, format_value, parse_value, wire_color};
 use std::path::PathBuf;
@@ -35,6 +36,8 @@ pub struct Sheet {
     pub theirs: Option<Option<String>>,
     /// Why there is no circuit. Such a file is never written.
     pub unreadable: String,
+    /// What is broken on purpose, in this and the next simulation. Not saved.
+    pub mishaps: Vec<Mishap>,
     listing: bool,
     looked_at: Instant,
     /// The hole or leg where the mouse went down.
@@ -75,6 +78,7 @@ impl Sheet {
             on_disk: None,
             theirs: None,
             unreadable: String::new(),
+            mishaps: Vec::new(),
             listing: false,
             looked_at: Instant::now(),
             pressed_on: None,
@@ -101,6 +105,10 @@ impl App {
         let now = self.circuit_text();
         self.sheet.shelf = Shelf::of(&self.project.root);
         self.sheet.tool = Tool::None;
+        if !self.sheet.mishaps.is_empty() {
+            self.sheet.mishaps.clear();
+            self.give_mishaps();
+        }
         let read = Circuit::load(&self.project.root, self.project.board);
         if let Err(e) = &read
             && self.circuit_dirty()
@@ -236,7 +244,41 @@ impl App {
         if let (Some(Connection::Simulation(s)), Some(c)) = (&self.link, &self.circuit) {
             s.set_circuit(c.clone());
         }
+        if let Some(c) = &self.circuit
+            && self.sheet.mishaps.iter().any(|m| !m.fits(c))
+        {
+            self.sheet.mishaps.retain(|m| m.fits(c));
+            self.give_mishaps();
+        }
         self.world_follows_circuit();
+    }
+
+    /// Hands what is broken to a running simulation.
+    pub fn give_mishaps(&self) {
+        if let Some(Connection::Simulation(s)) = &self.link {
+            s.set_mishaps(self.sheet.mishaps.clone());
+        }
+    }
+
+    /// Breaks the chosen part or wire in the next way it can fail, and mends it after the last.
+    fn break_next(&mut self) {
+        let (Some(id), Some(c)) = (self.sheet.selected, &self.circuit) else {
+            return self.say("Move to a part or a wire to break it.", Tone::Hint);
+        };
+        let all = Mishap::of(c, id, self.project.board);
+        if all.is_empty() {
+            return self.say("Nothing to break here. Choose a wire or another part.", Tone::Hint);
+        }
+        let now = all.iter().position(|m| self.sheet.mishaps.contains(m));
+        self.sheet.mishaps.retain(|m| m.at() != id);
+        let next = all.get(now.map_or(0, |i| i + 1)).copied();
+        let text = match next {
+            Some(m) => format!("{}, only in the simulation. x tries the next, X mends all.", m.title(c, self.project.board)),
+            None => "Mended.".into(),
+        };
+        self.sheet.mishaps.extend(next);
+        self.give_mishaps();
+        self.say(text, if next.is_some() { Tone::Warning } else { Tone::Success });
     }
 
     // ---- Edits ----
@@ -629,6 +671,12 @@ impl App {
             KeySymbol::Character('r') => self.rotate(),
             KeySymbol::Character('d') | KeySymbol::Delete | KeySymbol::Backspace => self.remove(),
             KeySymbol::Character('c') => self.recolor(),
+            KeySymbol::Character('x') => self.break_next(),
+            KeySymbol::Character('X') => {
+                self.sheet.mishaps.clear();
+                self.give_mishaps();
+                self.say("Everything is mended.", Tone::Success);
+            }
             KeySymbol::Character('e') => {
                 let Some(id) = self.chosen_part() else { return Ok(()) };
                 if self.setting(id).is_some() {
@@ -749,6 +797,7 @@ impl App {
             v.frame = self.frame.clone();
             v.pins = self.pins.clone();
             v.faults = faults;
+            v.broken = self.circuit.iter().flat_map(|c| self.sheet.mishaps.iter().map(|m| (m.at(), m.title(c, self.project.board)))).collect();
             v.info = info;
             v.listing = self.sheet.listing;
         });
@@ -806,9 +855,10 @@ impl App {
 
     fn describe(&self, c: &Circuit, id: u32) -> (String, termite::Color) {
         let board = self.project.board;
+        let broken: String = self.sheet.mishaps.iter().filter(|m| m.at() == id).map(|m| format!(". {}, on purpose", m.title(c, board))).collect();
         if let Some(w) = c.wires.iter().find(|w| w.id == id) {
             let color = WIRE_NAMES[w.color % WIRE_NAMES.len()];
-            return (format!("Wire from {} to {}, {color}", end_name(c, w.a, board), end_name(c, w.b, board)), wire_ink(w.color));
+            return (format!("Wire from {} to {}, {color}{broken}", end_name(c, w.a, board), end_name(c, w.b, board)), wire_ink(w.color));
         }
         let Some(p) = c.part(id) else { return (String::new(), DIM) };
         let mut text = format!("{} #{id}", part_title(p));
@@ -818,6 +868,7 @@ impl App {
         if let Some(r) = self.frame.as_ref().and_then(|f| f.reading(p)) {
             text += &format!(", {r}");
         }
+        text += &broken;
         match self.problems.iter().find(|f| f.part == Some(id)) {
             Some(f) => (format!("{text}. {}", f.message), severity_color(f.severity)),
             None => (text, SILK),
@@ -864,6 +915,9 @@ impl App {
                 }
                 if wire || part.is_some_and(|p| p.kind != Kind::Board) {
                     keys.push(("d", "Delete"));
+                }
+                if (wire || part.is_some_and(|p| p.kind != Kind::Board && p.kind.columns().is_none())) && matches!(self.link, Some(Connection::Simulation(_))) {
+                    keys.push(("x", "Break"));
                 }
                 keys.extend([("u", "Undo"), ("g", "Go to"), ("^S", "Save"), ("F2", "Code")]);
                 keys.extend(view::simulate(self).map(|what| ("F5", what)));

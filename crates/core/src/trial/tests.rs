@@ -251,7 +251,7 @@ fn what_the_guide_shows_is_right() {
     let blocks: Vec<&str> = guide.split("```json\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
     Suite::from_text(blocks[0]).unwrap();
     let steps = blocks[1].replace("\"do\":", "{\"tests\": [{\"name\": \"a\", \"seconds\": 5, \"expect\": [\"never gpio2\"], \"do\":") + "}]}";
-    assert_eq!(Suite::from_text(&steps).unwrap().tests[0].steps.len(), 4);
+    assert_eq!(Suite::from_text(&steps).unwrap().tests[0].steps.len(), 5);
     let quoted = |l: &str| l.split('`').nth(1).map(str::to_string);
     let rules: Vec<String> = guide.lines().filter(|l| ["| `always", "| `never", "| `once", "| `finally"].iter().any(|w| l.starts_with(w))).filter_map(quoted).collect();
     assert_eq!(rules.len(), 7);
@@ -259,4 +259,18 @@ fn what_the_guide_shows_is_right() {
     let goals: Vec<String> = guide.lines().filter(|l| l.starts_with("- `most") || l.starts_with("- `least")).filter_map(quoted).collect();
     assert_eq!(goals.len(), 3);
     goals.iter().for_each(|g| { Goal::parse(g).unwrap(); });
+}
+
+#[test]
+fn a_test_breaks_things_and_sees_what_comes_of_it() {
+    let (_dir, p) = project(Template::LineFollower);
+    let b = bench(&p);
+    let motor = b.circuit.parts.iter().find(|p| p.kind == crate::circuit::Kind::DcMotor).map(|p| crate::agent::label(p)).unwrap();
+    let test = |what: &str, more: &str| format!("{{\"name\": \"{what}\", \"seconds\": 3, \"overloads_allowed\": true, \"expect\": [\"finally robot.driven > 0.3\"], \"do\": [{{\"at\": 0, \"break\": \"{what}\"{more}}}]}}");
+    let run = |t: String| all(Work::tests(b.clone(), suite(&format!("{{\"tests\": [{t}]}}")))).tried[0].passed();
+    assert!(run(test("noisy ultrasonic1 1%", "").replace("ultrasonic1", &b.circuit.parts.iter().find(|p| p.kind == crate::circuit::Kind::Ultrasonic).map(|p| crate::agent::label(p)).unwrap())));
+    assert!(!run(test(&format!("stuck {motor}"), "")), "it turns on the spot");
+    assert!(run(test(&format!("stuck {motor}"), ", \"for\": 0.2")), "and drives on when it is well again");
+    let wrong = suite(&format!("{{\"tests\": [{}]}}", test("stuck board", "")));
+    assert!(super::run::check(&wrong, p.board, &b.circuit, b.scene.as_ref()).unwrap_err().contains("not a motor"));
 }

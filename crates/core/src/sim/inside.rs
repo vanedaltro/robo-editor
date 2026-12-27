@@ -143,7 +143,7 @@ impl Runner {
             self.begin();
         }
         self.ticks += 1;
-        if let Some(c) = shared.circuit.take() {
+        if let Some(c) = shared.rewired(&mut *self.world) {
             self.bus.set_circuit(&c);
             self.world.set_circuit(c);
         }

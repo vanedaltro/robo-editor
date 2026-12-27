@@ -1,6 +1,7 @@
 //! Commands that print and exit, for scripts and quick checks.
 
 use anyhow::{Context as _, Result, bail};
+use solder_core::mishap::Mishap;
 use solder_core::check;
 use solder_core::circuit::Circuit;
 use solder_core::debug;
@@ -66,7 +67,7 @@ pub fn problems(report: &Report, compiler: &[Diagnostic], circuit: Option<&Circu
             Ok(None) => {}
             Err(e) => out.push(Problem { severity: Severity::Error, message: format!("{e:#}"), at: here, part: None }),
         }
-        if let Err(e) = solder_core::trial::check(&project.root, c, world::of(project, c).ok().flatten().as_ref()) {
+        if let Err(e) = solder_core::trial::check(&project.root, project.board, c, world::of(project, c).ok().flatten().as_ref()) {
             out.push(Problem { severity: Severity::Error, message: e, at: Some((project.root.join(solder_core::trial::Suite::FILE), 0, 0)), part: None });
         }
     }
@@ -294,8 +295,9 @@ pub fn prepare(project: &Project) -> Result<Option<PathBuf>> {
     Ok(run_steps(plan.steps, &plan.dir)?.then_some(plan.program))
 }
 
-pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
+pub fn simulate(project: &Project, seconds: Option<f64>, breaks: &[String]) -> Result<bool> {
     let circuit = Circuit::load(&project.root, project.board)?;
+    let broken = breaks.iter().map(|b| Mishap::parse(b, &circuit, project.board)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
     let scene = world::of(project, &circuit)?;
     let tapes = scene.as_ref().map(story::lines).unwrap_or_default();
     let mut way = story::Story::default();
@@ -310,6 +312,9 @@ pub fn simulate(project: &Project, seconds: Option<f64>) -> Result<bool> {
         drop(tx.send(Event::Simulation(e)));
     });
     world::enter(&simulation, &scene);
+    if !broken.is_empty() {
+        simulation.set_mishaps(broken);
+    }
     let begun = Instant::now();
     let mut last = Frame::default();
     let mut warned = HashSet::new();
