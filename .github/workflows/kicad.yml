@@ -40,10 +40,15 @@ jobs:
           SOLDER_KICAD: ${{ github.workspace }}/for-kicad
           SOLDER_KICAD_DEMOS: ${{ github.workspace }}/demos
       - run: python3 .github/scripts/kicad.py for-kicad
-      - run: python3 .github/scripts/kicad.py demos
+      - if: always()
+        run: python3 .github/scripts/kicad.py demos
       - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: kicad-${{ matrix.kicad }}
-          path: for-kicad
+          path: |
+            for-kicad
+            demos/**/*.svg
+            demos/**/*.pdf
+            demos/**/*.json
           retention-days: 3

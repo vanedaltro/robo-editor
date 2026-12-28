@@ -752,7 +752,9 @@ fn draw_esp32(pen: &mut Pen, board: &Board, live: &Live) {
     // The board lies on its side: its top edge is on the left.
     let (usb, module) = if board.usb_on_top { (-1.9, n - 6.4) } else { (n - 1.4, -0.6) };
     let mid = w / 2.;
-    pen.rect(usb, mid - 1.1, usb + 2.2, mid + 1.1, 0.25, hex(0x9aa4a9));
+    if !board.has_camera() {
+        pen.rect(usb, mid - 1.1, usb + 2.2, mid + 1.1, 0.25, hex(0x9aa4a9));
+    }
     let half = (w / 2. - 1.6).min(2.6);
     pen.rect(module, mid - half, module + 5.6, mid + half, 0.15, pcb::shield());
     pen.text((module + 2.8, mid), 0.75, hex(0x3b4541), board.chip.name());

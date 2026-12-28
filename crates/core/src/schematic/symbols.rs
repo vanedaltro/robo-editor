@@ -191,6 +191,10 @@ fn imported(i: &Imported) -> Symbol {
         // A line of pins has a box all the same.
         let (l, r) = if r - l < 1 { (l as f32 - 0.5, r as f32 + 0.5) } else { (l as f32, r as f32) };
         let (t, b) = if b - t < 1 { (t as f32 - 0.5, b as f32 + 0.5) } else { (t as f32, b as f32) };
+        // Names stand inside. Beside pins on one side only there is always room for them.
+        let long = i.pins.iter().map(|p| p.chars().count()).max().unwrap_or(0) as f32 / 2. + 0.5;
+        let (to_left, to_right) = (i.places.iter().any(|p| (p.x as f32) < l), i.places.iter().any(|p| p.x as f32 > r));
+        let (l, r) = if to_left && !to_right { (l, r.max(l + long)) } else if to_right && !to_left { (l.min(r - long), r) } else { (l, r) };
         s.body = (l, t, r, b);
         s.shapes = vec![line(&[(l, t), (r, t), (r, b), (l, b), (l, t)])];
         for (pin, at) in s.pins.iter_mut().zip(&i.places) {

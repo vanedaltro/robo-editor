@@ -123,10 +123,10 @@ fn plain(name: &str) -> String {
     for (from, to) in [("{slash}", "/"), ("{backslash}", "\\"), ("{brace}", "{"), ("{space}", " "), ("{colon}", ":"), ("{dblquote}", "\""), ("{lt}", "<"), ("{gt}", ">"), ("{tab}", " "), ("{return}", " ")] {
         t = t.replace(from, to);
     }
-    if let Some(over) = t.strip_prefix("~{").and_then(|t| t.strip_suffix('}')) {
-        t = format!("n{over}");
+    while let Some((before, (over, after))) = t.split_once("~{").and_then(|(a, b)| Some((a, b.split_once('}')?))) {
+        t = format!("{before}n{over}{after}");
     }
-    t.replace("~{", "n").trim().to_string()
+    t.trim().to_string()
 }
 
 // ---- What the file has ----
@@ -169,6 +169,7 @@ struct LibSymbol {
 }
 
 fn lib_symbol(n: &Node) -> LibSymbol {
+    let nameless = n.get("pin_names").is_some_and(|p| p.says("hide"));
     let mut s = LibSymbol { power: n.get("power").is_some(), words: format!("{} {} {}", n.property("ki_keywords"), n.property("ki_description"), n.property("Description")).to_lowercase(), ..LibSymbol::default() };
     for part in n.all("symbol") {
         let mut ends = part.text(1).rsplit('_').map(|w| w.parse::<u32>().unwrap_or(0));
@@ -185,7 +186,7 @@ fn lib_symbol(n: &Node) -> LibSymbol {
                 _ => Spot(spot.0 + long, spot.1),
             };
             let of = |what| p.get(what).map_or("", |n| n.text(1)).to_string();
-            s.pins.push(LibPin { unit, style, number: of("number"), also: Vec::new(), name: of("name"), at: spot, inner, supply: p.text(1) == "power_in" && p.says("hide") });
+            s.pins.push(LibPin { unit, style, number: of("number"), also: Vec::new(), name: if nameless && !s.power && matches!(of("name").strip_prefix("Pin_"), Some(_)) { String::new() } else { of("name") }, at: spot, inner, supply: p.text(1) == "power_in" && p.says("hide") });
         }
         for shape in part.list() {
             let corners: Vec<Spot> = match shape.head() {
@@ -327,13 +328,16 @@ impl Nets {
         for (pin, at) in p.symbols.iter().flat_map(|s| &s.pins) {
             let i = n.spot(*at);
             if pin.supply {
-                let name = n.name(Scope::Global, &pin.name);
+                let name = n.name(Scope::Global, &plain(&pin.name));
                 n.join(i, name);
             }
         }
         for (_, at) in p.sheets.iter().flat_map(|s| &s.pins) {
             n.spot(*at);
         }
+        // A plain name joins a global one with the same text, on its own sheet.
+        let both: Vec<(usize, usize)> = n.named.iter().filter(|(k, _)| k.0 == Scope::Local).filter_map(|(k, i)| Some((*i, *n.named.get(&(Scope::Global, k.1.clone()))?))).collect();
+        both.into_iter().for_each(|(a, b)| n.join(a, b));
         n
     }
 }
@@ -443,7 +447,14 @@ impl Reader<'_> {
             self.note(format!("{name} has no symbol in the file, so it is left out"));
             return;
         };
-        let value = plain(n.property("Value"));
+        let mut value = n.property("Value").to_string();
+        // It can stand in another field, such as `${SIM.PARAMS}`.
+        if let Some(field) = value.strip_prefix("${").and_then(|v| v.strip_suffix('}')) {
+            let text = n.all("property").find(|p| p.text(1).eq_ignore_ascii_case(field)).map_or("", |p| p.text(2));
+            let given = pairs(text);
+            value = ["r", "c", "l"].iter().find_map(|k| given.get(*k)).cloned().unwrap_or_else(|| text.to_string());
+        }
+        let value = plain(&value);
         if n.says("dnp") && n.get("dnp").is_some_and(|d| d.text(1) == "yes") {
             self.note(format!("{name} is marked as not fitted, so it is left out"));
             return;
@@ -470,6 +481,11 @@ impl Reader<'_> {
                 Some((first, _)) => first.also.push(q.number.clone()),
                 None => pins.push((q.clone(), at)),
             }
+        }
+        // Older files have supplies that are no more than an invisible pin.
+        if !symbol.power && name.starts_with('#') && let [(pin, at)] = &pins[..] && pin.supply {
+            p.tags.push(Tag { scope: Scope::Global, kind: LabelKind::Power, text: plain(&pin.name), at: *at, turn });
+            return;
         }
         if symbol.power {
             if value != "PWR_FLAG" && !lib.ends_with(":PWR_FLAG") && let Some((_, at)) = pins.first() && !value.is_empty() {
@@ -626,6 +642,21 @@ fn known(s: &Placed, all: &[Placed], tell: &mut Vec<String>) -> Option<Known> {
             return made("transformer", l, String::new());
         }
     }
+    // Many have libraries of their own. Everybody calls a resistor R1, though.
+    let letters = s.name.trim_end_matches(|c: char| !c.is_alphabetic());
+    if !s.several && number(&s.value).is_some() && family != "Simulation_SPICE" && let Some(l) = numbers(&["1", "2"]) {
+        let small = format!("{} {words}", what.to_lowercase());
+        let kind = match letters {
+            "R" if !small.contains("therm") && !small.contains("varistor") => "resistor",
+            "C" if small.starts_with("cp") || small.contains("polari") && !small.contains("unpolari") || small.contains("electrolytic") => "polarized",
+            "C" => "capacitor",
+            "L" => "inductor",
+            _ => "",
+        };
+        if !kind.is_empty() {
+            return made(kind, l, amount(""));
+        }
+    }
     // The name of a real part, if Solder has a model for it.
     let mut model = |usual: &str, kinds: &[&str]| match models::find(&s.value).or_else(|| models::find(&format!("LED_{}", s.value))).filter(|m| kinds.contains(&m.kind)) {
         Some(m) => m.name.to_string(),
@@ -636,9 +667,9 @@ fn known(s: &Placed, all: &[Placed], tell: &mut Vec<String>) -> Option<Known> {
             usual.into()
         }
     };
-    if family == "LED" || is(&["LED", "D"]) || family == "Diode" {
+    if family == "LED" || is(&["LED", "D"]) || family == "Diode" || letters == "D" && s.pins.len() == 2 && names(&["A", "K"]).is_some() {
         let l = names(&["A", "K"])?;
-        return if family == "LED" || is(&["LED"]) {
+        return if family == "LED" || what.to_uppercase().contains("LED") {
             made("led", l, model("LED_RED", &["led"]))
         } else if what.contains("Zener") || words.contains("zener") {
             made("zener", l, model("Z5V1", &["zener"]))
@@ -651,7 +682,7 @@ fn known(s: &Placed, all: &[Placed], tell: &mut Vec<String>) -> Option<Known> {
     if family == "Switch" && (what.starts_with("SW_Push") || what.starts_with("SW_SPST")) && let Some(l) = numbers(&["1", "2"]) {
         return made("switch", l, "open".into());
     }
-    if what.starts_with("Q_") || family.starts_with("Transistor") {
+    if what.starts_with("Q_") || family.starts_with("Transistor") || letters == "Q" {
         let says = |a: &str, b: &str| what.contains(a) || words.contains(b);
         if let Some(l) = names(&["C", "B", "E"]) {
             return if says("PNP", "pnp") { made("pnp", l, model("PNP", &["pnp"])) } else if says("NPN", "npn") { made("npn", l, model("NPN", &["npn"])) } else { None };
@@ -845,6 +876,25 @@ impl Maker<'_> {
             called.entry(page.nets.root(page.nets.named[key])).or_insert((kind, text));
         }
 
+        // What is where, so that no pin lands on another net.
+        let mut there: HashMap<Point, usize> = HashMap::new();
+        for spot in page.nets.of.keys() {
+            there.insert(grid.at(*spot), page.nets.at(*spot));
+        }
+        for (a, b) in page.wires.iter().filter(|_| wired) {
+            let (of, a, b) = (page.nets.at(*a), grid.at(*a), grid.at(*b));
+            let mid = corner(a, b, true);
+            for (from, to) in [(a, mid), (mid, b)] {
+                let d = pt((to.x - from.x).signum(), (to.y - from.y).signum());
+                let mut at = from;
+                while at != to {
+                    at = at + d;
+                    there.entry(at).or_insert(of);
+                }
+            }
+        }
+        let clear = |leg: &Leg, at: Point| there.get(&at).is_none_or(|n| *n == page.nets.at(match leg { Leg::Here(s) | Leg::Elsewhere(s) => *s }));
+
         // Parts, each with the nets of its pins.
         let mut told = Vec::new();
         let mut ends: Vec<(u32, usize, Leg)> = Vec::new();
@@ -871,7 +921,7 @@ impl Maker<'_> {
             let library = Library::of(&self.s);
             let shape = library.get(&symbol).expect("it was found there");
             let mut part = Part { id: self.id(), symbol, name, value, params, ..Part::default() };
-            fit(&mut part, shape, &legs, grid, shape.id.contains(':').then_some((s.turn, s.mirror)));
+            fit(&mut part, shape, &legs, grid, shape.id.contains(':').then_some((s.turn, s.mirror)), &clear);
             ends.extend(legs.iter().enumerate().map(|(i, l)| (part.id, i, *l)));
             sheet.parts.push(part);
         }
@@ -891,8 +941,10 @@ impl Maker<'_> {
             let name = (1..).map(|n| if n == 1 { own.clone() } else { format!("{own}_{n}") }).find(|n| !refs.contains(&n.to_lowercase())).expect("one is free");
             refs.insert(name.to_lowercase());
             let mut part = Part { id: self.id(), symbol: symbol.id.clone(), name, ..Part::default() };
-            let there: Vec<Leg> = legs.iter().map(|l| l.unwrap_or(Leg::Elsewhere(Spot::default()))).collect();
-            fit(&mut part, symbol, &there, grid, Some((0, false)));
+            let known: Vec<(usize, Leg)> = legs.iter().enumerate().filter_map(|(i, l)| Some((i, (*l)?))).collect();
+            let mut shape = symbol.clone();
+            shape.pins = known.iter().map(|(i, _)| symbol.pins[*i].clone()).collect();
+            fit(&mut part, &shape, &known.iter().map(|k| k.1).collect::<Vec<_>>(), grid, Some((0, false)), &clear);
             ends.extend(legs.iter().enumerate().filter_map(|(i, l)| Some((part.id, i, (*l)?))));
             sheet.parts.push(part);
         }
@@ -904,6 +956,8 @@ impl Maker<'_> {
         let mut labels: Vec<(u32, usize)> = Vec::new();
         let mut tag = |id: u32, sheet: &mut Sheet, called: &mut HashMap<usize, (LabelKind, String)>, labels: &mut Vec<(u32, usize)>, at: Point, of: usize, turn: u8| {
             let (kind, text) = called.entry(of).or_insert_with(|| (LabelKind::Net, names.fresh("net"))).clone();
+            // Those of supplies point up and those of ground down when they are not turned.
+            let turn = match kind { LabelKind::Ground => (turn + 3) % 4, LabelKind::Power => (turn + 1) % 4, _ => turn };
             if !sheet.labels.iter().any(|l| l.at == at && l.kind == kind) {
                 sheet.labels.push(Label { id, kind, text: if kind == LabelKind::Ground { String::new() } else { text }, at, turn });
                 labels.push((id, of));
@@ -936,7 +990,8 @@ impl Maker<'_> {
                     sheet.labels.push(Label { id, kind: LabelKind::Junction, text: String::new(), at, turn: 0 });
                 }
             }
-            for t in &page.tags {
+            // A supply at the part of an op-amp that is not drawn has nothing to do.
+            for t in page.tags.iter().filter(|t| !used.contains(&t.at)) {
                 let of = page.nets.at(t.at);
                 let text = if t.scope == Scope::Global { self.global.texts[&t.text].clone() } else { self.local[ix].texts[&t.text].clone() };
                 let kind = match t.scope {
@@ -949,6 +1004,17 @@ impl Maker<'_> {
                 let turn = if t.kind == LabelKind::Power || kind != LabelKind::Power && kind != LabelKind::Ground { t.turn } else { 0 };
                 sheet.labels.push(Label { id, kind, text: if kind == LabelKind::Ground { String::new() } else { text }, at: grid.at(t.at), turn });
                 labels.push((id, of));
+            }
+            // The pins for a supply that nobody sees in KiCad.
+            for (pin, at) in page.symbols.iter().flat_map(|s| &s.pins).filter(|(p, at)| p.supply && !used.contains(at)) {
+                let text = self.global.texts[&plain(&pin.name)].clone();
+                let kind = if is_ground(&text) { LabelKind::Ground } else { LabelKind::Power };
+                let place = grid.at(*at);
+                if !sheet.labels.iter().any(|l| l.at == place && l.kind == kind) {
+                    let id = self.id();
+                    sheet.labels.push(Label { id, kind, text: if kind == LabelKind::Ground { String::new() } else { text }, at: place, turn: 0 });
+                    labels.push((id, page.nets.at(*at)));
+                }
             }
             let mut router = Router::new(&sheet, &library);
             for (part, pin, leg) in &ends {
@@ -1041,10 +1107,10 @@ fn letter(unit: u32) -> char {
 }
 
 /// Turns and moves a part so that its pins are near those in KiCad, best in line with them.
-fn fit(part: &mut Part, symbol: &Symbol, legs: &[Leg], grid: Grid, fixed: Option<(u8, bool)>) {
+fn fit(part: &mut Part, symbol: &Symbol, legs: &[Leg], grid: Grid, fixed: Option<(u8, bool)>, clear: &dyn Fn(&Leg, Point) -> bool) {
     let ends: Vec<(Point, Point)> = legs.iter().zip(&symbol.pins).filter_map(|(l, p)| if let Leg::Here(s) = l { Some((grid.at(*s), p.at)) } else { None }).collect();
     let n = ends.len().max(1) as f32;
-    let mut best: Option<((i32, i32, u8, i32), u8, bool, Point)> = None;
+    let mut best: Option<((usize, i32, i32, u8, i32), u8, bool, Point)> = None;
     for way in 0..8u8 {
         let (turn, mirror) = (way % 4, way > 3);
         if fixed.is_some_and(|f| f != (turn, mirror)) {
@@ -1061,7 +1127,8 @@ fn fit(part: &mut Part, symbol: &Symbol, legs: &[Leg], grid: Grid, fixed: Option
                 slanted += i32::from(d.x != 0 && d.y != 0);
                 far += d.x.abs() + d.y.abs();
             }
-            let cost = (slanted, far, way, dx.abs() + dy.abs());
+            let wrong = legs.iter().zip(&symbol.pins).filter(|(l, own)| !clear(l, p.place(own.at))).count();
+            let cost = (wrong, slanted, far, way, dx.abs() + dy.abs());
             if best.as_ref().is_none_or(|(c, ..)| cost < *c) {
                 best = Some((cost, turn, mirror, p.at));
             }

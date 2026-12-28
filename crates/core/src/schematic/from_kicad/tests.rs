@@ -74,6 +74,7 @@ type Pins = &'static [(u32, &'static str, &'static str, f64, f64, u32, f64)];
 const SYMBOLS: &[(&str, &str, Pins)] = &[
     ("Device:R", "", &[(1, "1", "~", 0., 3.81, 270, 1.27), (1, "2", "~", 0., -3.81, 90, 1.27)]),
     ("Device:R_Small", "", &[(1, "1", "~", 0., 2.54, 270, 0.762), (1, "2", "~", 0., -2.54, 90, 0.762)]),
+    ("mine:RES_0402_10K_1%", "", &[(1, "1", "~", 0., 3.81, 270, 1.27), (1, "2", "~", 0., -3.81, 90, 1.27)]),
     ("Device:C", "", &[(1, "1", "~", 0., 3.81, 270, 2.794), (1, "2", "~", 0., -3.81, 90, 2.794)]),
     ("Device:LED", "", &[(1, "1", "K", -3.81, 0., 0, 2.54), (1, "2", "A", 3.81, 0., 180, 2.54)]),
     ("Diode:1N4148", "", &[(1, "1", "K", -3.81, 0., 0, 2.54), (1, "2", "A", 3.81, 0., 180, 2.54)]),
@@ -133,7 +134,7 @@ impl Pen {
         let mut lib = String::new();
         for (id, words, pins) in SYMBOLS {
             let (name, power) = (id.split(':').nth(1).unwrap(), if id.starts_with("power") { "(power)" } else { "" });
-            lib += &format!("(symbol \"{id}\" {power} (exclude_from_sim no) (in_bom yes) (on_board yes)\n(property \"Reference\" \"{}\" (at 0 0 0) (effects (font (size 1.27 1.27))))\n(property \"Value\" \"{name}\" (at 0 0 0) (effects (font (size 1.27 1.27))))\n(property \"ki_keywords\" \"{words}\" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))\n", if power.is_empty() { "U" } else { "#PWR" });
+            lib += &format!("(symbol \"{id}\" {power} (pin_names (offset 1.016) hide) (exclude_from_sim no) (in_bom yes) (on_board yes)\n(property \"Reference\" \"{}\" (at 0 0 0) (effects (font (size 1.27 1.27))))\n(property \"Value\" \"{name}\" (at 0 0 0) (effects (font (size 1.27 1.27))))\n(property \"ki_keywords\" \"{words}\" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))\n", if power.is_empty() { "U" } else { "#PWR" });
             for unit in 1..=pins.iter().map(|p| p.0).max().unwrap() {
                 lib += &format!("(symbol \"{name}_{unit}_1\"\n");
                 for (_, number, pin, x, y, turn, long) in pins.iter().filter(|p| p.0 == unit) {
@@ -194,6 +195,7 @@ fn circuit() -> String {
     pen.part("Connector_Generic:Conn_01x04", "J1", "Plug", 1, 8, 40, 0, "y");
     pen.wire(&[(12, 38), (20, 38), (20, 40)]);
     pen.wire(&[(12, 40), (16, 40), (16, 50), (40, 50)]);
+    pen.part("mine:RES_0402_10K_1%", "R3", "10K", 1, 52, 17, 0, "");
     pen.dot(40, 50);
     pen.label("global_label", "OUT", 12, 42);
     pen.label("label", "OUT", 12, 44);
@@ -210,6 +212,7 @@ fn circuit() -> String {
     pen.part("Device:C", "C1", "0,1µF/50V", 1, 74, 70, 0, "");
     pen.wire(&[(74, 62), (74, 67)]);
     pen.wire(&[(74, 73), (74, 78), (40, 78), (40, 50)]);
+    pen.label("label", "+5V", 86, 60);
     // Two that cross without a dot stay apart.
     pen.wire(&[(60, 40), (60, 90)]);
     pen.label("label", "alone", 60, 90);
@@ -235,6 +238,7 @@ fn symbols_of_kicad_keep_their_pins_however_they_lie() {
             let fine = match (p.symbol.as_str(), pin.name.as_str()) {
                 ("resistor" | "capacitor" | "switch", n) => n == number,
                 ("opamp", "OUT") => there == "~",
+                ("sub:Conn_01x04" | "sub:RES_0402_10K_1%", n) => n == number,
                 (_, n) => n == there,
             };
             assert!(fine, "{id}: {} of {} is on pin {number}, {there}", pin.name, p.symbol);
@@ -243,7 +247,7 @@ fn symbols_of_kicad_keep_their_pins_however_they_lie() {
     }
     let mut seen: Vec<_> = seen.into_iter().collect();
     seen.sort();
-    assert_eq!(seen, ["capacitor", "diode", "led", "nmos", "npn", "opamp", "resistor", "sub:Conn_01x04", "switch"]);
+    assert_eq!(seen, ["capacitor", "diode", "led", "nmos", "npn", "opamp", "resistor", "sub:Conn_01x04", "sub:RES_0402_10K_1%", "switch"]);
 }
 
 #[test]
@@ -251,20 +255,43 @@ fn a_circuit_of_kicad_is_the_same_here() {
     let i = from(&[("a.kicad_sch".into(), circuit())]);
     let s = &i.schematic.sheets[0];
     let part = |name: &str| s.parts.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no {name}"));
+    assert_eq!((part("R3").symbol.as_str(), part("R3").value.as_str()), ("resistor", "10k"));
     assert_eq!((part("R1").value.as_str(), part("R2").value.as_str(), part("C1").value.as_str()), ("4.7k", "1meg", "0.1u"));
     let text = netlist(&i.schematic).text;
     let line = |name: &str| text.lines().find(|l| l.to_lowercase().starts_with(&format!("{} ", name.to_lowercase()))).unwrap_or_else(|| panic!("no {name} in\n{text}")).split(' ').map(String::from).collect::<Vec<_>>();
     assert_eq!(line("R1")[1], "+5V");
     assert_eq!((line("Q1")[1].clone(), line("Q1")[3].clone()), (line("D1")[2].clone(), "0".into()));
     assert_eq!(line("R1")[2], line("D1")[1]);
-    // The plain name and the one for all sheets are two nets in KiCad.
+    // A plain name joins the one for all sheets that says the same.
     let (a, b) = (line("XU1A"), line("XU1B"));
-    assert_eq!((a[2].as_str(), a[5].as_str(), a[1].as_str()), ("OUT", "OUT", "OUT_2"));
+    assert_eq!((a[2].as_str(), a[5].as_str(), a[1].as_str()), ("OUT", "OUT", "OUT"));
     assert_eq!((&a[3..5], &b[3..5]), (&["+5V".to_string(), "0".into()][..], &["+5V".to_string(), "0".into()][..]));
     assert_eq!(line("C1")[2], "0");
     assert!(i.problems.iter().any(|p| p.message.starts_with("J1 is a box")), "{:?}", i.problems);
     assert!(!i.problems.iter().any(|p| p.message.contains("instead of wires")), "{:?}", i.problems);
     assert_eq!(Schematic::from_text(&i.schematic.to_text()).unwrap(), i.schematic);
+}
+
+/// KiCad's simulator has its values in fields of their own.
+#[test]
+fn sources_and_values_of_the_simulator_are_read() {
+    let mut text = circuit();
+    let field = |text: &mut String, name: &str, value: &str, params: &str| {
+        let (old, new) = (format!("(property \"Reference\" \"{name}\""), format!("(property \"Sim.Params\" \"{params}\" (at 0 0 0))\n(property \"Reference\" \"{name}\""));
+        let at = text.find(&old).unwrap();
+        text.replace_range(at..at + old.len(), &new);
+        let at = at + text[at..].find("(property \"Value\" ").unwrap();
+        let end = at + text[at..].find(" (at").unwrap();
+        text.replace_range(at..end, &format!("(property \"Value\" \"{value}\""));
+    };
+    field(&mut text, "R1", "${SIM.PARAMS}", "r=\\\"2k2\\\"");
+    field(&mut text, "C1", "${SIM.PARAMS}", "y1=0 y2=3.3 td=0 tr=1n tf=1n tw=5u per=10u");
+    let text = text.replace("Device:C\"", "Simulation_SPICE:VPULSE\"").replace("\"C1\"", "\"V1\"");
+    let s = from(&[("a.kicad_sch".into(), text)]).schematic;
+    let part = |name: &str| s.sheets[0].parts.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(part("R1").value, "2.2k");
+    let v = part("V1");
+    assert_eq!((v.symbol.as_str(), v.value.as_str(), v.params["width"].as_str(), v.params["period"].as_str()), ("vpulse", "3.3", "5u", "10u"));
 }
 
 #[test]
@@ -302,6 +329,8 @@ fn what_kicad_compares() {
             std::fs::create_dir_all(&to).unwrap();
             std::fs::write(to.join(format!("{name}.kicad_sch")), &text).unwrap();
             std::fs::write(to.join("nets.json"), serde_json::to_string(&by_the_rules(&text, &mut |_| None)).unwrap()).unwrap();
+            let made = from(&[("a.kicad_sch".into(), text)]).schematic;
+            std::fs::write(to.join("solder.svg"), crate::schematic::draw::svg(&made, 0, false)).unwrap();
         }
     }
     let Some(demos) = std::env::var_os("SOLDER_KICAD_DEMOS") else { return };
@@ -316,6 +345,7 @@ fn what_kicad_compares() {
                 let nets = by_the_rules(&std::fs::read_to_string(&f).unwrap(), &mut |n| std::fs::read_to_string(folder.join(n)).ok());
                 std::fs::write(f.with_extension("nets.json"), serde_json::to_string(&nets).unwrap()).unwrap();
                 std::fs::write(f.with_extension("schem"), made.schematic.to_text()).unwrap();
+                std::fs::write(f.with_extension("svg"), crate::schematic::draw::svg(&made.schematic, 0, false)).unwrap();
                 let parts = |boxes: bool| made.schematic.sheets.iter().flat_map(|s| &s.parts).filter(|p| p.symbol.starts_with("sub:") == boxes).count();
                 println!("{}: {} parts, {} boxes, {} sheets with names instead of wires", f.display(), parts(false), parts(true), made.problems.iter().filter(|p| p.message.contains("instead of wires")).count());
                 seen += 1;
