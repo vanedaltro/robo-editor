@@ -131,6 +131,17 @@ pub fn test(s: &mut Session, a: &Value, context: &Context) -> Result<String> {
     Ok(note + &text(tell(&work, &work.tried[0])))
 }
 
+pub fn weak(s: &mut Session, _: &Value, context: &Context) -> Result<String> {
+    let suite = suite(s)?;
+    let (bench, _, note) = match bench(s, context, false)? {
+        Ok(b) => b,
+        Err(report) => return Ok(format!("The program does not compile for the simulator, so nothing was tried.\n{report}")),
+    };
+    let mut work = Work::weak(bench, suite).map_err(|e| anyhow!(e))?;
+    go(&mut work, context)?;
+    Ok(note + &text(trial::weak::tell(&work)))
+}
+
 pub fn tune(s: &mut Session, a: &Value, context: &Context) -> Result<String> {
     let mut suite = suite(s)?;
     let mut t = suite.tune.take().unwrap_or_else(|| Tuning { goal: String::new(), tries: 100, values: Vec::new(), extra: Default::default() });

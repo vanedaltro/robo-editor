@@ -1290,13 +1290,18 @@ fn the_robot_is_tested_and_tuned_beside_the_code() {
     let code = std::fs::read_to_string(&main).unwrap().replace("float kp = 1.2;", "float kp = 0.1;");
     std::fs::write(&main, &code).unwrap();
     b.app.set_params(solder_core::tune::find(&main, &code));
-    b.app.try_robot(true, &mut b.session).unwrap();
+    b.app.try_robot(solder_core::trial::Aim::Tune, &mut b.session).unwrap();
     b.wait(90, |a| a.trials.is_none());
     let kp = b.app.knobs.iter().find(|k| k.param.name == "kp").unwrap();
     assert!(kp.live > 0.1, "{}", kp.live);
     assert_eq!(std::fs::read_to_string(&main).unwrap(), code);
+    // What breaks it is told in the same place.
+    b.app.try_robot(solder_core::trial::Aim::Weak, &mut b.session).unwrap();
+    b.wait(90, |a| a.trials.is_none());
+    b.app.show(&mut b.session).unwrap();
+    assert!(b.screen().contains("single failures make a test fail"), "{}", b.screen());
     // The same key stops them.
-    b.app.try_robot(true, &mut b.session).unwrap();
+    b.app.try_robot(solder_core::trial::Aim::Tune, &mut b.session).unwrap();
     b.alt('t');
     assert!(b.app.trials.is_none());
     // Without tests it makes a first one.

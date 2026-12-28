@@ -158,6 +158,11 @@ enum Command {
         #[arg(long, conflicts_with = "only")]
         new: bool,
     },
+    /// Let each wire, sensor and motor fail once, and see which failures the tests in tests.json notice
+    WeakSpots {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+    },
     /// Try many settings of the values marked with @tune, and find the best that passes all tests
     Tune {
         #[arg(default_value = ".")]
@@ -276,6 +281,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Parts { path, csv } => batch::parts(path, csv),
         Command::World { folder, new } => world::run(&open(folder)?, new),
         Command::Test { folder, only, new } => trial::test(&open(folder)?, new, &only),
+        Command::WeakSpots { folder } => trial::weak_spots(&open(folder)?),
         Command::Tune { folder, goal, tries, values, write } => trial::tune(&open(folder)?, goal, tries, values, write),
         Command::Machine(c) => machine::run(c),
         Command::Scope(o) => scope::run(&o),

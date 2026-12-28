@@ -25,6 +25,12 @@ Next are the points below, in this order.
 8. **Battery life, with sleep modes:** done, in version 0.7.0. [How long a battery lasts](docs/guide.md#batteries-and-sleep), with sketches that sleep and wake by a timer or a pin. Next for it: what WiFi takes, and Rust programs that sleep.
 9. **Networking:** done, in version 0.7.0. [Web requests, secure connections and MQTT](docs/guide.md#the-network) from a simulated sketch to real servers.
 
+10. **Weak spots:** done, for the next version. [Each wire, sensor and motor fails once](docs/tests.md#find-the-weak-spots), and the robot tests tell which failures matter.
+11. **Rewind the simulation:** go back to the moment the robot left the line, and see every variable, pin and voltage as it was then.
+12. **Guided wiring:** one wire at a time to plug in on the real breadboard, and the connected ESP32 checks what it can.
+13. **Live twin:** the real robot moves in the 3D world while it drives, next to the simulated one.
+14. **ESP32-CAM:** a simulated camera that sees the 3D world, to try vision code without hardware.
+
 ## Later
 
 - Bluetooth, and WiFi that gets weak or lost

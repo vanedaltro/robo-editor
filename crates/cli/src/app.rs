@@ -26,6 +26,7 @@ use solder_core::debug::{self, Command};
 use solder_core::serial::{self, BAUD_RATES, Link, SIMULATED_BOARD, SIMULATOR};
 use solder_core::sim::{self, Simulation};
 use solder_core::telemetry::Telemetry;
+use solder_core::trial::Aim;
 use solder_core::toolchain::{self, Action, Flashing, Interrupts, Running, Step};
 use solder_core::tune;
 use std::collections::{HashSet, VecDeque};
@@ -913,10 +914,11 @@ impl App {
                     self.focus_editor(session)?;
                 }
             }
-            actions::TEST => self.try_robot(false, session)?,
+            actions::TEST => self.try_robot(Aim::Test, session)?,
             actions::KEEP => self.keep_measured(),
             actions::MATCH => self.match_motors(session)?,
-            actions::TUNE => self.try_robot(true, session)?,
+            actions::TUNE => self.try_robot(Aim::Tune, session)?,
+            actions::WEAK => self.try_robot(Aim::Weak, session)?,
             actions::SHOW_WORLD => self.toggle_world(session)?,
             actions::SHOW_SCREENS => self.toggle_screens(session)?,
             actions::SHOW_SCHEMATIC => self.toggle_schematic(session)?,

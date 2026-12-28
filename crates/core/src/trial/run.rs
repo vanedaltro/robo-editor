@@ -324,7 +324,7 @@ impl Alone {
             }
             let Some(o) = self.orders.pop_front() else { return Ok(true) };
             let w = &self.work;
-            self.now = Some((o, Run::new(&w.bench, &w.suite.tests[o.test], o.start, w.goal(), &w.params, &w.tried[o.setting].values)?));
+            self.now = Some((o, Run::new(&w.bench, &w.test(&o), o.start, w.goal(), &w.params, &w.tried[o.setting].values)?));
         }
         Ok(false)
     }
@@ -350,7 +350,7 @@ pub fn drive(work: &mut Work, threads: usize, cancel: &(dyn Fn() -> bool + Sync)
         }
         let next = AtomicUsize::new(0);
         let one = |o: &Order| -> Result<Option<Outcome>, String> {
-            let test = &work.suite.tests[o.test];
+            let test = &*work.test(o);
             let goal = work.goal();
             if let Code::Real(program) = &work.bench.code {
                 return in_real_time(program.clone(), &work.bench, test, o.start, goal, cancel);
