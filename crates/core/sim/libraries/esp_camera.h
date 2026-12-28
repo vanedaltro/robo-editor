@@ -7,7 +7,12 @@
 #ifdef SOLDER_QUICK
 struct timeval { long tv_sec; long tv_usec; };
 #else
+#if __has_include(<sys/time.h>)
 #include <sys/time.h>
+#elif !defined(_TIMEVAL_DEFINED)
+#define _TIMEVAL_DEFINED
+struct timeval { long tv_sec; long tv_usec; };
+#endif
 #include <vector>
 #endif
 
