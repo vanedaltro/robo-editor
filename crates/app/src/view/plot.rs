@@ -38,7 +38,10 @@ impl Workspace {
             .size_full()
             .items_start()
             .child(div().flex_1().min_w_0().h_full().child(plot))
-            .child(self.render_knobs(cx))
+            .child(match self.render_values(cx) {
+                Some(values) => values.into_any_element(),
+                None => self.render_knobs(cx).into_any_element(),
+            })
     }
 
     pub(super) fn render_reality_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -92,7 +95,8 @@ impl Workspace {
         h_flex().flex_none().flex_wrap().px_3().pt_2().gap_1().children(
             self.session.telemetry.channels.iter().enumerate().map(|(ix, c)| {
                 let color = theme::series(ix, cx);
-                let latest = c.points.back().map_or(0., |p| p.1);
+                let until = self.rewind.back.map_or(c.points.len(), |t| c.points.partition_point(|p| p.0 <= t));
+                let latest = until.checked_sub(1).and_then(|i| c.points.get(i)).map_or(0., |p| p.1);
                 h_flex()
                     .id(("channel", ix))
                     .px_2()
@@ -118,7 +122,9 @@ impl Workspace {
 
     fn render_plot(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = &self.session.telemetry;
-        let end = t.latest_time().max(WINDOW);
+        // A past moment has some of what came after it to its right.
+        let back = self.rewind.back;
+        let end = back.map_or(t.latest_time(), |b| (b + 0.3 * WINDOW).min(t.latest_time())).max(WINDOW);
         let start = end - WINDOW;
         // What the real robot did, from the moment this run began to print.
         let begun = t.first.unwrap_or(0.);
@@ -142,10 +148,10 @@ impl Workspace {
             .filter(|(_, c)| c.visible)
             .map(|(ix, c)| {
                 let first = c.points.partition_point(|p| p.0 < start);
-                (theme::series(ix, cx), c.points.range(first..).copied().collect())
+                (theme::series(ix, cx), c.points.range(first..).take_while(|p| p.0 <= end).copied().collect())
             })
             .collect();
-        let (grid, label) = (cx.theme().border, cx.theme().muted_foreground);
+        let (grid, label, cursor) = (cx.theme().border, cx.theme().muted_foreground, cx.theme().primary);
         canvas(
             |_, _, _| {},
             move |bounds: Bounds<Pixels>, _, window, cx| {
@@ -184,6 +190,9 @@ impl Workspace {
                     text(format!("{t:.0} s"), point(left, area.bottom() + px(4.)), TextAlign::Left, window, cx);
                 }
                 window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
+                    if let Some(b) = back {
+                        window.paint_quad(fill(Bounds::new(point(x(b), area.top()), size(px(1.5), area.size.height)), cursor));
+                    }
                     for (color, points) in &real {
                         // Dashes of the same length, whatever the points are apart.
                         let (mut path, mut gone, mut drawn) = (PathBuilder::stroke(px(1.5)), 0f32, false);

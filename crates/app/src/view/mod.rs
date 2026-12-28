@@ -10,6 +10,7 @@ mod debugger;
 mod plot;
 mod plugged;
 mod machine;
+mod rewind;
 mod schematic;
 mod scope;
 mod trial;

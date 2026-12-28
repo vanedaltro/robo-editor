@@ -397,6 +397,17 @@ Good to know:
 - It needs the quick simulator, so it works for Arduino sketches that its interpreter knows, and looks at the first 30 seconds.
 - So far this was tried with recordings made by the simulator itself, not with a real motor.
 
+### Rewind
+
+The robot left the line, and you looked away? Drag the time bar above the lower panel back to that moment. The circuit, the displays, the pins, the plot and the robot in its world show what was there then. The arrows go one moment at a time, and **Now** returns to the present.
+
+- The simulation runs on while you look back. After it ends, you can still go through all of it until the next one starts.
+- **Variables:** beside the plot stands what your sketch's global variables held at that moment. Those that had just changed are in colour. So far this works where the quick simulator runs the sketch, which is the demo in the browser. The desktop app compiles sketches, and their variables are not kept yet.
+- Variables inside functions, objects and arrays of more than 16 numbers are not shown. The scope and the Monitor stay in the present.
+- About the last minute is kept in steps of 30 ms. What lies further back gets coarser, so even a long run stays from its start.
+
+This is newer than Solder 0.7.0.
+
 ### Break it on purpose
 
 A robot that works on the desk may stop when a wire shakes loose or the battery runs down. Try that in the simulator first, and see what your program does.
