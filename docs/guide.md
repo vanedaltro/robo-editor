@@ -433,7 +433,24 @@ All of it can change while the simulation runs. It is never saved in `circuit.js
 
 The button with the traces under the circuit draws what is on the breadboard as a schematic, `circuit.schem`, and opens it. Every connection is the same, and the numbers are too: `resistor2` is `R2`. Resistors, capacitors, LEDs, transistors and the like get their own symbols. The ESP32, modules and chips become boxes with their pins, and the ESP32 shows the pins that are in use.
 
-You can simulate the drawing with ngspice, for the analog part of the circuit: the ESP32 gives its 3.3 V, regulators give their voltage, and light sensors, buzzers and DC motors that stand still are resistors. All other pins of boxes are open ends. Your program does not run there. It is a copy, so later changes to one do not reach the other, and there is no way back from a schematic to the breadboard yet.
+You can simulate the drawing with ngspice, for the analog part of the circuit: the ESP32 gives its 3.3 V, regulators give their voltage, and light sensors, buzzers and DC motors that stand still are resistors. All other pins of boxes are open ends. Your program does not run there. It is a copy, so later changes to one do not reach the other.
+
+### From a schematic to the breadboard
+
+**Put on the breadboard**, in the export menu of a schematic, builds the drawing with real parts and jumper wires, in place of what is on the breadboard. Undo brings that back. This is newer than Solder 0.7.0. On the command line:
+
+```sh
+solder-cli spice build filter.schem           # onto the breadboard of the project in this folder
+solder-cli spice build amp.kicad_sch robot    # from KiCad, for the project in the folder robot
+```
+
+- Parts that share a connection share a row of holes where they can. The rails carry ground and the supply that is used most.
+- At the end, Solder compares every connection with the drawing.
+- Resistors, capacitors, diodes, LEDs, transistors, potentiometers, switches, batteries, sine and pulse sources find their real part. So do the modules in a drawing of the breadboard, and boxes with the same pins as a module that Solder has.
+- **The ESP32:** a net that is called after a pin, such as `GPIO4`, goes to that pin. Without an ESP32 in the drawing, a source of 3.3 V or 5 V to ground becomes its supply pin. Mind how much current that pin can give.
+- **What is different is said:** another transistor of the same kind, a value outside the range of the simulated part, or a part that the breadboard does not have yet, such as an op-amp or a coil. Those are left out.
+
+Part numbers stay where they can: `R2` becomes `resistor2`. Then [build it for real](#build-it-for-real), one wire at a time.
 
 ### Parts list
 
@@ -860,6 +877,7 @@ solder-cli spice run rc-low-pass.schem --tran "5u 5m" --step "R1 1k 3k 1k" --csv
 solder-cli spice netlist rc-low-pass.schem    # its SPICE code
 solder-cli spice import filter.cir            # makes filter.schem from SPICE code, or from a KiCad schematic
 solder-cli spice breadboard                   # makes circuit.schem from the project's breadboard
+solder-cli spice build filter.schem           # puts it on the breadboard of the project
 solder-cli spice kicad filter.schem           # a folder with the same for KiCad
 ```
 

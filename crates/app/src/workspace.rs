@@ -564,6 +564,11 @@ impl Workspace {
                 }
                 return;
             }
+            if let Happened::Breadboard = event {
+                let drawn = schem.read(cx).stage.ed.schematic().clone();
+                this.build_schematic(&drawn, window, cx);
+                return;
+            }
             #[cfg(not(target_family = "wasm"))]
             if let Happened::Kicad = event {
                 let Some(path) = this.tabs.iter().find(|t| t.schematic.as_ref() == Some(schem)).map(|t| t.path.clone()) else { return };
@@ -693,6 +698,32 @@ impl Workspace {
                 self.open_file(&path, None, window, cx);
             }
             Err(e) => self.notify_error(format!("{e:#}"), window, cx),
+        }
+    }
+
+    /// Puts a schematic on the breadboard, in place of what is there. Undo brings that back.
+    fn build_schematic(&mut self, drawn: &Schematic, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.is_none() || self.bench.unreadable.is_some() {
+            self.notify_error("Open a project first. Its breadboard takes the circuit.", window, cx);
+            return;
+        }
+        let built = match schematic::to_circuit(drawn, self.board()) {
+            Ok(b) => b,
+            Err(e) => return self.notify_error(format!("Cannot build it: {e:#}"), window, cx),
+        };
+        let had = self.bench.circuit.parts.iter().any(|p| p.kind != solder_core::circuit::Kind::Board && p.kind.columns().is_none());
+        self.replace_circuit(built.circuit, window, cx);
+        self.open_circuit(window, cx);
+        if had {
+            window.push_notification(Notification::info("Undo brings back the circuit that was there."), cx);
+        }
+        if !built.notes.is_empty() {
+            const SHOWN: usize = 6;
+            let mut text = built.notes.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(".\n");
+            if built.notes.len() > SHOWN {
+                text += &format!(".\nAnd {} more", built.notes.len() - SHOWN);
+            }
+            window.push_notification(Notification::warning(text + "."), cx);
         }
     }
 

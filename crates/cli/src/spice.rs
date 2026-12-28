@@ -3,7 +3,7 @@
 use crate::batch::Interrupted;
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
-use solder_core::circuit::Circuit;
+use solder_core::circuit::{Circuit, Kind};
 use solder_core::pins::Severity;
 use solder_core::schematic::{self, LabelKind, Netlist, Schematic, examples, from_kicad};
 use solder_core::spice::measure::Measure;
@@ -43,6 +43,16 @@ pub enum Command {
         /// The schematic to write [default: circuit.schem in the project]
         #[arg(short, long)]
         output: Option<PathBuf>,
+    },
+    /// Put a schematic on the breadboard of a project
+    Build {
+        /// A drawing, or a schematic of KiCad
+        file: PathBuf,
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Also when there are parts on the breadboard, which are lost
+        #[arg(long)]
+        replace: bool,
     },
     /// Write a circuit to start from, or list them
     Example {
@@ -130,6 +140,24 @@ pub fn run(command: Command) -> Result<bool> {
                 bail!("nothing is on the breadboard yet");
             }
             save(&s, &output.unwrap_or_else(|| project.root.join("circuit.schem")))
+        }
+        Command::Build { file, folder, replace } => {
+            let drawn = match read(&file)? {
+                Input::Drawing(s) => *s,
+                Input::Text(code) => schematic::import(&code).schematic,
+            };
+            let project = crate::batch::open(&folder)?;
+            let there = Circuit::load(&project.root, project.board)?;
+            if !replace && there.parts.iter().any(|p| p.kind != Kind::Board && p.kind.columns().is_none()) {
+                bail!("there are parts on the breadboard of {}. Add --replace to put this in their place", project.name());
+            }
+            let built = schematic::to_circuit(&drawn, project.board)?;
+            for n in &built.notes {
+                eprintln!("{n}");
+            }
+            built.circuit.save(&project.root)?;
+            println!("{} parts and {} wires are on the breadboard, in {}", built.parts.len(), built.circuit.wires.len(), project.root.join(Circuit::FILE).display());
+            Ok(true)
         }
         Command::Example { name: None, .. } => {
             for e in examples::EXAMPLES {
