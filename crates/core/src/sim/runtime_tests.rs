@@ -699,21 +699,43 @@ void loop() {}
 }
 
 /// What the computer does in the middle of a short critical section does not make it long.
+/// A virtual machine may count the time it was stopped as work, and work does make it long.
+/// So the sketch measures that, and only a loss without it is one.
 #[test]
 #[cfg(unix)]
 fn a_pause_of_the_computer_in_a_critical_section_loses_no_counts() {
+    let mut charged = Vec::new();
+    for _ in 0..4 {
+        let (count, work) = counts_with_pauses();
+        if count == 2000. {
+            return;
+        }
+        assert!(work > 1000., "{count} of 2000 counts, and no section worked longer than {work} us");
+        charged.push((count, work));
+    }
+    panic!("This computer is too busy to tell: {charged:?}");
+}
+
+/// The counts of 2000 that arrive, and the most microseconds that one section worked.
+#[cfg(unix)]
+fn counts_with_pauses() -> (f64, f64) {
     let r = run(r#"
 #include <unistd.h>
+#include <time.h>
+long work() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1000000 + t.tv_nsec / 1000; }
 volatile long count = 0;
 void setup() { attachInterrupt(18, [] { count = count + 1; }, RISING); pinMode(25, OUTPUT); digitalWrite(25, HIGH); }
 void loop() {
+  static long most = 0;
+  long from = work();
   noInterrupts();
   long c = count;
   // Stands for a computer that runs something else.
   usleep(4000);
   interrupts();
+  most = max(most, work() - from);
   static unsigned long shown = 0;
-  if (millis() - shown > 300) { shown = millis(); Serial.printf("count:%ld\n", c); }
+  if (millis() - shown > 300) { shown = millis(); Serial.printf("count:%ld,work:%ld\n", c, most); }
 }
 "#, {
         let mut left = 200;
@@ -726,14 +748,14 @@ void loop() {
         }
     });
     let mut last = -1.;
-    let count = loop {
-        let now = field(&r.line("counts", |l| l.starts_with("count")), "count");
+    loop {
+        let l = r.line("counts", |l| l.starts_with("count"));
+        let now = field(&l, "count");
         if now > 0. && now == last {
-            break now;
+            break (now, field(&l, "work"));
         }
         last = now;
-    };
-    assert_eq!(count, 2000.);
+    }
 }
 
 #[test]
