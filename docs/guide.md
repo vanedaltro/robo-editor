@@ -832,6 +832,7 @@ solder-cli spice run rc-low-pass.schem --tran "5u 5m" --step "R1 1k 3k 1k" --csv
 solder-cli spice netlist rc-low-pass.schem    # its SPICE code
 solder-cli spice import filter.cir            # makes filter.schem from SPICE code
 solder-cli spice breadboard                   # makes circuit.schem from the project's breadboard
+solder-cli spice kicad filter.schem           # a folder with the same for KiCad
 ```
 
 `check` and `run` take SPICE files too. Without an analysis on the command line, those in the file run: `--op`, `--tran`, `--ac`, `--dc`, `--noise` and `--tf` replace them. `--measure all` prints everything that can be measured on a curve.
@@ -845,6 +846,12 @@ solder-cli spice breadboard                   # makes circuit.schem from the pro
 **Files from others.** A SPICE file can hold commands that start programs. Solder leaves them out, and reads included files only from the folder of the circuit. `--allow-programs` and `--allow-files` change that for one run. Use them only for files you trust.
 
 **Verilog-A.** A circuit can use `.va` files with `.hdl "file.va"`. This needs [OpenVAF-Reloaded](https://github.com/OpenVAF/OpenVAF-Reloaded) on the PATH and `--allow-programs`, because the model becomes a program.
+
+### Schematics for KiCad
+
+**KiCad schematic** in the menu of the export button writes a new folder beside the schematic, such as `filter-kicad`. Open the file with the name of your schematic in KiCad 8 or later. Symbols, wires, names, supplies and sheets inside sheets come along, and every part keeps its connections. An older export is never replaced, because you may have worked on it.
+
+To make a board from it, give each part a footprint in KiCad first, and compare the pins with the data sheet. Diodes and LEDs have the numbers that KiCad's footprints use, 1 for the cathode. Transistors, chips and modules have the names of their pins instead of numbers, because the order differs between makers: KiCad complains about these until you set them, and does not connect a wrong one silently. Sources such as V1 are left off the board, so add a connector for your supply. The way back, from KiCad to Solder, is not there yet.
 
 ### Schematics in the terminal
 

@@ -28,7 +28,7 @@ Next are the points below, in this order.
 ## Later
 
 - Bluetooth, and WiFi that gets weak or lost
-- A schematic made from the breadboard and back, and exchange with KiCad and xschem. [Parts lists](docs/guide.md#parts-list) are done, for the next version
+- Schematics from KiCad, exchange with xschem, and a breadboard made from a schematic. The other way is done, for the next version: [a schematic from the breadboard](docs/guide.md#as-a-schematic), [parts lists](docs/guide.md#parts-list) and [schematics for KiCad](docs/guide.md#schematics-for-kicad)
 - Mixed simulation: digital Verilog together with analog SPICE
 - Projects shared by a link in the browser demo
 
