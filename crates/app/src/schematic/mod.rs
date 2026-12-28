@@ -44,6 +44,9 @@ pub enum Happened {
     Changed,
     /// The user wants a file of this, under this name to start with.
     Export { name: &'static str, text: Cell<Option<gpui::Task<Option<String>>>> },
+    /// The user wants a folder with this for KiCad.
+    #[cfg(not(target_family = "wasm"))]
+    Kicad,
 }
 
 /// The line for adding parts by typing.

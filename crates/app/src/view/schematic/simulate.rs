@@ -35,6 +35,8 @@ impl Schem {
                     let _ = weak.update(cx, act);
                 })
             };
+            #[cfg(not(target_family = "wasm"))]
+            let menu = menu.item(item("KiCad schematic", |_, cx| cx.emit(Happened::Kicad)));
             menu.item(item("Drawing as SVG, for paper", |this, cx| this.export_drawing(false, cx)))
                 .item(item("Drawing as SVG, for dark pages", |this, cx| this.export_drawing(true, cx)))
                 .item(item("SPICE code", |this, cx| this.export_netlist(cx)))

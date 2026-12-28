@@ -10,6 +10,8 @@ use super::{Label, LabelKind, Part, Point, Schematic};
 use crate::spice::parse::is_ground;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
+#[cfg(not(target_family = "wasm"))]
+use {anyhow::{Context as _, Result}, std::path::{Path, PathBuf}};
 
 /// Millimetres of a step of the grid. Pins of chips are two steps apart, as in KiCad.
 const STEP: f64 = 1.27;
@@ -26,6 +28,28 @@ pub fn files(s: &Schematic, name: &str) -> Vec<(String, String)> {
     let library = Library::of(s);
     let used: Vec<usize> = (0..s.sheets.len()).filter(|i| !all.places[*i].is_empty()).collect();
     used.into_iter().map(|i| (file(s, name, i), Writer { s, library: &library, all: &all, project: name, ix: i, sheet: id(name, &format!("sheet{i}")), out: String::new() }.write())).collect()
+}
+
+/// Writes them into a new folder beside the others, such as `filter-kicad`, and gives the file to open.
+/// An older export stays as it is, because somebody may have worked on it in KiCad.
+#[cfg(not(target_family = "wasm"))]
+pub fn export(s: &Schematic, name: &str, beside: &Path) -> Result<PathBuf> {
+    let folder = |n: u32| beside.join(if n == 1 { format!("{}-kicad", tidy(name)) } else { format!("{}-kicad-{n}", tidy(name)) });
+    let to = (1..).map(folder).find(|f| !f.exists()).expect("one is free");
+    export_to(s, name, &to)
+}
+
+/// The same into this folder, which must be new or empty.
+#[cfg(not(target_family = "wasm"))]
+pub fn export_to(s: &Schematic, name: &str, to: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(to).with_context(|| format!("could not create {}", to.display()))?;
+    let empty = std::fs::read_dir(to).with_context(|| format!("could not read {}", to.display()))?.next().is_none();
+    anyhow::ensure!(empty, "{} has files already, and an export would replace work that was done in KiCad", to.display());
+    let files = files(s, name);
+    for (name, text) in &files {
+        std::fs::write(to.join(name), text).with_context(|| format!("could not write {}", to.join(name).display()))?;
+    }
+    Ok(to.join(&files[0].0))
 }
 
 fn file(s: &Schematic, name: &str, ix: usize) -> String {
@@ -173,12 +197,19 @@ impl Writer<'_> {
         let show = |p: Point| format!("{} {}", mm(at(p).0), mm(at(p).1));
         let mut dots: BTreeSet<Point> = draw::junctions(sheet, self.library).into_iter().collect();
         dots.extend(sheet.labels.iter().filter(|l| l.kind == LabelKind::Junction).map(|l| l.at));
-        for p in dots {
+        for p in &dots {
+            let p = *p;
             self.out += &format!("(junction (at {}) (diameter 0) (color 0 0 0 0) (uuid \"{}\"))\n", show(p), self.id(&format!("dot {p:?}")));
         }
         let wire = |from: String, to: String, id: String| format!("(wire (pts (xy {from}) (xy {to})) (stroke (width 0) (type default)) (uuid \"{id}\"))\n");
         for w in &sheet.wires {
-            self.out += &wire(show(w.from), show(w.to), self.id(&w.id.to_string()));
+            // A dot joins only the ends of wires, so a wire that goes on is cut there.
+            let mut stops: Vec<Point> = dots.iter().copied().filter(|p| w.touches(*p)).chain([w.from, w.to]).collect();
+            stops.sort();
+            stops.dedup();
+            for (i, ends) in stops.windows(2).enumerate() {
+                self.out += &wire(show(ends[0]), show(ends[1]), self.id(&format!("{} {i}", w.id)));
+            }
         }
         let texts = sheet.directives.iter().map(|d| (d.id, &d.text, d.at, "no")).chain(sheet.notes.iter().map(|n| (n.id, &n.text, n.at, "yes")));
         for (id, text, p, out) in texts {
@@ -247,7 +278,8 @@ impl Writer<'_> {
                     let value = if caption.is_empty() { symbol.name.clone() } else { caption };
                     // Sources stand for a supply or an instrument, and belong on no board.
                     let real = symbol.group != "Sources" && !symbol.pins.is_empty();
-                    let turn = (360 - 90 * (p.turn as i32 % 4)) % 360;
+                    // The other way round, unless it is mirrored: KiCad mirrors what was turned already.
+                    let turn = if p.mirror { 90 * (p.turn as i32 % 4) } else { (360 - 90 * (p.turn as i32 % 4)) % 360 };
                     let places = draw::captions(p, symbol).map(|(x, y, side)| ((x + move_by.x as f32) as f64, (y + move_by.y as f32) as f64, side));
                     let pins: Vec<String> = (0..symbol.pins.len()).map(|i| pin_number(symbol, i)).collect();
                     self.instance(&symbol_name(symbol), at(p.at), turn, p.mirror, real, &names, &value, places, &pins, &p.id.to_string());
@@ -408,7 +440,8 @@ mod tests {
                     walk(s, all, inner, &format!("{path}/{}", sheet_id(ix, p.id)), &ports, nets);
                     continue;
                 }
-                for i in 0..symbol.pins.len() {
+                // KiCad's list is for a board, where no sources go.
+                for i in (0..symbol.pins.len()).filter(|_| symbol.group != "Sources") {
                     nets.entry(on(i)).or_default().insert(format!("{}.{}", all.names[&(path.to_string(), p.id)], pin_number(symbol, i)));
                 }
             }
@@ -511,11 +544,23 @@ mod tests {
     }
 
     #[test]
+    fn an_older_export_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = export(&nested(), "a", dir.path()).unwrap();
+        std::fs::write(&first, "mine").unwrap();
+        let second = export(&nested(), "a", dir.path()).unwrap();
+        assert_eq!((first, second.clone()), (dir.path().join("a-kicad/a.kicad_sch"), dir.path().join("a-kicad-2/a.kicad_sch")));
+        assert_eq!(std::fs::read_to_string(dir.path().join("a-kicad/a.kicad_sch")).unwrap(), "mine");
+        assert!(second.with_file_name("a-deep.kicad_sch").exists());
+        assert!(export_to(&nested(), "a", second.parent().unwrap()).unwrap_err().to_string().contains("files already"));
+    }
+
+    #[test]
     fn parts_in_sheets_get_their_own_names() {
         let nets = joined(&nested());
         let with = |pin: &str| nets.iter().find(|n| n.contains(pin)).unwrap_or_else(|| panic!("{pin} in {nets:?}")).iter().cloned().collect::<Vec<_>>().join(" ");
         // The first stage is grounded at its input, and the second one gets what comes out of it.
-        assert_eq!(with("V1.1"), "Cload1.1 Cload2.1 V1.1");
+        assert_eq!(with("Cload1.1"), "Cload1.1 Cload2.1");
         assert_eq!(with("Cload1.2"), "Cload1.2 R1.2 R2.1 R3.1");
         assert_eq!(files(&nested(), "a b").iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["a_b.kicad_sch", "a_b-stage.kicad_sch", "a_b-deep.kicad_sch"]);
     }

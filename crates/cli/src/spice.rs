@@ -29,6 +29,13 @@ pub enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Write a schematic for KiCad 8 or later, into a new folder
+    Kicad {
+        file: PathBuf,
+        /// The folder to write [default: the name of the schematic with -kicad]
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Draw the circuit on the breadboard of a project as a schematic
     Breadboard {
         #[arg(default_value = ".")]
@@ -105,6 +112,16 @@ pub fn run(command: Command) -> Result<bool> {
                 bail!("{} has no parts. A SPICE file has one part on each line, such as R1 in out 1k", file.display());
             }
             save(&i.schematic, &output.unwrap_or_else(|| file.with_extension("schem")))
+        }
+        Command::Kicad { file, output } => {
+            let Input::Drawing(s) = read(&file)? else { bail!("{} is SPICE code. `solder-cli spice import` makes a schematic from it", file.display()) };
+            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            let made = match output {
+                Some(to) => schematic::kicad::export_to(&s, &name, &to)?,
+                None => schematic::kicad::export(&s, &name, file.parent().unwrap_or(Path::new("")))?,
+            };
+            println!("Created {}", made.display());
+            Ok(true)
         }
         Command::Breadboard { folder, output } => {
             let project = crate::batch::open(&folder)?;

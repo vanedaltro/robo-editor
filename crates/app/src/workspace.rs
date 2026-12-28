@@ -562,6 +562,19 @@ impl Workspace {
                 }
                 return;
             }
+            #[cfg(not(target_family = "wasm"))]
+            if let Happened::Kicad = event {
+                let Some(path) = this.tabs.iter().find(|t| t.schematic.as_ref() == Some(schem)).map(|t| t.path.clone()) else { return };
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                match schematic::kicad::export(schem.read(cx).stage.ed.schematic(), &name, path.parent().unwrap_or(Path::new(""))) {
+                    Ok(made) => {
+                        this.refresh_tree(cx);
+                        window.push_notification(Notification::success(format!("Open {} in KiCad 8 or later.", made.display())), cx);
+                    }
+                    Err(e) => this.notify_error(format!("Cannot export: {e:#}"), window, cx),
+                }
+                return;
+            }
             if let Some(tab) = this.tabs.iter_mut().find(|t| t.schematic.as_ref() == Some(schem)) {
                 let s = schem.read(cx);
                 // A handmade file may be written in another way, which is no change.
