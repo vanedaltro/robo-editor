@@ -25,19 +25,19 @@ Next are the points below, in this order.
 8. **Battery life, with sleep modes:** done, in version 0.7.0. [How long a battery lasts](docs/guide.md#batteries-and-sleep), with sketches that sleep and wake by a timer or a pin. Next for it: what WiFi takes, and Rust programs that sleep.
 9. **Networking:** done, in version 0.7.0. [Web requests, secure connections and MQTT](docs/guide.md#the-network) from a simulated sketch to real servers.
 
-10. **Weak spots:** done, for the next version. [Each wire, sensor and motor fails once](docs/tests.md#find-the-weak-spots), and the robot tests tell which failures matter.
-11. **Rewind the simulation:** begun, for the next version. [Go back to the moment the robot left the line](docs/guide.md#rewind), and see the pins, voltages, curves and variables as they were then. Next for it: variables inside functions, and the terminal app.
-12. **Guided wiring:** begun, for the next version. [One wire at a time to plug in on the real breadboard](docs/guide.md#build-it-for-real). Next for it: the connected ESP32 checks what it can.
-13. **Live twin:** begun, for the next version. [The real robot moves in the 3D world next to the simulated one](docs/world.md#the-real-robot-beside-it). Next for it: a try with a real robot, and without the USB cable.
-14. **ESP32-CAM:** begun, for the next version. [A simulated camera sees the 3D world](docs/world.md#a-camera-on-the-robot), and an example robot follows the line with it. Next for it: a try on a real board, and the web server that streams its picture.
+10. **Weak spots:** done, in version 0.8.0. [Each wire, sensor and motor fails once](docs/tests.md#find-the-weak-spots), and the robot tests tell which failures matter.
+11. **Rewind the simulation:** begun, in version 0.8.0. [Go back to the moment the robot left the line](docs/guide.md#rewind), and see the pins, voltages, curves and variables as they were then. Next for it: variables inside functions, and the terminal app.
+12. **Guided wiring:** begun, in version 0.8.0. [One wire at a time to plug in on the real breadboard](docs/guide.md#build-it-for-real). Next for it: the connected ESP32 checks what it can.
+13. **Live twin:** begun, in version 0.8.0. [The real robot moves in the 3D world next to the simulated one](docs/world.md#the-real-robot-beside-it). Next for it: a try with a real robot, and without the USB cable.
+14. **ESP32-CAM:** begun, in version 0.8.0. [A simulated camera sees the 3D world](docs/world.md#a-camera-on-the-robot), and an example robot follows the line with it. Next for it: a try on a real board, and the web server that streams its picture.
 
 ## Later
 
 - Bluetooth, and WiFi that gets weak or lost
-- [Schematics from KiCad](docs/guide.md#schematics-from-kicad): done, for the next version
-- [A breadboard from a schematic](docs/guide.md#from-a-schematic-to-the-breadboard): done, for the next version, with [op-amps, comparators, the 555](docs/guide.md#op-amps-comparators-and-the-555) and [coils](docs/guide.md#coils-and-switching-converters) on the breadboard
+- [Schematics from KiCad](docs/guide.md#schematics-from-kicad): done, in version 0.8.0
+- [A breadboard from a schematic](docs/guide.md#from-a-schematic-to-the-breadboard): done, in version 0.8.0, with [op-amps, comparators, the 555](docs/guide.md#op-amps-comparators-and-the-555) and [coils](docs/guide.md#coils-and-switching-converters) on the breadboard
 - Exchange with xschem. Done, in version 0.7.0: [a schematic from the breadboard](docs/guide.md#as-a-schematic), [parts lists](docs/guide.md#parts-list) and [schematics for KiCad](docs/guide.md#schematics-for-kicad)
-- Mixed simulation: digital Verilog together with analog SPICE
+- Mixed simulation, digital and analog, with SPICE, Verilog-A and Verilog-AMS: waits for [rustscape](#physics-by-rustscape), which is being built for it
 - Projects shared by a link in the browser demo
 
 **Not planned:** PCB layout, which KiCad does well; other chip families; drawing whole programs instead of writing them; emulating the chip exactly.

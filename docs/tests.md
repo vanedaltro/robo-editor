@@ -118,8 +118,6 @@ On the desktop, a click on a line selects that wire or part in the circuit.
 - The tests have to pass before anything breaks. Each one starts once, whatever `starts` says.
 - Two failures at the same time are not tried, and neither are contacts that come and go. Write those as a [`break` in a test](#do-something-to-the-robot).
 
-This is newer than Solder 0.7.0.
-
 ## On every push
 
 `solder-cli test` fails when a test does. With GitHub Actions, put this into `.github/workflows/robot.yml`:

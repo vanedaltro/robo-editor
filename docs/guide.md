@@ -258,7 +258,7 @@ Shift registers follow every edge of the sketch. Everything else follows in step
 
 ### Op-amps, comparators and the 555
 
-These are newer than Solder 0.7.0. They work with the volts of your circuit, like the real ones:
+They work with the volts of your circuit, like the real ones:
 
 - **Op-amp LM358:** two in one chip, from 3 to 32 V. Its output stays about 1.3 V below the supply, so at 3.3 V it reaches 2 V.
 - **Op-amp MCP6002:** two in one chip, up to 6 V. Its output reaches both supplies, which suits the 3.3 V of an ESP32.
@@ -273,7 +273,7 @@ Not simulated: how fast an op-amp can be, its small input errors, and noise. Dra
 
 ### Coils and switching converters
 
-A **coil** is under Basics, newer than Solder 0.7.0. Set its inductance, its resistance and the most current that it is made for.
+A **coil** is under Basics. Set its inductance, its resistance and the most current that it is made for.
 
 - **Converters work:** switch a MOSFET with PWM at 20 to 100 kHz, add a diode, a coil and a capacitor, and you get a higher or lower voltage. Close the loop in your sketch with `analogRead`. Solder follows one period in detail and works out how the others add up, so this does not make the simulation slow.
 - **Without a diode**, the coil makes a high voltage when its current is cut off. You are told, before it destroys a real transistor.
@@ -431,8 +431,6 @@ The robot left the line, and you looked away? Drag the time bar above the lower 
 - Variables inside functions, objects and arrays of more than 16 numbers are not shown. Neither are those in header files, in the desktop app. The scope and the Monitor stay in the present.
 - About the last minute is kept in steps of 30 ms. What lies further back gets coarser, so even a long run stays from its start.
 
-This is newer than Solder 0.7.0.
-
 ### Break it on purpose
 
 A robot that works on the desk may stop when a wire shakes loose or the battery runs down. Try that in the simulator first, and see what your program does.
@@ -462,7 +460,7 @@ You can simulate the drawing with ngspice, for the analog part of the circuit: t
 
 ### From a schematic to the breadboard
 
-**Put on the breadboard**, in the export menu of a schematic, builds the drawing with real parts and jumper wires, in place of what is on the breadboard. Undo brings that back. This is newer than Solder 0.7.0. On the command line:
+**Put on the breadboard**, in the export menu of a schematic, builds the drawing with real parts and jumper wires, in place of what is on the breadboard. Undo brings that back. On the command line:
 
 ```sh
 solder-cli spice build filter.schem           # onto the breadboard of the project in this folder
@@ -491,7 +489,7 @@ Sources and meters of a schematic are left out, because they stand for a supply 
 
 ### Build it for real
 
-The plug button below the breadboard shows what to plug in, one part or wire at a time. What comes later is drawn faintly. This is newer than Solder 0.7.0.
+The plug button below the breadboard shows what to plug in, one part or wire at a time. What comes later is drawn faintly.
 
 - **Order:** parts, ground, supply, signals, and the battery last, so that nothing has power while you work.
 - **One wire in each hole:** a drawing may have many wires in one hole, which a real breadboard has no room for. The guide then uses another hole of the same row, or a rail along the edge with one wire to feed it. The connections stay the same, and so does your `circuit.json`.
@@ -926,7 +924,7 @@ To make a board from it, give each part a footprint in KiCad first, and compare 
 
 ### Schematics from KiCad
 
-Solder reads the schematics of KiCad 6 and later. This is newer than Solder 0.7.0. In the desktop app, press the circuit button beside a `.kicad_sch` file in the list of files, or open one from anywhere with the button for opening a circuit. In the terminal:
+Solder reads the schematics of KiCad 6 and later. In the desktop app, press the circuit button beside a `.kicad_sch` file in the list of files, or open one from anywhere with the button for opening a circuit. In the terminal:
 
 ```sh
 solder-cli spice import amplifier.kicad_sch      # makes amplifier.schem beside it

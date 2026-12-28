@@ -36,7 +36,7 @@ Simulate as always. The bar shows where the robot is, how fast it goes, and what
 
 ## The real robot beside it
 
-The desktop app can show your real robot in this world, in blue, while the simulated one drives too. This is newer than Solder 0.7.0.
+The desktop app can show your real robot in this world, in blue, while the simulated one drives too.
 
 1. Let the program print one of these lines, about ten times a second or more.
 2. Choose the robot's port at the top, and press **Real robot** above the world. It has a connection of its own, so the simulation can run at the same time.
@@ -56,7 +56,7 @@ Steps and speeds count up when the wheel rolls forward. While both drive, Solder
 
 ## A camera on the robot
 
-An ESP32-CAM can look around in this world, so you can write code that sees without the hardware. This is newer than Solder 0.7.0.
+An ESP32-CAM can look around in this world, so you can write code that sees without the hardware.
 
 Start with the **Camera robot** template: it follows the line with its camera alone. For your own project, choose the board **ESP32-CAM (AI Thinker)** and add a **Camera OV2640** to the circuit. It needs no wires, because it sits in the socket of the board. In the World, choose the camera to move it or to change how far it is **Tilted down**. The desktop app shows what it sees at the bottom right.
 

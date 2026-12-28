@@ -36,11 +36,16 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 - **Tests for the robot.** Write ["always robot.line < 40"](docs/tests.md) and Solder checks it on every push. It can also try a hundred settings of your code and keep the best one that passes.
 - **Your motors, not just any.** Record what the real robot does, see it behind the simulated curves, and let Solder [find the motor settings that match](docs/guide.md#compare-with-the-real-robot).
 - **Failures on purpose.** [Shake a wire loose, drain the battery, make a sensor noisy or hold a motor](docs/guide.md#break-it-on-purpose), and see whether your program copes.
+- **Weak spots.** Solder [fails each wire, sensor and motor once](docs/tests.md#find-the-weak-spots) and tells you which failures your robot does not survive.
+- **Rewind.** [Drag the time bar back](docs/guide.md#rewind) to the moment it went wrong, and see the pins, curves and variables as they were.
 - **Battery life.** [See how long your battery lasts](docs/guide.md#batteries-and-sleep), and what `esp_deep_sleep_start()` saves.
 - **On the network.** [Simulated sketches talk to real servers](docs/guide.md#the-network): web requests, secure connections and MQTT.
 - **From the breadboard to paper.** [Draw your circuit as a schematic](docs/guide.md#as-a-schematic) with one click, [take it to KiCad](docs/guide.md#schematics-for-kicad), and [list the parts to buy](docs/guide.md#parts-list).
+- **From paper to the breadboard.** Open a schematic [from KiCad](docs/guide.md#schematics-from-kicad), or draw one, and Solder [builds it on the breadboard](docs/guide.md#from-a-schematic-to-the-breadboard). Then it [shows you one wire at a time](docs/guide.md#build-it-for-real) to plug in for real.
+- **A camera.** A simulated ESP32-CAM [sees the 3D world](docs/world.md#a-camera-on-the-robot), so you can write code that looks before you have one.
+- **The real robot beside it.** Your robot [drives in the same 3D world](docs/world.md#the-real-robot-beside-it), next to the simulated one.
 - **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
-- **A full parts box.** Batteries, resistors, capacitors, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, and buzzers.
+- **A full parts box.** Batteries, resistors, capacitors, coils, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, op-amps, comparators, the 555 timer, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:
 
 > GPIO25 drives this motor directly. A pin gives 40 mA at most and a motor takes far more. Use a transistor or motor driver.
@@ -147,7 +152,7 @@ sudo apt install clang cmake pkg-config libudev-dev libxkbcommon-dev libxkbcommo
 
 | Projects | Boards with a pinout |
 | --- | --- |
-| PlatformIO, Arduino sketches, ESP-IDF, Rust | ESP32 DevKit V1, ESP32 DevKitC V4, ESP32-S3 DevKitC-1, XIAO ESP32-S3, ESP32-C3 DevKitM-1, ESP32-C3 SuperMini |
+| PlatformIO, Arduino sketches, ESP-IDF, Rust | ESP32 DevKit V1, ESP32 DevKitC V4, ESP32-S3 DevKitC-1, XIAO ESP32-S3, ESP32-C3 DevKitM-1, ESP32-C3 SuperMini, ESP32-CAM |
 
 If PlatformIO is missing, Solder offers to install it. ESP-IDF projects build and upload, but cannot be simulated.
 
@@ -156,8 +161,8 @@ If PlatformIO is missing, Solder offers to install it. ESP-IDF projects build an
 Solder is young, so here is what has been tried and what has not:
 
 - **Tried:** both apps and the simulator on macOS. On one real ESP32, from the terminal: the instrument, live pins and chip reading.
-- **New and little used:** schematics, state machines, the robot's world, and robot tests. Their desktop editors were tried in the browser build, not yet in the real window, and the code of a state machine not yet on a board.
-- **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3, and wired to another board.
+- **New and little used:** schematics, state machines, the robot's world, robot tests, rewinding, guided wiring and the camera. Their desktop editors were tried in the browser build, not yet in the real window, and the code of a state machine not yet on a board.
+- **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3 or wired to another board, the camera code on a real ESP32-CAM, and a real robot shown in the 3D world.
 - **The browser demo** was tried in Chromium on macOS only.
 - **Linux and Windows:** the tests run there on every change, and each download is installed, opened and simulated with. Nobody has worked with them for longer, or uploaded to a real board from there.
 

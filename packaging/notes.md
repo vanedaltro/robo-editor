@@ -1,15 +1,16 @@
 Write ESP32 code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.7.0**
+**New in 0.8.0**
 
-- **Break it on purpose:** loosen or cut a wire, drain the battery, block a motor or make a sensor noisy while you simulate, and see what your program does. Robot tests can do it too. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#break-it-on-purpose)
-- **Compare with the real robot:** Solder draws what your robot really did behind the simulated curves, and finds motor settings that bring the two together. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#compare-with-the-real-robot)
-- **Battery life:** see how long a battery lasts, also for sketches that sleep and wake by a timer or a pin. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#batteries-and-sleep)
-- **Networking:** simulated Arduino sketches reach real servers with web requests, MQTT and secure connections that check who answers. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#the-network)
-- **Signal generator:** sine, square, triangle and sawtooth waves for trying filters, inputs and interrupts.
-- **Schematics from the breadboard, and for KiCad:** one click draws your circuit as a schematic. Every schematic can go to KiCad 8 or later, and there is a list of the parts to buy. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#as-a-schematic)
+- **Weak spots:** Solder fails each wire, sensor and motor once and tells you which failures your robot does not survive. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/tests.md#find-the-weak-spots)
+- **Rewind:** drag the time bar back to the moment it went wrong, and see the circuit, pins, curves and variables as they were. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#rewind)
+- **Guided wiring:** one part or wire at a time to plug in on the real breadboard. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#build-it-for-real)
+- **ESP32-CAM:** a simulated camera sees the 3D world. The new Camera robot template follows a line with it. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/world.md#a-camera-on-the-robot)
+- **Your real robot beside the simulated one,** moving in the same 3D world. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/world.md#the-real-robot-beside-it)
+- **Schematics from KiCad, and onto the breadboard:** open a schematic of KiCad 6 or later, and let Solder build it with real parts and jumper wires. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#from-a-schematic-to-the-breadboard)
+- **New parts:** op-amps, a comparator, the 555 timer and coils, so filters, oscillators and switching converters work on the breadboard. [How they work](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#op-amps-comparators-and-the-555)
 
-Good to know: the comparison was tried with recordings from the simulator, not yet with a real motor, and battery and sleep figures were not checked against a real board. The current of the radio is not counted. Before you make a board in KiCad, choose footprints and compare the pins with the data sheets. Most of the new parts were used in the browser version, not yet in the desktop window. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+Good to know: the camera code has not run on a real ESP32-CAM, and the 3D world has not shown a real robot yet, only recorded wheel steps from the simulator. Guided wiring does not check what you plugged in, so compare it with the drawing before you connect power. Going back in time is in the desktop app and the browser demo, not in the terminal. Most of the new parts were used in the browser version, not yet in the desktop window. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |
