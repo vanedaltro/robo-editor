@@ -1,7 +1,4 @@
 {
- "Solder: an ESP32 IDE that simulates your circuit": "Solder: un IDE para ESP32 que simula tu circuito",
- "Write ESP32 code, wire the circuit, simulate both, and look at the signals. Draw schematics with their SPICE code beside them. An open IDE for robotics and hobby electronics, written in Rust.": "Escribe código para ESP32, conecta el circuito, simula ambos y observa las señales. Dibuja esquemas con su código SPICE al lado. Un IDE abierto para robótica y electrónica, escrito en Rust.",
- "Write ESP32 code, wire the circuit, simulate both, and look at the signals. Written in Rust.": "Escribe código para ESP32, conecta el circuito, simula ambos y observa las señales. Escrito en Rust.",
  "Skip to content": "Ir al contenido",
  "Main": "Principal",
  "Language": "Idioma",
@@ -10,7 +7,6 @@
  "Board": "Placa",
  "Install": "Instalar",
  "Run the robot before you wire it.": "Prueba el robot antes de cablearlo.",
- "Solder is an ESP32 IDE that knows your circuit. Write the code, draw the wiring, and simulate both together. Then upload to the real board.": "Solder es un IDE para ESP32 que conoce tu circuito. Escribe el código, dibuja el cableado y simula ambos a la vez. Después, súbelo a la placa real.",
  "Try it in your browser": "Pruébalo en el navegador",
  "Install it": "Instalarlo",
  "Three values of a motor controller, each with a slider": "Tres valores de un control de motor, cada uno con un deslizador",
@@ -101,7 +97,6 @@
  "Solder needs a C++ compiler. The <a href=\"https://github.com/vanedaltro/robo-editor#install\">README</a> has one command for each system.": "Solder necesita un compilador de C++. El <a href=\"https://github.com/vanedaltro/robo-editor#install\">README</a> tiene un comando para cada sistema.",
  "To upload, Solder offers to install PlatformIO for you.": "Para subir a la placa, Solder te ofrece instalar PlatformIO.",
  "Or <a href=\"https://github.com/vanedaltro/robo-editor#install\">build it yourself</a> with Rust.": "O <a href=\"https://github.com/vanedaltro/robo-editor#install\">compílalo tú mismo</a> con Rust.",
- "Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini and ESP32-CAM.": "Placas con esquema de pines: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini y ESP32-CAM.",
  "Written in Rust with <a href=\"https://www.gpui.rs\">GPUI</a> and <a href=\"https://github.com/vanedaltro/termite\">termite</a>.": "Escrito en Rust con <a href=\"https://www.gpui.rs\">GPUI</a> y <a href=\"https://github.com/vanedaltro/termite\">termite</a>.",
  "Source": "Código fuente",
  "Guide": "Guía (en inglés)",
@@ -147,5 +142,18 @@
  "From the drawing to the real wires": "Del dibujo a los cables reales",
  "Draw a schematic or bring one from KiCad, and Solder builds it on a breadboard with real parts and jumper wires. Then it shows you what to plug in, one wire at a time, with the battery last.": "Dibuja un esquema o trae uno de KiCad, y Solder lo monta en una protoboard con piezas reales y cables puente. Después te muestra qué conectar, un cable cada vez, con la batería al final.",
  "Step 14 of 21 of wiring a motor: a blue wire from the motor driver to a hole next to GPIO26 is highlighted, and the wires that come later are faint": "Paso 14 de 21 del cableado de un motor: se resalta un cable azul del controlador del motor a un agujero junto a GPIO26, y los cables siguientes aparecen tenues",
- "Solder does not check what you really plugged in, so compare it with the drawing before you connect power. Parts that the breadboard does not have, such as transformers, are left out, and it tells you which.": "Solder no comprueba lo que has conectado de verdad, así que compáralo con el dibujo antes de dar corriente. Las piezas que la protoboard no tiene, como los transformadores, se omiten, y te dice cuáles."
+ "Solder does not check what you really plugged in, so compare it with the drawing before you connect power. Parts that the breadboard does not have, such as transformers, are left out, and it tells you which.": "Solder no comprueba lo que has conectado de verdad, así que compáralo con el dibujo antes de dar corriente. Las piezas que la protoboard no tiene, como los transformadores, se omiten, y te dice cuáles.",
+ "Solder: an ESP32 and Arduino IDE that simulates your circuit": "Solder: un IDE para ESP32 y Arduino que simula tu circuito",
+ "Write ESP32 or Arduino code, wire the circuit, simulate both, and look at the signals. Draw schematics with their SPICE code beside them. An open IDE for robotics and hobby electronics, written in Rust.": "Escribe código para ESP32 o Arduino, conecta el circuito, simula ambos y observa las señales. Dibuja esquemas con su código SPICE al lado. Un IDE abierto para robótica y electrónica, escrito en Rust.",
+ "Write ESP32 or Arduino code, wire the circuit, simulate both, and look at the signals. Written in Rust.": "Escribe código para ESP32 o Arduino, conecta el circuito, simula ambos y observa las señales. Escrito en Rust.",
+ "Solder is an ESP32 and Arduino IDE that knows your circuit. Write the code, draw the wiring, and simulate both together. Then upload to the real board.": "Solder es un IDE para ESP32 y Arduino que conoce tu circuito. Escribe el código, dibuja el cableado y simula ambos a la vez. Después, súbelo a la placa real.",
+ "Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini, ESP32-CAM, Arduino Uno, Nano, Mega 2560, Uno R4 Minima, Uno R4 WiFi, Due, Zero and Nano ESP32.": "Placas con esquema de pines: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini, ESP32-CAM, Arduino Uno, Nano, Mega 2560, Uno R4 Minima, Uno R4 WiFi, Due, Zero y Nano ESP32.",
+ "Put a robot together in a minute": "Monta un robot en un minuto",
+ "Choose wheels, motors and sensors. Solder puts them on the breadboard, wires them to pins that suit your ESP32 or Arduino, and writes functions such as <code>drive()</code> and <code>readDistance()</code>. Your own code starts from there.": "Elige ruedas, motores y sensores. Solder los pone en la protoboard, los conecta a pines adecuados de tu ESP32 o Arduino y escribe funciones como <code>drive()</code> y <code>readDistance()</code>. Tu propio código parte de ahí.",
+ "The robot builder with four wheels and a servo chosen, beside the robot in 3D and the pins of the board": "El constructor de robots con cuatro ruedas y un servo elegidos, junto al robot en 3D y los pines de la placa",
+ "Follow the tutorial": "Seguir el tutorial",
+ "In your browser, no parts needed.": "En tu navegador, sin necesitar piezas.",
+ "It builds robots with two or four driven wheels, in Arduino C++. Nobody has built one of them for real yet, only in the simulator.": "Construye robots con dos o cuatro ruedas motrices, en C++ para Arduino. Nadie ha construido uno de verdad todavía, solo en el simulador.",
+ "Robot": "Robot",
+ "Tutorial": "Tutorial"
 }

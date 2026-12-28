@@ -1,16 +1,14 @@
-Write ESP32 code, draw the circuit, and run both together before you touch a wire.
+Write ESP32 or Arduino code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.8.0**
+**New in 0.9.0**
 
-- **Weak spots:** Solder fails each wire, sensor and motor once and tells you which failures your robot does not survive. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/tests.md#find-the-weak-spots)
-- **Rewind:** drag the time bar back to the moment it went wrong, and see the circuit, pins, curves and variables as they were. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#rewind)
-- **Guided wiring:** one part or wire at a time to plug in on the real breadboard. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#build-it-for-real)
-- **ESP32-CAM:** a simulated camera sees the 3D world. The new Camera robot template follows a line with it. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/world.md#a-camera-on-the-robot)
-- **Your real robot beside the simulated one,** moving in the same 3D world. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/world.md#the-real-robot-beside-it)
-- **Schematics from KiCad, and onto the breadboard:** open a schematic of KiCad 6 or later, and let Solder build it with real parts and jumper wires. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#from-a-schematic-to-the-breadboard)
-- **New parts:** op-amps, a comparator, the 555 timer and coils, so filters, oscillators and switching converters work on the breadboard. [How they work](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#op-amps-comparators-and-the-555)
+- **Robot builder:** choose wheels, motors, a battery and sensors, and see the robot stand on the floor. Solder wires it to pins that suit your board and writes functions such as `drive()` and `readDistance()`. [Follow the tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html) or [read how it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/robot.md)
+- **Arduino boards:** Uno, Nano, Mega 2560, Uno R4 Minima and WiFi, Due, Zero and Nano ESP32, each with its own pins, volts and limits, in the editor and in the simulator. [How they differ](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#arduino-boards)
+- **Change the board of a robot,** and it is wired again for the new one.
+- **For assistants and scripts:** the tools `read_robot` and `build_robot`, and `solder-cli robot wheels=4 line=yes`.
+- **Fixed:** stopping the assistant in the terminal app could still send one more request to the model.
 
-Good to know: the camera code has not run on a real ESP32-CAM, and the 3D world has not shown a real robot yet, only recorded wheel steps from the simulator. Guided wiring does not check what you plugged in, so compare it with the drawing before you connect power. Going back in time is in the desktop app and the browser demo, not in the terminal. Most of the new parts were used in the browser version, not yet in the desktop window. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+Good to know: no robot from the builder has been built for real yet, and no program made with Solder has run on a real Arduino board. All of it was compiled with the real compilers and driven in the simulator. The builder writes Arduino C++ and does not work with the ESP32-CAM. Its panel was used in the browser version, not yet in the desktop window. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |

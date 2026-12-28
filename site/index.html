@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Solder: an ESP32 IDE that simulates your circuit</title>
-<meta name="description" content="Write ESP32 code, wire the circuit, simulate both, and look at the signals. Draw schematics with their SPICE code beside them. An open IDE for robotics and hobby electronics, written in Rust.">
+<title>Solder: an ESP32 and Arduino IDE that simulates your circuit</title>
+<meta name="description" content="Write ESP32 or Arduino code, wire the circuit, simulate both, and look at the signals. Draw schematics with their SPICE code beside them. An open IDE for robotics and hobby electronics, written in Rust.">
 <meta name="theme-color" content="#0e1512">
-<meta property="og:title" content="Solder: an ESP32 IDE that simulates your circuit">
-<meta property="og:description" content="Write ESP32 code, wire the circuit, simulate both, and look at the signals. Written in Rust.">
+<meta property="og:title" content="Solder: an ESP32 and Arduino IDE that simulates your circuit">
+<meta property="og:description" content="Write ESP32 or Arduino code, wire the circuit, simulate both, and look at the signals. Written in Rust.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://vanedaltro.github.io/robo-editor/">
 <meta property="og:image" content="https://vanedaltro.github.io/robo-editor/img/scope.png">
@@ -28,6 +28,7 @@
   <a class="mark" href="./"><img src="icon.svg" alt="" width="26" height="26">Solder</a>
   <nav aria-label="Main">
     <a href="#simulate">Simulate</a>
+    <a href="#robot">Robot</a>
     <a href="#world">World</a>
     <a href="#tests">Tests</a>
     <a href="#trouble">Trouble</a>
@@ -50,7 +51,7 @@
 <section class="hero">
   <div class="pitch">
     <h1>Run the robot before you wire it.</h1>
-    <p>Solder is an ESP32 IDE that knows your circuit. Write the code, draw the wiring, and simulate both together. Then upload to the real board.</p>
+    <p>Solder is an ESP32 and Arduino IDE that knows your circuit. Write the code, draw the wiring, and simulate both together. Then upload to the real board.</p>
     <p class="go">
       <a class="button" href="demo/">Try it in your browser</a>
       <a class="plain" href="#install">Install it</a>
@@ -89,6 +90,16 @@
       <li class="warn">The gate floats while the ESP32 boots, so the load may twitch. Add 10 kΩ from gate to source.</li>
     </ul>
   </div>
+</section>
+
+<section id="robot" class="wide">
+  <div class="lead">
+    <h2>Put a robot together in a minute</h2>
+    <p>Choose wheels, motors and sensors. Solder puts them on the breadboard, wires them to pins that suit your ESP32 or Arduino, and writes functions such as <code>drive()</code> and <code>readDistance()</code>. Your own code starts from there.</p>
+  </div>
+  <img src="img/robot-choose.png" width="1700" height="1000" loading="lazy" alt="The robot builder with four wheels and a servo chosen, beside the robot in 3D and the pins of the board">
+  <p class="go"><a class="button" href="./robot-builder.html">Follow the tutorial</a> <span>In your browser, no parts needed.</span></p>
+  <p class="small">It builds robots with two or four driven wheels, in Arduino C++. Nobody has built one of them for real yet, only in the simulator.</p>
 </section>
 
 <section id="world" class="wide">
@@ -283,6 +294,7 @@
     <h2>The same thing in a terminal</h2>
     <p>Edit, wire, simulate and measure over SSH. Every tool is also a command, so your CI can fail when a part would burn.</p>
     <pre tabindex="0"><code><b>$</b> solder-cli check
+<b>$</b> solder-cli robot wheels=4 line=yes
 <b>$</b> solder-cli simulate --seconds 5
 <b>$</b> solder-cli test
 <b>$</b> solder-cli scope --pins 32,33
@@ -309,13 +321,13 @@
     </div>
   </div>
   <!-- app language -->
-  <p>Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini and ESP32-CAM.</p>
+  <p>Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini, ESP32-CAM, Arduino Uno, Nano, Mega 2560, Uno R4 Minima, Uno R4 WiFi, Due, Zero and Nano ESP32.</p>
 </section>
 </main>
 
 <footer>
   <p>Written in Rust with <a href="https://www.gpui.rs">GPUI</a> and <a href="https://github.com/vanedaltro/termite">termite</a>.</p>
-  <p><a href="https://github.com/vanedaltro/robo-editor">Source</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md">Guide</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/ROADMAP.md">Roadmap</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/LICENSE">MIT license</a></p>
+  <p><a href="https://github.com/vanedaltro/robo-editor">Source</a> <a href="./robot-builder.html">Tutorial</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md">Guide</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/ROADMAP.md">Roadmap</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/LICENSE">MIT license</a></p>
 </footer>
 <script src="tune.js"></script>
 <script src="assistant.js"></script>

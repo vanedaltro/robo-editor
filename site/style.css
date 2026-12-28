@@ -157,7 +157,7 @@ footer p:last-child a + a { margin-left: 1.25rem; }
   .bench { top: 3.6rem; z-index: 1; order: -1; background: #0a100d; padding-block: .6rem; }
 }
 nav a { white-space: nowrap; }
-@media (max-width: 78rem) {
+@media (max-width: 84rem) {
   nav:not(.langs) a:not(:last-child) { display: none; }
 }
 @media (max-width: 38rem) {
@@ -171,3 +171,16 @@ nav a { white-space: nowrap; }
   #assistant * { animation: none !important; transition: none !important; }
 }
 .wide > img + .small { margin-top: 1.5rem; }
+
+.wide > .go { margin-top: 1.5rem; max-width: none; }
+.wide > .go + .small { margin-top: 1rem; }
+.tutorial { max-width: 72rem; margin-inline: auto; }
+.tutorial > * { padding-inline: var(--pad); }
+.tutorial h1 { max-width: 18ch; }
+.steps { list-style: none; counter-reset: step; margin: 0; display: grid; gap: clamp(3rem, 6vw, 4.5rem); }
+.steps > li { counter-increment: step; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
+.steps h2 { display: flex; gap: .9rem; font-size: clamp(1.4rem, 2.6vw, 1.9rem); }
+.steps h2::before { content: counter(step); color: var(--gold); }
+.steps img { border: 1px solid var(--line); border-radius: 10px; margin-top: .6rem; }
+.next { display: grid; gap: 1.1rem; }
+.next ul { padding-left: 1.2rem; display: grid; gap: .6rem; }

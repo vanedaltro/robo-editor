@@ -34,7 +34,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 - **Arduino boards too.** Uno, Nano, Mega, Uno R4, Due, Zero and Nano ESP32, [each with its own pins, volts and limits](docs/guide.md#arduino-boards).
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
 - **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer.
-- **A robot in a minute.** [Choose wheels, motors and sensors](docs/robot.md). Solder wires them to pins that suit your board and writes `drive()`, `stop()` and `readDistance()` for you.
+- **A robot in a minute.** [Choose wheels, motors and sensors](docs/robot.md). Solder wires them to pins that suit your board and writes `drive()`, `stop()` and `readDistance()` for you. [The tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html) takes you through it in your browser.
 - **A world to drive in.** [Build a floor](docs/world.md) with walls, ramps, lines and lamps, in 2D or 3D. The simulated motors drive the robot through it, and its distance, line, light and motion sensors see what is around it.
 - **Tests for the robot.** Write ["always robot.line < 40"](docs/tests.md) and Solder checks it on every push. It can also try a hundred settings of your code and keep the best one that passes.
 - **Your motors, not just any.** Record what the real robot does, see it behind the simulated curves, and let Solder [find the motor settings that match](docs/guide.md#compare-with-the-real-robot).
@@ -90,7 +90,7 @@ New to it? Choose **New schematic** and start from an example, such as the ampli
 
 ## Bring an assistant
 
-Claude Code, Codex, Cursor and VS Code connect over MCP. A built-in assistant works with your own OpenAI key. They read and write code, draw state machines, wire parts, build a world for the robot, test and tune it, simulate, and measure the result. In the desktop app you see each change before it happens, and none of them can touch a real board.
+Claude Code, Codex, Cursor and VS Code connect over MCP. A built-in assistant works with your own OpenAI key. They read and write code, draw state machines, wire parts, put a robot together, build a world for it, test and tune it, simulate, and measure the result. In the desktop app you see each change before it happens, and none of them can touch a real board.
 
 ```sh
 solder-cli ask "Wire an LED to GPIO4 and make it blink"
@@ -101,11 +101,12 @@ claude mcp add solder -- solder-cli mcp /path/to/robot
 
 ![The terminal app with C++ code and the readings of every simulated part](docs/terminal.png)
 
-The terminal app has the editor, the circuit, the robot's world, schematics, state machines as text, step debugging, the assistant, the sliders and the scope. Each tool is also a command, for scripts and CI:
+The terminal app has the editor, the circuit, the robot builder and its world, schematics, state machines as text, step debugging, the assistant, the sliders and the scope. Each tool is also a command, for scripts and CI:
 
 ```sh
 solder-cli check                      # fails on wiring mistakes
 solder-cli simulate --seconds 5       # fails if a part burns out
+solder-cli robot wheels=4 line=yes    # builds a robot and wires it
 solder-cli test                       # fails if the robot breaks a rule
 solder-cli tune --write               # finds the best values and writes them
 solder-cli scope --pins 21,22 --decode i2c
@@ -128,7 +129,7 @@ The warnings come because the programs are not signed with a paid certificate.
 
 To simulate, Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and MinGW-w64 on Windows (`winget install BrechtSanders.WinLibs.POSIX.UCRT`). Schematics are simulated by ngspice: `brew install ngspice` on a Mac, `sudo apt install ngspice` on Linux, and on Windows the 64-bit download from [ngspice.sourceforge.io](https://ngspice.sourceforge.io/download.html), unpacked to `C:\Spice64`. To upload, it offers to install PlatformIO. For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
 
-**First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders.
+**First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders. Or [build a robot](https://vanedaltro.github.io/robo-editor/robot-builder.html).
 
 <details>
 <summary><b>Build it yourself</b></summary>

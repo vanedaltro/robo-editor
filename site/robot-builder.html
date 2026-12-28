@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tutorial: build a robot in Solder</title>
+<meta name="description" content="Choose wheels, motors and sensors, let Solder wire them to an ESP32 or Arduino, write the program and watch the robot drive. In your browser, without any parts.">
+<meta name="theme-color" content="#0e1512">
+<meta property="og:title" content="Tutorial: build a robot in Solder">
+<meta property="og:description" content="Choose wheels, motors and sensors, let Solder wire them to an ESP32 or Arduino, write the program and watch the robot drive. In your browser, without any parts.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://vanedaltro.github.io/robo-editor/robot-builder.html">
+<meta property="og:image" content="https://vanedaltro.github.io/robo-editor/img/robot-drive.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://vanedaltro.github.io/robo-editor/robot-builder.html">
+<link rel="alternate" hreflang="en" href="https://vanedaltro.github.io/robo-editor/robot-builder.html">
+<link rel="alternate" hreflang="fr" href="https://vanedaltro.github.io/robo-editor/fr/robot-builder.html">
+<link rel="alternate" hreflang="pt-BR" href="https://vanedaltro.github.io/robo-editor/pt-br/robot-builder.html">
+<link rel="alternate" hreflang="es" href="https://vanedaltro.github.io/robo-editor/es/robot-builder.html">
+<link rel="alternate" hreflang="x-default" href="https://vanedaltro.github.io/robo-editor/robot-builder.html">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/JetBrainsMono-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="mark" href="./"><img src="icon.svg" alt="" width="26" height="26">Solder</a>
+  <nav aria-label="Main">
+    <a href="./#simulate">Simulate</a>
+    <a href="./#world">World</a>
+    <a href="./#install">Install</a>
+    <a href="https://github.com/vanedaltro/robo-editor">GitHub</a>
+  </nav>
+  <nav class="langs" aria-label="Language">
+    <a href="robot-builder.html" hreflang="en" lang="en" title="English" aria-current="page">EN</a>
+    <a href="fr/robot-builder.html" hreflang="fr" lang="fr" title="Français">FR</a>
+    <a href="pt-br/robot-builder.html" hreflang="pt-BR" lang="pt-BR" title="Português (Brasil)">PT</a>
+    <a href="es/robot-builder.html" hreflang="es" lang="es" title="Español">ES</a>
+  </nav>
+</header>
+
+<main id="main" class="tutorial">
+<section class="pitch">
+  <h1>Build a robot, and teach it to look around.</h1>
+  <p>You choose the parts, Solder wires them, and you write the program that drives. It works in your browser, so you need no board and no parts.</p>
+  <!-- app language -->
+  <p class="go"><a class="button" href="demo/">Open the demo</a></p>
+</section>
+<ol class="steps">
+  <li>
+    <h2>Open the robot builder</h2>
+    <p>Open the <a href="demo/">browser demo</a> or the desktop app. In the demo, press the project name at the top left, then <b>Other templates</b>.</p>
+    <p>Choose <b>Robot builder</b>, pick your board, and press <b>Create project</b>. A small robot with two wheels already stands on the floor.</p>
+  </li>
+  <li>
+    <h2>Choose its parts</h2>
+    <p>Set <b>Wheels</b> to 4 and turn on <b>Servo that turns it</b>, so the distance sensor can look left and right. The robot in the picture changes with you.</p>
+    <p>At the bottom you see how fast it gets and how steep a ramp it climbs. If the motors are too strong for their driver, or the board has too few pins, it says so there.</p>
+    <img src="img/robot-choose.png" width="1700" height="1000" loading="lazy" alt="The robot builder with four wheels and a servo chosen, beside the robot in 3D and the pins of the board">
+  </li>
+  <li>
+    <h2>Put it on the breadboard</h2>
+    <p>Press <b>Build again</b>. In a project without a robot, the button is called <b>Put it on the breadboard</b>. Then press <b>Breadboard</b> to see the result: motors, their drivers, battery and sensors, all wired.</p>
+    <p>Solder chose pins that suit your board, and wrote their names into <code>robot.h</code>.</p>
+    <img src="img/robot-board.png" width="1700" height="1000" loading="lazy" alt="The breadboard with an ESP32, two motor drivers, four motors, a battery, a distance sensor and a servo, connected by coloured wires">
+  </li>
+  <li>
+    <h2>Let it drive</h2>
+    <p>Press <b>Simulate</b> and open <b>World</b>. The first program drives ahead and turns away from walls and boxes. Drag the floor to look around, and drag the robot to carry it somewhere else.</p>
+  </li>
+  <li>
+    <h2>Write your own program</h2>
+    <p>Open <b>main.cpp</b> and replace everything in it with this. The robot stops in front of an obstacle, looks to both sides, and turns to where there is more room.</p>
+    <pre tabindex="0"><code id="program">#include "robot.h"
+
+void setup() {
+  Serial.begin(115200);
+  beginRobot();
+}
+
+float measure(int degrees) {
+  look(degrees);
+  delay(300);
+  return readDistance();
+}
+
+void loop() {
+  float ahead = readDistance();
+  Serial.print("ahead:");
+  Serial.println(ahead);
+  if (ahead &gt; 30) {
+    drive(120, 120);
+    delay(30);
+    return;
+  }
+  stop();
+  float left = measure(70);
+  float right = measure(-70);
+  look(0);
+  if (left &gt; right) drive(-110, 110);
+  else drive(110, -110);
+  delay(400);
+  stop();
+}</code></pre>
+    <p>Press <b>Simulate</b> again. <code>drive(left, right)</code> takes the power of each side from -255 to 255, <code>readDistance()</code> gives centimetres, and <code>look(70)</code> turns the sensor 70 degrees to the left. All functions of your robot are explained in <code>robot.h</code>.</p>
+    <img src="img/robot-drive.png" width="1700" height="1000" loading="lazy" alt="The simulated robot in a walled room, with a thin line showing where it drove and the measured distances below">
+  </li>
+  <li>
+    <h2>Add a sensor later</h2>
+    <p>The distance sensor misses what it does not point at. Open <b>World</b>, turn on <b>Bumpers</b> in the builder and press <b>Build again</b>. The new buttons get free pins, and your program stays as you wrote it.</p>
+    <p>Now put these lines at the start of <code>loop()</code>. The robot backs off when it touches something.</p>
+    <pre tabindex="0"><code id="bumpers">  if (bumpsLeft() || bumpsRight()) {
+    drive(-120, -120);
+    delay(400);
+  }</code></pre>
+  </li>
+  <li>
+    <h2>Build it for real</h2>
+    <p>This part needs the <a href="https://github.com/vanedaltro/robo-editor/releases/latest">desktop app</a>. It lists what to buy, shows you <a href="https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#build-it-for-real">one wire at a time to plug in</a>, and uploads your program to the board.</p>
+    <p class="small">Nobody has built one of these robots for real yet: they were wired, compiled and driven in the simulator. Compare your wires with the drawing, and connect the battery last. The builder says how your board gets its power. Never feed it from USB and from a 5 V regulator at once.</p>
+  </li>
+</ol>
+<section class="next">
+  <h2>Where to go from here</h2>
+  <ul>
+    <li>Turn on <b>Line sensors</b> and use <code>readLine()</code> to follow the track that appears on the floor.</li>
+    <li>Write <a href="https://github.com/vanedaltro/robo-editor/blob/main/docs/tests.md">what the robot must do</a>, and let Solder search for the values that do it best.</li>
+    <li>Read <a href="https://github.com/vanedaltro/robo-editor/blob/main/docs/robot.md">all about the robot builder</a>, also in the terminal and with an assistant.</li>
+  </ul>
+</section>
+</main>
+
+<footer>
+  <p>Written in Rust with <a href="https://www.gpui.rs">GPUI</a> and <a href="https://github.com/vanedaltro/termite">termite</a>.</p>
+  <p><a href="https://github.com/vanedaltro/robo-editor">Source</a> <a href="./robot-builder.html">Tutorial</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md">Guide</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/ROADMAP.md">Roadmap</a> <a href="https://github.com/vanedaltro/robo-editor/blob/main/LICENSE">MIT license</a></p>
+</footer>
+</body>
+</html>
