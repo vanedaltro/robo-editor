@@ -105,7 +105,9 @@ impl Router {
             for p in [a, b].into_iter().filter(|p| *p != first && *p != last) {
                 c.touches += self.wires.iter().filter(|(x, y)| x.x.min(y.x) <= p.x && p.x <= x.x.max(y.x) && x.y.min(y.y) <= p.y && p.y <= x.y.max(y.y)).count() as u32;
             }
-            c.bodies += self.bodies.iter().filter(|(bl, bt, br, bb)| (l as f32) < *br && (r as f32) > *bl && (t as f32) < *bb && (m as f32) > *bt).count() as u32;
+            // Along an edge counts as well, because nobody could see the wire there.
+            let meets = |low: i32, high: i32, from: f32, to: f32| if low == high { low as f32 >= from && low as f32 <= to } else { (low as f32) < to && high as f32 > from };
+            c.bodies += self.bodies.iter().filter(|(bl, bt, br, bb)| meets(l, r, *bl, *br) && meets(t, m, *bt, *bb)).count() as u32;
         }
         // Back over its own way.
         for s in way.windows(3) {

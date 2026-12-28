@@ -664,6 +664,23 @@ impl Workspace {
         }
     }
 
+    /// Draws what is on the breadboard as a new schematic of the project.
+    pub fn draw_breadboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        let made = schematic::from_circuit(&self.bench.circuit, self.board());
+        if made.sheets[0].is_empty() {
+            self.notify_error("There is nothing on the breadboard yet.", window, cx);
+            return;
+        }
+        match create_schematic(&folder, "circuit", &made) {
+            Ok(path) => {
+                self.refresh_tree(cx);
+                self.open_file(&path, None, window, cx);
+            }
+            Err(e) => self.notify_error(format!("{e:#}"), window, cx),
+        }
+    }
+
     /// Draws the circuit of a SPICE file as a schematic beside it.
     pub fn draw_spice(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // What is on the screen counts, also when it is not saved.

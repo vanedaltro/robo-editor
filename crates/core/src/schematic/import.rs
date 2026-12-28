@@ -140,9 +140,9 @@ fn source(e: &Element, s: &Source, current: Option<&Symbol>) -> Option<Found> {
     }
 }
 
-struct Item {
-    part: Part,
-    nets: Vec<String>,
+pub(super) struct Item {
+    pub part: Part,
+    pub nets: Vec<String>,
 }
 
 /// Reads a SPICE file. What Solder has no symbol for stays as text on the sheet, where it
@@ -222,19 +222,30 @@ pub fn import(text: &str) -> Import {
             }
         }
     }
+    draw(&mut s, &mut items, directives, HashSet::new());
+    Import { schematic: s, problems }
+}
+
+/// A net with one end, which needs no name. No file can have such a name.
+pub(super) fn loose(number: usize) -> String {
+    format!("\0{number}")
+}
+
+/// Places the parts and connects them. These nets, in small letters, are supplies in any case.
+pub(super) fn draw(s: &mut Schematic, items: &mut [Item], directives: Vec<String>, supplies: HashSet<String>) {
+    let library = Library::of(s);
     let plain = s.clone();
-    lay_out(&mut s, &library, &mut items, true);
-    if !same(&s, &library, &items) {
+    lay_out(s, &library, items, true, supplies.clone());
+    if !same(s, &library, items) {
         // Names on every pin cannot go wrong.
-        s = plain;
-        lay_out(&mut s, &library, &mut items, false);
+        *s = plain;
+        lay_out(s, &library, items, false, supplies);
     }
     if !directives.is_empty() {
         let id = s.next_id();
         let low = edit::bounds(&s.sheets[0], &library, &s.sheets[0].ids().collect()).unwrap_or((0., 0., 0., 0.));
         s.sheets[0].directives.push(Directive { id, text: directives.join("\n"), at: pt(low.0 as i32, low.3 as i32 + 3) });
     }
-    Import { schematic: s, problems }
 }
 
 /// The symbols that a file offers: its Verilog-A modules if it ends in `.va`, or else its
@@ -324,12 +335,11 @@ enum Class {
     Signal,
 }
 
-fn lay_out(s: &mut Schematic, library: &Library, items: &mut [Item], wired: bool) {
+fn lay_out(s: &mut Schematic, library: &Library, items: &mut [Item], wired: bool, mut supplies: HashSet<String>) {
     let low = |n: &str| n.to_lowercase();
     let mut uses: HashMap<String, usize> = HashMap::new();
     items.iter().flat_map(|i| &i.nets).for_each(|n| *uses.entry(low(n)).or_default() += 1);
     // A net that a plain source holds against ground, and that several parts use.
-    let mut supplies: HashSet<String> = HashSet::new();
     for i in items.iter() {
         if i.part.symbol == "vdc" && !i.part.params.contains_key("ac") && is_ground(&i.nets[1]) != is_ground(&i.nets[0]) {
             let net = low(if is_ground(&i.nets[1]) { &i.nets[0] } else { &i.nets[1] });
@@ -396,6 +406,8 @@ fn lay_out(s: &mut Schematic, library: &Library, items: &mut [Item], wired: bool
             (s.len() > 1, s.iter().any(|n| on.contains(n)))
         });
         let (mut above, mut below, mut middle, mut widest) = (x, x, 0, x);
+        // Where the lowest part in the middle ends.
+        let mut floor = i32::MIN;
         for i in here {
             let item = &mut items[i];
             let Some(symbol) = library.get(&item.part.symbol) else { continue };
@@ -420,6 +432,9 @@ fn lay_out(s: &mut Schematic, library: &Library, items: &mut [Item], wired: bool
                     item.part.turn = if forward { 3 } else { 1 };
                 }
                 let row = match middle { 0 => 0, n => 10 + 7 * n };
+                let (over, under) = if two { (-1, 1) } else { (t.floor() as i32, b.ceil() as i32) };
+                let row = if floor == i32::MIN { row } else { row.max(floor + 3 - over) };
+                floor = row + under;
                 let (half, tall) = if two { (2, 0) } else { ((r - l) as i32 / 2 + 1, ((b - t) as i32 - 5).max(0)) };
                 let from = above.max(below).max(x + 3);
                 item.part.at = pt(from + half, row);
@@ -433,6 +448,8 @@ fn lay_out(s: &mut Schematic, library: &Library, items: &mut [Item], wired: bool
     s.sheets[0].parts = items.iter().map(|i| i.part.clone()).collect();
     let mut router = Router::new(&s.sheets[0], library);
     let mut places: BTreeMap<String, Vec<(Point, Point, String)>> = BTreeMap::new();
+    // The room for a name or a supply in front of the pins of boxes.
+    let mut fronts: Vec<(Point, i32, String)> = Vec::new();
     for i in items.iter() {
         let Some(symbol) = library.get(&i.part.symbol) else { continue };
         for ((at, pin), net) in i.part.pins(symbol).zip(&symbol.pins).zip(&i.nets) {
@@ -440,6 +457,9 @@ fn lay_out(s: &mut Schematic, library: &Library, items: &mut [Item], wired: bool
             let (dx, dy) = i.part.turned(pin.at.x as f32, pin.at.y as f32);
             let (l, _, r, _) = symbol.turned_body(&i.part);
             let side = if (at.x as f32) < l || at.x as f32 > r { pt(dx.signum() as i32, 0) } else { pt(0, dy.signum() as i32) };
+            if side.x != 0 && symbol.pins.len() > 4 {
+                fronts.push((at, side.x, low(net)));
+            }
             places.entry(low(net)).or_default().push((at, side, net.clone()));
         }
     }
@@ -447,11 +467,15 @@ fn lay_out(s: &mut Schematic, library: &Library, items: &mut [Item], wired: bool
         s.sheets[0].labels.push(Label { id: *next, kind, text: text.into(), at, turn });
         *next += 1;
     };
-    for pins in places.values() {
+    for (net, pins) in &places {
         let name = &pins[0].2;
+        let hides = |way: &[Point]| way.windows(2).filter(|w| w[0].x == w[1].x).any(|w| {
+            fronts.iter().any(|(at, side, of)| of != net && (0..=4).contains(&((w[0].x - at.x) * side)) && (w[0].y.min(w[1].y)..=w[0].y.max(w[1].y)).contains(&at.y))
+        });
         match class(name) {
-            Class::Ground => pins.iter().for_each(|(at, side, _)| label(s, &mut next, LabelKind::Ground, "", *at, if side.y < 0 { 2 } else { 0 })),
-            Class::Supply => pins.iter().for_each(|(at, side, _)| label(s, &mut next, LabelKind::Power, name, *at, if side.y > 0 { 2 } else { 0 })),
+            Class::Ground => pins.iter().for_each(|(at, side, _)| label(s, &mut next, LabelKind::Ground, "", *at, match (side.x, side.y) { (0, -1) => 2, (0, _) => 0, (x, _) => (2 + x) as u8 })),
+            Class::Supply => pins.iter().for_each(|(at, side, _)| label(s, &mut next, LabelKind::Power, name, *at, match (side.x, side.y) { (0, 1) => 2, (0, _) => 0, (x, _) => (2 - x) as u8 })),
+            Class::Signal if name.starts_with('\0') => {}
             Class::Signal => {
                 // Each pin joins the nearest one that is connected already, if a wire can go there.
                 let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -462,7 +486,7 @@ fn lay_out(s: &mut Schematic, library: &Library, items: &mut [Item], wired: bool
                     for (g, group) in groups.iter().enumerate().filter(|_| wired && pins.len() <= 12) {
                         for j in group {
                             let (cost, way) = router.best(pins[*j].0, pins[i].0, None);
-                            let clean = cost.touches == 0 && cost.bodies == 0 && cost.length_and_corners < 60;
+                            let clean = cost.touches == 0 && cost.bodies == 0 && cost.length_and_corners < 60 && !hides(&way);
                             if clean && best.as_ref().is_none_or(|(c, _, _)| cost < *c) {
                                 best = Some((cost, g, way));
                             }

@@ -3,6 +3,7 @@
 use crate::batch::Interrupted;
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
+use solder_core::circuit::Circuit;
 use solder_core::pins::Severity;
 use solder_core::schematic::{self, LabelKind, Netlist, Schematic, examples};
 use solder_core::spice::measure::Measure;
@@ -25,6 +26,14 @@ pub enum Command {
     Import {
         file: PathBuf,
         /// The schematic to write [default: the same name with .schem]
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Draw the circuit on the breadboard of a project as a schematic
+    Breadboard {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// The schematic to write [default: circuit.schem in the project]
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -96,6 +105,14 @@ pub fn run(command: Command) -> Result<bool> {
                 bail!("{} has no parts. A SPICE file has one part on each line, such as R1 in out 1k", file.display());
             }
             save(&i.schematic, &output.unwrap_or_else(|| file.with_extension("schem")))
+        }
+        Command::Breadboard { folder, output } => {
+            let project = crate::batch::open(&folder)?;
+            let s = schematic::from_circuit(&Circuit::load(&project.root, project.board)?, project.board);
+            if s.sheets[0].is_empty() {
+                bail!("nothing is on the breadboard yet");
+            }
+            save(&s, &output.unwrap_or_else(|| project.root.join("circuit.schem")))
         }
         Command::Example { name: None, .. } => {
             for e in examples::EXAMPLES {

@@ -1014,6 +1014,8 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))))
             .child(tool("fit", IconName::Maximize).tooltip("Show the whole circuit")
                 .on_click(cx.listener(|this, _, _, cx| this.fit_circuit(cx))))
+            .child(tool("as-schematic", IconName::CircuitBoard).tooltip("Draw this circuit as a schematic")
+                .on_click(cx.listener(|this, _, window, cx| this.draw_breadboard(window, cx))))
             .child(tool("parts-list", IconName::Download).tooltip("Save a list of the parts to buy, for a spreadsheet")
                 .on_click(cx.listener(|this, _, window, cx| {
                     let list = solder_core::shopping::spreadsheet(&solder_core::shopping::circuit(&this.bench.circuit, this.board()));

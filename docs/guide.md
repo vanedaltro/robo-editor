@@ -416,6 +416,12 @@ A robot that works on the desk may stop when a wire shakes loose or the battery 
 
 All of it can change while the simulation runs. It is never saved in `circuit.json`. The same faults come at the same simulated times in every run, so a robot test gives the same result each time. How weak batteries and loose contacts behave is a simple model, not a measurement of your parts. Contacts open and close in steps of 10 ms at the shortest.
 
+### As a schematic
+
+The button with the traces under the circuit draws what is on the breadboard as a schematic, `circuit.schem`, and opens it. Every connection is the same, and the numbers are too: `resistor2` is `R2`. Resistors, capacitors, LEDs, transistors and the like get their own symbols. The ESP32, modules and chips become boxes with their pins, and the ESP32 shows the pins that are in use.
+
+You can simulate the drawing with ngspice, for the analog part of the circuit: the ESP32 gives its 3.3 V, regulators give their voltage, and light sensors, buzzers and DC motors that stand still are resistors. All other pins of boxes are open ends. Your program does not run there. It is a copy, so later changes to one do not reach the other, and there is no way back from a schematic to the breadboard yet.
+
 ### Parts list
 
 What do you need to buy? The button with the arrow under the circuit saves a list of its parts for a spreadsheet, counted by kind. In a schematic it is **Parts list** in the menu of the export button. On the command line:
@@ -825,6 +831,7 @@ solder-cli spice run rc-low-pass.schem --ac "dec 20 10 1meg" --plot "db(v(out))"
 solder-cli spice run rc-low-pass.schem --tran "5u 5m" --step "R1 1k 3k 1k" --csv
 solder-cli spice netlist rc-low-pass.schem    # its SPICE code
 solder-cli spice import filter.cir            # makes filter.schem from SPICE code
+solder-cli spice breadboard                   # makes circuit.schem from the project's breadboard
 ```
 
 `check` and `run` take SPICE files too. Without an analysis on the command line, those in the file run: `--op`, `--tran`, `--ac`, `--dc`, `--noise` and `--tf` replace them. `--measure all` prints everything that can be measured on a curve.

@@ -10,6 +10,7 @@
 //! that only cross are not connected. [`LabelKind::Junction`] is one that somebody put there.
 
 pub mod apply;
+pub mod bench;
 pub mod check;
 pub mod draw;
 pub mod edit;
@@ -24,6 +25,7 @@ pub mod symbols;
 pub mod typed;
 
 pub use apply::apply;
+pub use bench::from_circuit;
 pub use check::{Finding, check};
 pub use editor::Editor;
 pub use import::import;
