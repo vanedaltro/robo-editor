@@ -2,8 +2,10 @@
 
 use super::judge::Outcome;
 use super::run::{Bench, Order};
-use super::{Goal, Suite};
+use super::{Goal, Suite, Test, weak};
+use crate::mishap::Mishap;
 use crate::tune::Param;
+use std::borrow::Cow;
 
 /// One setting of the values, and how it did.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,11 +17,13 @@ pub struct Try {
     pub shortfall: f64,
     /// The goal, on average over all runs. Nothing if one of them could not measure it.
     pub goal: Option<f64>,
+    /// What fails while it runs, when the search is for weak spots.
+    pub mishap: Option<Mishap>,
 }
 
 impl Try {
     fn new(values: Vec<f64>) -> Self {
-        Self { values, outcomes: Vec::new(), shortfall: 0., goal: None }
+        Self { values, outcomes: Vec::new(), shortfall: 0., goal: None, mishap: None }
     }
     pub fn tried(&self) -> bool {
         !self.outcomes.is_empty()
@@ -43,6 +47,8 @@ pub struct Work {
     /// More of the goal is better.
     most: bool,
     searches: Option<Search>,
+    /// The first try is the whole robot, and in each other one something fails.
+    weak: bool,
     asked: bool,
 }
 
@@ -55,7 +61,27 @@ struct Search {
 
 impl Work {
     pub fn tests(bench: Bench, suite: Suite) -> Self {
-        Self { bench, suite, params: Vec::new(), tried: vec![Try::new(Vec::new())], most: false, searches: None, asked: false }
+        Self { bench, suite, params: Vec::new(), tried: vec![Try::new(Vec::new())], most: false, searches: None, weak: false, asked: false }
+    }
+
+    /// Lets one thing after the other fail. Each test starts once, from the robot's own place.
+    pub fn weak(bench: Bench, mut suite: Suite) -> Result<Self, String> {
+        if suite.tests.is_empty() {
+            return Err("Weak spots show in tests, and tests.json has none.".into());
+        }
+        suite.tests.iter_mut().for_each(|t| t.starts = 1);
+        let mut tried = vec![Try::new(Vec::new())];
+        tried.extend(weak::all(&bench.circuit, bench.board).into_iter().map(|m| Try { mishap: Some(m), ..Try::new(Vec::new()) }));
+        Ok(Self { weak: true, tried, ..Self::tests(bench, suite) })
+    }
+
+    /// The test of an order, with what fails in it.
+    pub fn test(&self, o: &Order) -> Cow<'_, Test> {
+        let test = &self.suite.tests[o.test];
+        match &self.tried[o.setting].mishap {
+            Some(m) => Cow::Owned(weak::broken(test, m, &self.bench.circuit, self.bench.board)),
+            None => Cow::Borrowed(test),
+        }
     }
 
     pub fn search(bench: Bench, suite: Suite, params: Vec<Param>) -> Result<Self, String> {
@@ -72,7 +98,7 @@ impl Work {
         let most = Goal::parse(&t.goal)?.most;
         let searches = Some(Search { tries: t.tries, reach: 0.25, random: 0x9e37_79b9_7f4a_7c15 });
         let now = Try::new(params.iter().map(|p| p.value).collect());
-        Ok(Self { bench, suite, params, tried: vec![now], most, searches, asked: false })
+        Ok(Self { bench, suite, params, tried: vec![now], most, searches, weak: false, asked: false })
     }
 
     pub fn goal(&self) -> Option<&str> {
@@ -97,20 +123,27 @@ impl Work {
         if self.asked || self.suite.tests.is_empty() {
             return Vec::new();
         }
-        if self.searches.is_none() {
+        let mut to = self.tried.len();
+        if self.weak && from == 0 {
+            // The whole robot first. If that fails, nothing can be learned from breaking it.
+            to = 1;
+        } else if self.weak && !self.tried[0].passed() {
+            return Vec::new();
+        } else if self.searches.is_none() {
             self.asked = true;
         } else {
             self.choose();
+            to = self.tried.len();
         }
         let tests: Vec<(usize, u32)> = self.suite.tests.iter().enumerate().flat_map(|(i, t)| (0..t.starts).map(move |s| (i, s))).collect();
-        (from..self.tried.len()).flat_map(|setting| tests.iter().map(move |(test, start)| Order { setting, test: *test, start: *start })).collect()
+        (from..to).flat_map(|setting| tests.iter().map(move |(test, start)| Order { setting, test: *test, start: *start })).collect()
     }
 
     /// The outcomes of `next`. Settings with a run missing are dropped.
     pub fn take(&mut self, mut found: Vec<(Order, Outcome)>) {
         found.sort_by_key(|f| f.0);
         let each = self.each();
-        let goes = self.searches.is_some();
+        let goes = self.searches.is_some() || self.weak;
         for (order, outcome) in found {
             self.tried[order.setting].outcomes.push((order, outcome));
         }
@@ -123,7 +156,7 @@ impl Work {
             let goals: Option<Vec<f64>> = t.outcomes.iter().map(|o| o.1.goal).collect();
             t.goal = goals.filter(|g| !g.is_empty()).map(|g| g.iter().sum::<f64>() / g.len() as f64);
         }
-        if goes {
+        if self.searches.is_some() {
             self.tried.retain(Try::tried);
         }
     }

@@ -453,6 +453,9 @@ pub static TOOLS: &[Tool] = &[
     tool!("test_robot", "Test the robot", Act::Run(trial::test), trial::test_schema,
         "Runs the tests of tests.json: the program on its circuit and in its world, on simulated time, so it is quick and gives the same result each time. \
          Says for each rule whether it was kept, the number that decided and when. Run it after changing code, circuit or world."),
+    tool!("weak_spots", "Find weak spots", Act::Run(trial::weak), nothing,
+        "Lets each wire, sensor, battery and motor fail once, early in every test of tests.json, and returns which failures make a test fail, the worst first. \
+         What no test noticed is listed too: the robot copes with it, or no rule looks. Changes no file."),
     tool!("tune_robot", "Tune the robot", Act::Run(trial::tune), trial::tune_schema,
         "Tries many settings of the values that the code marks with @tune, and returns the ones that reach a goal best while every test passes. Changes no file."),
     tool!("pin_states", "Pin states", Act::Read(run::pin_states), run::pin_states_schema,

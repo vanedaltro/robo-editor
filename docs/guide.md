@@ -414,6 +414,8 @@ A robot that works on the desk may stop when a wire shakes loose or the battery 
 - **On the command line,** `solder-cli simulate --break "loose motor3.M+"`. Repeat `--break` for more.
 - **In [robot tests](tests.md#do-something-to-the-robot),** `"break"` does it at a moment of your choice, and `"for"` mends it again. Assistants can do the same when they simulate.
 
+To try every wire and part in turn, see [Find the weak spots](tests.md#find-the-weak-spots).
+
 All of it can change while the simulation runs. It is never saved in `circuit.json`. The same faults come at the same simulated times in every run, so a robot test gives the same result each time. How weak batteries and loose contacts behave is a simple model, not a measurement of your parts. Contacts open and close in steps of 10 ms at the shortest.
 
 ### As a schematic

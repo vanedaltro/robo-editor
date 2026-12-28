@@ -4,6 +4,7 @@ use crate::project::{Project, Template, create};
 use crate::sim::{Event, inside};
 use crate::engine::Frame;
 use super::judge::Judge;
+use crate::mishap::Mishap;
 
 fn project(t: Template) -> (tempfile::TempDir, Project) {
     let dir = tempfile::tempdir().unwrap();
@@ -273,4 +274,37 @@ fn a_test_breaks_things_and_sees_what_comes_of_it() {
     assert!(run(test(&format!("stuck {motor}"), ", \"for\": 0.2")), "and drives on when it is well again");
     let wrong = suite(&format!("{{\"tests\": [{}]}}", test("stuck board", "")));
     assert!(super::run::check(&wrong, p.board, &b.circuit, b.scene.as_ref()).unwrap_err().contains("not a motor"));
+}
+
+#[test]
+fn weak_spots_are_found_and_named() {
+    let (_dir, p) = project(Template::MotorPid);
+    let b = bench(&p);
+    let kinds = super::weak::all(&b.circuit, p.board);
+    assert!(b.circuit.wires.iter().all(|w| kinds.iter().any(|m| m.at() == w.id)), "each wire has its turn");
+    // Every failure can be written down and read again, for that is how it gets into a test.
+    for m in &kinds {
+        assert_eq!(Mishap::parse(&m.text(&b.circuit, p.board), &b.circuit, p.board).as_ref(), Ok(m));
+    }
+    let good = suite(r#"{"tests": [{"name": "Turns", "seconds": 3, "starts": 3, "overloads_allowed": true, "expect": ["finally rpm > 60"]}]}"#);
+    let w = all(Work::weak(b.clone(), good).unwrap());
+    let f = super::weak::found(&w);
+    assert_eq!(f.weak.len() + f.unnoticed.len(), kinds.len());
+    assert_eq!(w.done(), w.total(), "each failure once, whatever the test says of starts");
+    assert!(f.weak.iter().any(|x| matches!(x.mishap, Mishap::Stuck(_)) && x.broke[0].1 == "finally rpm > 60"), "{f:?}");
+    let words: Vec<String> = super::weak::tell(&w).into_iter().map(|l| l.1).collect();
+    assert!(words.iter().any(|l| l.starts_with("If ") && l.ends_with(" is stuck:")), "{words:#?}");
+    assert!(words.last().unwrap().ends_with("single failures make a test fail."), "{words:#?}");
+    let wires: Vec<_> = f.weak.iter().map(|x| &x.what).chain(f.unnoticed.iter().map(|u| &u.1)).filter(|t| t.starts_with("wire")).collect();
+    assert!(wires.iter().any(|t| t.contains("motor_driver") && t.contains(" to board.GPIO")), "{wires:#?}");
+    // On one thread, as in a browser, it finds the same.
+    let mut alone = Alone::new(Work::weak(b.clone(), w.suite.clone()).unwrap());
+    while !alone.go(std::time::Duration::from_millis(50)).unwrap() {}
+    assert_eq!(super::weak::found(&alone.work), f);
+    // A robot that fails when it is whole has nothing to tell.
+    let bad = suite(r#"{"tests": [{"name": "Flies", "seconds": 1, "expect": ["finally rpm > 9000"]}]}"#);
+    let w = all(Work::weak(b.clone(), bad).unwrap());
+    assert_eq!(w.done(), 1);
+    assert!(super::weak::tell(&w).last().unwrap().1.contains("before anything breaks"));
+    assert!(Work::weak(b, suite(r#"{"tests": []}"#)).is_err());
 }

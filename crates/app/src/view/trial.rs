@@ -2,26 +2,30 @@
 
 use super::bottom::empty;
 use super::*;
-use crate::trial::Search;
+use crate::trial::{Search, Weakness};
 use gpui::{Bounds, Hsla, Pixels, canvas, fill, point, size};
 use gpui_component::scroll::ScrollableElement as _;
+use solder_core::trial::Aim;
 use solder_core::trial::report::Mark;
 
 impl Workspace {
     pub(super) fn render_trial_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let row = h_flex().gap_1();
         if let Some(r) = &self.trials.running {
-            let what = if r.tunes { "Tuning" } else { "Testing" };
+            let what = r.aim.label();
             return row
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{what}, run {} of {}", r.done, r.total.max(r.done))))
                 .child(Button::new("stop-trials").ghost().xsmall().icon(IconName::Square).label("Stop").on_click(cx.listener(|this, _, _, cx| this.stop_trials(cx))));
         }
         let blocked = self.project.is_none() || self.busy();
         row.child(Button::new("run-tests").ghost().xsmall().icon(IconName::Play).label("Run tests").disabled(blocked)
-                .on_click(cx.listener(|this, _, window, cx| this.try_robot(false, window, cx))))
+                .on_click(cx.listener(|this, _, window, cx| this.try_robot(Aim::Test, window, cx))))
             .child(Button::new("tune-robot").ghost().xsmall().icon(IconName::SlidersHorizontal).label("Tune")
                 .tooltip("Try many settings of the values marked with @tune, and find the best that passes all tests").disabled(blocked)
-                .on_click(cx.listener(|this, _, window, cx| this.try_robot(true, window, cx))))
+                .on_click(cx.listener(|this, _, window, cx| this.try_robot(Aim::Tune, window, cx))))
+            .child(Button::new("weak-spots").ghost().xsmall().icon(IconName::Zap).label("Weak spots")
+                .tooltip("Let each wire, sensor and motor fail once, and see which failures make a test fail").disabled(blocked)
+                .on_click(cx.listener(|this, _, window, cx| this.try_robot(Aim::Weak, window, cx))))
             .child(Button::new("edit-tests").ghost().xsmall().icon(IconName::Pencil).label("Edit tests").tooltip("Open tests.json").disabled(self.project.is_none())
                 .on_click(cx.listener(|this, _, window, cx| this.open_tests(window, cx))))
     }
@@ -60,7 +64,36 @@ impl Workspace {
             return empty("Tests say what your robot has to do, such as always robot.line < 40. Press Run tests, and Solder writes a first one for you to change.", cx);
         };
         let search = t.found.as_ref().and_then(|f| f.search.as_ref());
-        h_flex().size_full().items_start().child(list).children(search.map(|s| self.render_search(s, cx))).into_any_element()
+        h_flex().size_full().items_start().child(list).children(search.map(|s| self.render_search(s, cx)))
+            .children(t.found.as_ref().and_then(|f| f.weak.as_ref()).map(|w| self.render_weak(w, cx))).into_any_element()
+    }
+
+    /// Each failure selects its part or wire in the circuit.
+    fn render_weak(&self, w: &Weakness, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, good, bad, hover, line) = (theme.muted_foreground, theme.success, theme.danger, theme.accent, theme.border);
+        let color = match w.verdict.0 { Mark::Good => good, Mark::Bad => bad, Mark::Plain => muted };
+        let several = self.trials.suite.as_ref().is_some_and(|s| s.as_ref().is_ok_and(|s| s.tests.len() > 1));
+        let row = |n: usize, id: u32, cx: &mut Context<Self>| v_flex().id(("weak", n)).flex_none().px_3().py_1().gap_0p5().cursor_pointer().hover(move |d| d.bg(hover))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select(Some(id), window, cx);
+                cx.notify();
+            }));
+        let weak: Vec<_> = w.found.weak.iter().enumerate().map(|(n, x)| row(n, x.mishap.at(), cx)
+            .child(h_flex().items_start().gap_2()
+                .child(Icon::new(IconName::Zap).small().mt(px(2.)).text_color(bad))
+                .child(div().flex_1().min_w_0().text_sm().child(x.what.clone())))
+            .children(x.broke.iter().map(|(test, rule, detail)| h_flex().items_start().pl(px(22.)).gap_3()
+                .child(mono().text_xs().text_color(bad).child(if several { format!("{test}: {rule}") } else { rule.clone() }))
+                .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(detail.clone()))))
+            .into_any_element()).collect();
+        let quiet: Vec<_> = w.found.unnoticed.iter().enumerate().map(|(n, (m, what))| row(w.found.weak.len() + n, m.at(), cx)
+            .child(div().text_xs().text_color(muted).child(what.clone())).into_any_element()).collect();
+        v_flex().flex_1().min_w_0().h_full().border_l_1().border_color(line).py_1().overflow_y_scrollbar()
+            .child(div().flex_none().px_3().py_1().text_color(color).child(w.verdict.1.clone()))
+            .children(weak)
+            .when(!quiet.is_empty(), |d| d.child(div().flex_none().px_3().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("No test noticed")))
+            .children(quiet)
     }
 
     fn render_search(&self, s: &Search, cx: &mut Context<Self>) -> impl IntoElement + use<> {

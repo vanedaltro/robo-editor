@@ -8,7 +8,7 @@ use solder_core::circuit::Circuit;
 use solder_core::project::Project;
 use solder_core::toolchain::{self, Interrupts};
 use solder_core::trial::report::{Mark, found, tell};
-use solder_core::trial::{self, Bench, Code, Suite, Tuning, Work, drive, threads};
+use solder_core::trial::{self, Aim, Bench, Code, Suite, Tuning, Work, drive, threads};
 use solder_core::tune::{self, Param};
 use termite::Session;
 use std::io::{IsTerminal as _, Write as _};
@@ -29,16 +29,7 @@ pub fn test(project: &Project, new: bool, only: &[String]) -> Result<bool> {
     if suite.tests.is_empty() {
         bail!("tests.json has no tests");
     }
-    let circuit = Circuit::load(&project.root, project.board)?;
-    let scene = world::of(project, &circuit)?;
-    let bench = match Bench::quickly(project, circuit.clone(), scene.clone()) {
-        Ok(b) => b,
-        Err(why) => {
-            eprintln!("The quick simulator cannot run this program ({why}), so the tests run in real time.");
-            let Some(program) = batch::prepare(project)? else { return Ok(false) };
-            Bench::new(project, circuit, scene, Code::Real(program))
-        }
-    };
+    let Some(bench) = bench(project)? else { return Ok(false) };
     let mut work = Work::tests(bench, suite);
     run(&mut work, "Test run")?;
     let all = &work.tried[0];
@@ -46,6 +37,30 @@ pub fn test(project: &Project, new: bool, only: &[String]) -> Result<bool> {
         println!("{line}");
     }
     Ok(all.passed())
+}
+
+/// Nothing if the program does not compile, which was told then.
+fn bench(project: &Project) -> Result<Option<Bench>> {
+    let circuit = Circuit::load(&project.root, project.board)?;
+    let scene = world::of(project, &circuit)?;
+    Ok(Some(match Bench::quickly(project, circuit.clone(), scene.clone()) {
+        Ok(b) => b,
+        Err(why) => {
+            eprintln!("The quick simulator cannot run this program ({why}), so the tests run in real time.");
+            let Some(program) = batch::prepare(project)? else { return Ok(None) };
+            Bench::new(project, circuit, scene, Code::Real(program))
+        }
+    }))
+}
+
+/// Weak spots are what it looks for, so finding some is no failure.
+pub fn weak_spots(project: &Project) -> Result<bool> {
+    let suite = suite(project)?;
+    let Some(bench) = bench(project)? else { return Ok(false) };
+    let mut work = Work::weak(bench, suite).map_err(anyhow::Error::msg)?;
+    run(&mut work, "Failure")?;
+    trial::weak::tell(&work).iter().for_each(|(_, l)| println!("{l}"));
+    Ok(work.tried[0].passed())
 }
 
 fn suite(project: &Project) -> Result<Suite> {
@@ -174,8 +189,8 @@ impl Drop for Trials {
 }
 
 impl App {
-    /// Starts the tests, or the search. The same key stops them.
-    pub fn try_robot(&mut self, tunes: bool, session: &mut Session) -> Result<()> {
+    /// Starts the tests, or a search. The same key stops them.
+    pub fn try_robot(&mut self, aim: Aim, session: &mut Session) -> Result<()> {
         if self.trials.take().is_some() {
             self.stop_listening(5);
             self.output.push("Stopped.", Tone::Hint);
@@ -208,16 +223,20 @@ impl App {
             self.read_tree();
         }
         self.panel = Panel::Output;
-        self.output.push(if tunes { "Searching for the best values" } else { "Testing the robot" }, Tone::Command);
+        self.output.push(match aim {
+            Aim::Test => "Testing the robot",
+            Aim::Tune => "Searching for the best values",
+            Aim::Weak => "Breaking one thing after the other",
+        }, Tone::Command);
         if made {
             self.output.push("Made tests.json with a first test. Open it and change its rules to what your robot has to do.", Tone::Hint);
         }
         let cancel = Cancel::default();
         let send = self.sender(5, Incoming::Trials);
-        self.trials = Some(Trials { cancel: cancel.clone(), label: if tunes { "Tuning".into() } else { "Testing".into() } });
+        self.trials = Some(Trials { cancel: cancel.clone(), label: aim.label().into() });
         std::thread::spawn(move || {
             let result = (|| {
-                let mut work = if tunes {
+                let mut work = if aim == Aim::Tune {
                     search(&project, suite)?
                 } else {
                     let circuit = Circuit::load(&project.root, project.board).map_err(|e| format!("{e:#}"))?;
@@ -225,12 +244,16 @@ impl App {
                     let bench = Bench::quickly(&project, circuit, scene).map_err(|why| {
                         format!("The quick simulator cannot run this program: {why}. `solder-cli test` runs it in real time instead.")
                     })?;
-                    Work::tests(bench, suite)
+                    if aim == Aim::Weak { Work::weak(bench, suite)? } else { Work::tests(bench, suite) }
                 };
                 let total = work.total();
                 drive(&mut work, threads(), &|| cancel.is_set(), &|n| send(Said::Runs(n, total)))?;
-                let lines = if tunes { found(&work) } else { tell(&work, &work.tried[0]) };
-                let values = work.best().filter(|_| tunes).map(|b| work.changes(b).into_iter().map(|(p, v)| (p.clone(), v)).collect()).unwrap_or_default();
+                let lines = match aim {
+                    Aim::Test => tell(&work, &work.tried[0]),
+                    Aim::Tune => found(&work),
+                    Aim::Weak => trial::weak::tell(&work),
+                };
+                let values = work.best().filter(|_| aim == Aim::Tune).map(|b| work.changes(b).into_iter().map(|(p, v)| (p.clone(), v)).collect()).unwrap_or_default();
                 Ok((lines, values))
             })();
             send(Said::Done(result));

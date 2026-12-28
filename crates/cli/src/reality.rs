@@ -128,7 +128,7 @@ impl App {
     /// Looks for motors that behave as the recording says. The same command stops it.
     pub fn match_motors(&mut self, session: &mut Session) -> Result<()> {
         if self.trials.is_some() {
-            return self.try_robot(false, session);
+            return self.try_robot(solder_core::trial::Aim::Test, session);
         }
         let Some(real) = self.measured.clone() else {
             self.say("There is no measured.csv. Connect the board, then choose \"Keep the plot as measured\".", Tone::Hint);

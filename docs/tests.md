@@ -23,10 +23,10 @@ This file is `tests.json`, beside `circuit.json`. The **Line follower** and **Mo
 
 | Where | How |
 | --- | --- |
-| Desktop app | **Tests** tab: **Run tests**, **Tune**, **Edit tests** |
-| Terminal app | Alt+T runs the tests, or stops them. **Find the best values** is in the command list, Ctrl+P |
-| Command | `solder-cli test`, and `solder-cli tune` |
-| [Assistants](guide.md#assistants) | The tools `test_format`, `test_robot` and `tune_robot` |
+| Desktop app | **Tests** tab: **Run tests**, **Tune**, **Weak spots**, **Edit tests** |
+| Terminal app | Alt+T runs the tests, or stops them. **Find the best values** and **Find the weak spots** are in the command list, Ctrl+P |
+| Command | `solder-cli test`, `solder-cli tune` and `solder-cli weak-spots` |
+| [Assistants](guide.md#assistants) | The tools `test_format`, `test_robot`, `tune_robot` and `weak_spots` |
 
 Tests run on simulated time, as fast as your computer can, and give the same result each time. Each start of the line follower above, 20 seconds of driving, takes well under a second on a recent Mac.
 
@@ -102,6 +102,24 @@ On the desktop, a chart shows each setting that was tried, and **Write to code**
 
 The result is the best for the simulated robot. Try it on the real one before you trust it.
 
+## Find the weak spots
+
+Which wire must never come loose? **Weak spots** lets each wire, plugged-in leg, sensor, battery and motor fail once, runs all your tests each time, and lists what makes one fail, the worst first:
+
+```
+If wire20 from battery6.+ to motor_driver3.VM is cut:
+  NOT  finally robot.driven > 1  0.42 at 20.0 s
+```
+
+On the desktop, a click on a line selects that wire or part in the circuit.
+
+- Wires and legs lose contact completely, motors get stuck, sensors are off by up to 5 % of their range, and batteries are down to 20 %. A tenth of the test goes by first, so the program has started well.
+- **No test noticed** lists the rest. Either your robot copes with it, or no rule looks. If the distance sensor is on that list, add a test with something in the way.
+- The tests have to pass before anything breaks. Each one starts once, whatever `starts` says.
+- Two failures at the same time are not tried, and neither are contacts that come and go. Write those as a [`break` in a test](#do-something-to-the-robot).
+
+This is newer than Solder 0.7.0.
+
 ## On every push
 
 `solder-cli test` fails when a test does. With GitHub Actions, put this into `.github/workflows/robot.yml`:
@@ -125,7 +143,7 @@ This needs Solder 0.6.0 or newer.
 
 ## Limits
 
-- Programs that the quick simulator cannot run, such as Rust or sketches with other libraries, are compiled and tested in real time. Results can then differ a little from run to run, and **Tune** does not work with them.
+- Programs that the quick simulator cannot run, such as Rust or sketches with other libraries, are compiled and tested in real time. Results can then differ a little from run to run, and **Tune** does not work with them. `solder-cli weak-spots` does, but takes as long as all tests together for each thing that can break.
 - In the browser demo, everything runs on one thread, so a search takes several times as long.
 - Between two measurements, 10 ms apart, a short peak can be missed.
 - Schematics and state machines have no tests of their own. A state machine is tested with the sketch that uses it.

@@ -7,7 +7,7 @@ use gpui::{Context, Window};
 use solder_core::agent::Cancel;
 use solder_core::disk;
 use solder_core::trial::report::{self, Mark};
-use solder_core::trial::{self, Bench, Code, Suite, Work};
+use solder_core::trial::{self, Aim, Bench, Code, Suite, Work};
 use solder_core::tune::Param;
 use std::path::PathBuf;
 
@@ -15,6 +15,13 @@ use std::path::PathBuf;
 pub struct Found {
     pub results: Vec<report::Result>,
     pub search: Option<Search>,
+    pub weak: Option<Weakness>,
+}
+
+/// What the robot cannot do without.
+pub struct Weakness {
+    pub verdict: (Mark, String),
+    pub found: trial::weak::Found,
 }
 
 pub struct Search {
@@ -28,7 +35,7 @@ pub struct Search {
 }
 
 pub struct Running {
-    pub tunes: bool,
+    pub aim: Aim,
     pub done: usize,
     pub total: usize,
     cancel: Cancel,
@@ -56,17 +63,22 @@ impl Trials {
     }
 }
 
-fn digest(work: &Work, tunes: bool) -> Option<Found> {
-    let best = work.best().unwrap_or(0);
+fn digest(work: &Work, aim: Aim) -> Option<Found> {
+    // Among failures there is no best one: the first try is the whole robot.
+    let best = work.best().filter(|_| aim == Aim::Tune).unwrap_or(0);
     let shown = work.tried.get(best).filter(|t| t.tried())?;
-    let search = tunes.then(|| Search {
+    let search = (aim == Aim::Tune).then(|| Search {
         most: work.goal().is_some_and(|g| g.starts_with("most")),
         tries: work.tried.iter().filter(|t| t.tried()).map(|t| (t.passed(), t.goal)).collect(),
         best,
         changes: if shown.passed() { work.changes(best).into_iter().map(|(p, v)| (p.clone(), v)).collect() } else { Vec::new() },
         words: report::found(work),
     });
-    Some(Found { results: report::results(work, shown), search })
+    let weak = (aim == Aim::Weak).then(|| {
+        let found = trial::weak::found(work);
+        Weakness { verdict: trial::weak::verdict(work, &found), found }
+    });
+    Some(Found { results: report::results(work, shown), search, weak })
 }
 
 impl Workspace {
@@ -106,7 +118,7 @@ impl Workspace {
     }
 
     /// Starts the tests, or the search for better values.
-    pub fn try_robot(&mut self, tunes: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn try_robot(&mut self, aim: Aim, window: &mut Window, cx: &mut Context<Self>) {
         if self.trials.running.is_some() || self.busy() || !self.save_all(window, cx) || !self.make_tests(window, cx) {
             return;
         }
@@ -115,8 +127,8 @@ impl Workspace {
         let Some(p) = self.project.clone() else { return };
         let scene = self.arena.read(cx).scene().cloned();
         match Bench::quickly(&p, self.bench.circuit.clone(), scene) {
-            Ok(bench) => self.start_trials(bench, tunes, cx),
-            Err(why) if tunes || crate::DEMO => {
+            Ok(bench) => self.start_trials(bench, aim, cx),
+            Err(why) if aim != Aim::Test || crate::DEMO => {
                 self.trials.trouble = Some(format!("The quick simulator cannot run this program: {why}"));
                 cx.notify();
             }
@@ -142,14 +154,16 @@ impl Workspace {
     pub fn test_compiled(&mut self, program: PathBuf, cx: &mut Context<Self>) {
         let Some(p) = self.project.clone() else { return };
         let bench = Bench::new(&p, self.bench.circuit.clone(), self.arena.read(cx).scene().cloned(), Code::Real(program));
-        self.start_trials(bench, false, cx);
+        self.start_trials(bench, Aim::Test, cx);
     }
 
-    fn start_trials(&mut self, bench: Bench, tunes: bool, cx: &mut Context<Self>) {
+    fn start_trials(&mut self, bench: Bench, aim: Aim, cx: &mut Context<Self>) {
         let (Some(p), Some(suite)) = (&self.project, self.trials.suite.clone()) else { return };
         let work = suite.and_then(|suite| {
-            if !tunes {
-                return Ok(Work::tests(bench, suite));
+            match aim {
+                Aim::Test => return Ok(Work::tests(bench, suite)),
+                Aim::Weak => return Work::weak(bench, suite),
+                Aim::Tune => {}
             }
             let only = suite.tune.as_ref().map(|t| t.values.clone()).unwrap_or_default();
             Work::search(bench, suite, trial::params(&p.sources(), &only)?)
@@ -163,14 +177,14 @@ impl Workspace {
         };
         self.trials.epoch += 1;
         let cancel = Cancel::default();
-        self.trials.running = Some(Running { tunes, done: 0, total: work.total(), cancel: cancel.clone() });
-        self.carry_out(work, tunes, cancel, cx);
+        self.trials.running = Some(Running { aim, done: 0, total: work.total(), cancel: cancel.clone() });
+        self.carry_out(work, aim, cancel, cx);
         cx.notify();
     }
 
     /// On threads of its own.
     #[cfg(not(target_family = "wasm"))]
-    fn carry_out(&mut self, mut work: Work, tunes: bool, cancel: Cancel, cx: &mut Context<Self>) {
+    fn carry_out(&mut self, mut work: Work, aim: Aim, cancel: Cancel, cx: &mut Context<Self>) {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (epoch, done) = (self.trials.epoch, Arc::new(AtomicUsize::new(0)));
@@ -180,7 +194,7 @@ impl Workspace {
             let result = trial::drive(&mut work, trial::threads(), &|| cancel.is_set(), &|n| {
                 count.fetch_max(n, Ordering::SeqCst);
             });
-            let _ = tx.send(result.map(|()| digest(&work, tunes)));
+            let _ = tx.send(result.map(|()| digest(&work, aim)));
         });
         cx.spawn(async move |this, cx| {
             let mut rx = rx;
@@ -212,7 +226,7 @@ impl Workspace {
 
     /// Between two drawings, because a page has no threads for it.
     #[cfg(target_family = "wasm")]
-    fn carry_out(&mut self, work: Work, tunes: bool, _: Cancel, cx: &mut Context<Self>) {
+    fn carry_out(&mut self, work: Work, aim: Aim, _: Cancel, cx: &mut Context<Self>) {
         let epoch = self.trials.epoch;
         cx.spawn(async move |this, cx| {
             let mut alone = trial::Alone::new(work);
@@ -228,7 +242,7 @@ impl Workspace {
                     }
                     match result {
                         Ok(false) => {}
-                        Ok(true) => this.trials_over(Ok(digest(&alone.work, tunes)), cx),
+                        Ok(true) => this.trials_over(Ok(digest(&alone.work, aim)), cx),
                         Err(e) => this.trials_over(Err(e), cx),
                     }
                     cx.notify();

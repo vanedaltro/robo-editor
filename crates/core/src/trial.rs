@@ -13,6 +13,7 @@ pub mod report;
 mod rule;
 mod run;
 mod search;
+pub mod weak;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +30,26 @@ use crate::disk;
 use crate::tune::{self, Param};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// What the runs are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aim {
+    Test,
+    Tune,
+    /// What the robot cannot do without.
+    Weak,
+}
+
+impl Aim {
+    /// What to call it while it runs.
+    pub fn label(self) -> &'static str {
+        match self {
+            Aim::Test => "Testing",
+            Aim::Tune => "Tuning",
+            Aim::Weak => "Breaking",
+        }
+    }
+}
 
 type Extra = serde_json::Map<String, serde_json::Value>;
 
