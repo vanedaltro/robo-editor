@@ -17,6 +17,7 @@ pub mod edit;
 pub mod editor;
 pub mod examples;
 pub mod import;
+pub mod kicad;
 pub mod models;
 pub mod nets;
 pub mod netlist;
