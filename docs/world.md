@@ -34,6 +34,26 @@ Simulate as always. The bar shows where the robot is, how fast it goes, and what
 
 [Robot tests](tests.md) check such things by themselves, for example that it never leaves the line, and can search for the values that make it fastest.
 
+## The real robot beside it
+
+The desktop app can show your real robot in this world, in blue, while the simulated one drives too. This is newer than Solder 0.7.0.
+
+1. Let the program print one of these lines, about ten times a second or more.
+2. Choose the robot's port at the top, and press **Real robot** above the world. It has a connection of its own, so the simulation can run at the same time.
+3. Put the real robot where the simulated one starts. **To the start** puts both pictures back there.
+
+| The robot prints | Solder uses |
+| --- | --- |
+| `left_steps:1200,right_steps:1188` | Encoder steps since the start, with the wheels of this world and the motor's steps per turn |
+| `left_rpm:60,right_rpm:58` | The speed of each wheel. Less exact, because it adds up over time |
+| `x:300,y:200,heading:90` | The place itself, in millimetres from the corner of the floor and degrees to the left of the x axis |
+
+Steps and speeds count up when the wheel rolls forward. While both drive, Solder shows how far they are apart.
+
+- Wheels do not notice when they slip or when someone lifts the robot. The picture then drifts away from the real place.
+- The robot needs its USB cable for this so far.
+- This was tried with wheel steps from the simulated robot, not with a real one yet.
+
 ## What the parts do
 
 | Part | In the world |
