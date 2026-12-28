@@ -1,5 +1,6 @@
 //! Breadboard circuits: parts on a 0.1 inch grid, joined by wires and breadboard strips.
 
+use crate::analog;
 use crate::board::{Board, Led, Pad};
 use crate::logic::{Chip, Function};
 use crate::own::{Own, Shelf};
@@ -50,6 +51,9 @@ pub enum Kind {
     LedStrip,
     Gates,
     ShiftRegister,
+    OpAmp,
+    Comparator,
+    Timer,
     LaserSensor,
     LcdI2c,
     Lcd,
@@ -80,6 +84,8 @@ pub enum Device {
     /// Volts out, how much more it needs at its input, the most it takes there, and its most amps.
     Regulator { volts: f64, drop: f64, most: f64, amps: f64 },
     Logic(Chip),
+    /// An op-amp, a comparator or a 555.
+    Analog(crate::analog::Chip),
     /// What a signal generator makes.
     Wave(crate::generator::Shape),
     /// A text display, with its address if it has an I2C board on its back.
@@ -324,8 +330,24 @@ pub static SPECS: &[Spec] = &[
         m("74HC165 with 8 inputs", &["SH/LD", "CLK", "E", "F", "G", "H", "QH'", "GND", "QH", "SER", "A", "B", "C", "D", "INH", "VCC"],
             Device::Logic(Chip::hc(Function::ShiftIn))),
     ], None),
+    spec!(OpAmp, "Op-amp", "Analog chips", TWIN, EIGHT, &[
+        m("LM358", &[], Device::Analog(analog::LM358)),
+        m("MCP6002, reaches both supplies", &[], Device::Analog(analog::MCP6002)),
+    ], None),
+    spec!(Comparator, "Comparator", "Analog chips", TWIN, EIGHT, &[m("LM393", &[], Device::Analog(analog::LM393))], None),
+    spec!(Timer, "Timer 555", "Analog chips", &[
+        ("GND", 0, 0), ("TRIG", 1, 0), ("OUT", 2, 0), ("RST", 3, 0), ("CTRL", 3, -3), ("THR", 2, -3), ("DIS", 1, -3), ("VCC", 0, -3),
+    ], EIGHT, &[
+        m("NE555", &[], Device::Analog(analog::NE555)),
+        m("TLC555, from 2 V", &[], Device::Analog(analog::TLC555)),
+    ], None),
 ];
 
+/// Two amplifiers in one chip.
+const TWIN: &[(&str, i32, i32)] = &[
+    ("1OUT", 0, 0), ("1IN-", 1, 0), ("1IN+", 2, 0), ("GND", 3, 0), ("2IN+", 3, -3), ("2IN-", 2, -3), ("2OUT", 1, -3), ("VCC", 0, -3),
+];
+const EIGHT: (f32, f32, f32, f32) = (-0.6, -3.3, 3.6, 0.3);
 const INVERTER: &[&str] = &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A", "5Y", "5A", "6Y", "6A", "VCC"];
 
 impl Kind {
@@ -997,7 +1019,7 @@ mod tests {
     #[test]
     fn chips_sit_across_the_gap_of_a_breadboard() {
         let b = &BOARDS[0];
-        for (kind, legs) in [(Kind::Gates, 14), (Kind::ShiftRegister, 16)] {
+        for (kind, legs) in [(Kind::Gates, 14), (Kind::ShiftRegister, 16), (Kind::OpAmp, 8), (Kind::Comparator, 8), (Kind::Timer, 8)] {
             let mut c = Circuit::new(b);
             c.parts.retain(|p| p.kind == Kind::Board);
             let board = c.add(Kind::Breadboard, 0, 0);

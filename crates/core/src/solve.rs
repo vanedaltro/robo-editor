@@ -1,6 +1,7 @@
 //! A small nonlinear circuit solver (nodal analysis with Newton's method) and
 //! the slower physics of motors on top of it.
 
+use crate::analog::{Analog, Piece};
 use crate::board::{Board, Led};
 use crate::check::{Pads, pads};
 use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
@@ -121,6 +122,8 @@ enum El {
     Bridge(usize, usize, usize, [usize; 4], usize),
     /// in, ground, out, volts, dropout, most amps
     Regulator(usize, usize, usize, f64, f64, f64),
+    /// out, plus, minus, ground, where its current comes from, gain, ohms
+    Amp(usize, usize, usize, usize, usize, f64, f64),
 }
 
 fn volt(v: &[f64], n: usize) -> f64 {
@@ -234,7 +237,7 @@ struct Solution {
 
 /// Whether one round finds the answer.
 fn linear(els: &[El]) -> bool {
-    els.iter().all(|e| matches!(e, El::Resistor(..) | El::Supply(..)))
+    els.iter().all(|e| matches!(e, El::Resistor(..) | El::Supply(..) | El::Amp(..)))
 }
 
 fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
@@ -313,6 +316,10 @@ fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
                         sys.current(input, out, i - g * (used - volts));
                     }
                 }
+                El::Amp(out, plus, minus, gnd, from, gain, ohms) => {
+                    sys.transfer(from, out, gnd, out, 1. / ohms);
+                    sys.transfer(from, out, plus, minus, gain / ohms);
+                }
                 El::Bridge(out, vm, gnd, inputs, logic) => {
                     let (high, low) = half_bridge(&v, inputs, logic, gnd);
                     sys.conductance(out, vm, if high { 4. } else { 1e-7 });
@@ -371,6 +378,9 @@ impl Engine for World {
     }
     fn rest(&mut self, seconds: f64) -> bool {
         if self.states.values().any(|s| s.rpm.abs() > 0.5) || self.circuit.parts.iter().any(|p| p.kind == Kind::Generator) {
+            return false;
+        }
+        if !self.analog.is_empty() && self.circuit.parts.iter().any(|p| p.kind == Kind::Capacitor) {
             return false;
         }
         for (id, (used, time)) in &mut self.used {
@@ -445,6 +455,8 @@ pub struct World {
     board: &'static Board,
     nets: Nets,
     pads: Pads,
+    /// Nets with more than one leg on them.
+    shared: std::collections::HashSet<usize>,
     /// Net number to solver node.
     node: Vec<usize>,
     nodes: usize,
@@ -486,6 +498,12 @@ pub struct World {
     /// edge, so between them its values swing around those of `step`.
     fine: Option<(HashMap<(u32, usize), f64>, HashMap<u32, f64>)>,
     logic: Logic,
+    analog: Analog,
+    /// As `trace` left them.
+    traced_analog: Option<Analog>,
+    stride: Stride,
+    /// What the probes saw in the last step, if it was solved in small ones.
+    recorded: Option<Vec<Reading>>,
     /// The chips before the last edges that they followed, and as `trace` left them.
     earlier: Option<Logic>,
     traced: Option<Logic>,
@@ -515,6 +533,30 @@ pub struct World {
     used: HashMap<u32, (f64, f64)>,
 }
 
+/// How a circuit with op-amps, comparators or timers is followed through a step.
+#[derive(Clone, Debug, Default)]
+struct Stride {
+    /// While such small steps are made. Capacitors then remember their current as well.
+    fine: bool,
+    /// Seconds of the next step, as far as is known.
+    next: f64,
+    /// An output jumps within so many seconds from here.
+    due: Option<f64>,
+    /// Seconds since the last jump.
+    since: f64,
+    /// How often the circuit may still be solved in this step.
+    left: usize,
+    /// Amps into each capacitor. Without one, its next step only looks at the end.
+    amps: HashMap<u32, f64>,
+}
+
+/// The weight of the end of a small step against its start. A half would be most exact, and
+/// a little more keeps very fast capacitors from swinging.
+const END: f64 = 0.52;
+/// Solutions for one step of the simulation, and seconds of the smallest part of it.
+const SOLUTIONS: usize = 1500;
+const SMALLEST: f64 = 2e-7;
+
 /// How much of a winding's first current is in its average over `h` seconds, and how much is left at the end.
 fn lag(m: &Brushed, h: f64) -> (f64, f64) {
     let x = (m.ohms * h / m.henry).max(1e-6);
@@ -526,6 +568,7 @@ impl World {
         let mut w = Self {
             nets: Nets::default(),
             pads: Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None },
+            shared: Default::default(),
             node: Vec::new(),
             nodes: 0,
             guess: Vec::new(),
@@ -552,6 +595,10 @@ impl World {
             probes: Vec::new(),
             fine: None,
             logic: Logic::default(),
+            analog: Analog::default(),
+            traced_analog: None,
+            stride: Stride::default(),
+            recorded: None,
             earlier: None,
             traced: None,
             inner: HashMap::new(),
@@ -597,6 +644,9 @@ impl World {
         self.pads = pads(&circuit, &self.nets, self.board);
         self.node = vec![NONE; self.nets.count];
         self.nodes = 0;
+        let mut once = std::collections::HashSet::new();
+        self.shared = circuit.parts.iter().filter(|p| p.kind.columns().is_none())
+            .flat_map(|p| (0..p.terminal_count(self.board)).map(|t| self.nets.of(p.id, t)).collect::<Vec<_>>()).filter(|n| !once.insert(*n)).collect();
         for p in circuit.parts.iter().filter(|p| p.kind.columns().is_none()) {
             for t in 0..p.terminal_count(self.board) {
                 let net = self.nets.of(p.id, t);
@@ -638,6 +688,12 @@ impl World {
         }).collect();
         self.logic.wire(chips, self.pads.gpio.iter().map(|(g, n)| (*g, self.node[*n])).collect(), self.nodes);
         (self.earlier, self.traced) = (None, None);
+        let chips = self.circuit.parts.iter().filter_map(|p| match p.device() {
+            Device::Analog(chip) => Some((p.id, chip, (0..p.terminal_count(self.board)).map(|t| self.node[self.nets.of(p.id, t)]).collect())),
+            _ => None,
+        }).collect();
+        self.analog.wire(chips);
+        (self.traced_analog, self.recorded, self.stride) = (None, None, Stride::default());
         self.wire_texts();
     }
 
@@ -888,6 +944,11 @@ impl World {
             }
         }
         els.extend(self.logic.resistors().into_iter().map(|(a, b, ohms)| El::Resistor(a, b, ohms)));
+        els.extend(self.analog.pieces().into_iter().map(|p| match p {
+            Piece::Resistor(a, b, ohms) => El::Resistor(a, b, ohms),
+            Piece::Supply(plus, minus, volts, ohms) => El::Supply(plus, minus, volts, ohms),
+            Piece::Amp(out, plus, minus, ground, from, gain, ohms) => El::Amp(out, plus, minus, ground, from, gain, ohms),
+        }));
         for p in &self.circuit.parts {
             let n = |name: &str| self.n(p, name);
             let state = self.states.get(&p.id).copied().unwrap_or_default();
@@ -912,6 +973,10 @@ impl World {
                 // From 1 MΩ in the dark to 500 Ω in bright light.
                 (Kind::LightSensor, _) => {
                     els.push(El::Resistor(n("1"), n("2"), 1e6 * (5e-4f64).powf((p.value / 100.).clamp(0., 1.))));
+                }
+                (Kind::Capacitor, _) if self.stride.fine => {
+                    let (volts, ohms) = self.companion(p, dt);
+                    els.push(El::Supply(n("+"), n("-"), volts, ohms));
                 }
                 (Kind::Capacitor, _) => {
                     // Backward Euler: a resistor in series with the remembered charge.
@@ -1134,7 +1199,9 @@ impl World {
     /// Solves the circuit at this point of the PWM period. The outputs of logic chips stand still
     /// while Newton's method runs, and it runs again when their inputs then say otherwise.
     fn solve(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64, h: Option<f64>, phase: f64, guess: &[f64]) -> (Vec<El>, Solution) {
-        let (row, most) = self.logic.patience();
+        let ((row, most), (one, more)) = (self.logic.patience(), self.analog.patience());
+        let (row, most) = (row + more, most + more);
+        self.analog.begin();
         let (mut round, mut settled, mut guess) = (0, true, guess.to_vec());
         loop {
             let (mut els, nodes) = self.elements(dt, h);
@@ -1142,9 +1209,10 @@ impl World {
             let s = newton(&els, nodes, &guess);
             settled &= s.settled;
             let changed = if self.logic.is_empty() { None } else { self.logic.read(&s.v, round >= row) };
+            let turned = if self.analog.is_empty() { None } else { self.analog.read(&s.v, round >= one) };
             round += 1;
-            if changed.is_none() || round >= most {
-                self.logic.restless = changed;
+            if changed.is_none() && turned.is_none() || round >= most {
+                (self.logic.restless, self.analog.restless) = (changed, turned);
                 return (els, Solution { settled, ..s });
             }
             guess = s.v;
@@ -1175,6 +1243,11 @@ impl World {
         if self.probes.is_empty() || dt <= 0. {
             return out;
         }
+        // What was seen on the way through the step is more exact than doing it again.
+        if let Some(seen) = self.recorded.take().filter(|_| changes.is_empty()) {
+            (self.fine, self.traced_analog) = (None, None);
+            return seen;
+        }
         let moving = |p: &Part| matches!(p.kind, Kind::Capacitor | Kind::DcMotor | Kind::EncoderMotor) || matches!(p.kind, Kind::Own(own) if own.has_capacitor());
         // The sketch lives one step behind the circuit, and so does what it reports.
         if !(dt * 0.5..=dt * 8.).contains(&(self.behind - dt)) {
@@ -1202,6 +1275,10 @@ impl World {
             chips.recall(&last.state());
         }
         let now = std::mem::replace(&mut self.logic, chips);
+        let outs = self.analog.clone();
+        if let Some(last) = self.traced_analog.take() {
+            self.analog = last;
+        }
 
         let mut pins = pins.clone();
         let mut guess = self.guess.clone();
@@ -1246,7 +1323,7 @@ impl World {
                 }
             } else if jump || last {
                 self.offset = from + at;
-                if !pieces.is_empty() {
+                if !pieces.is_empty() || !self.analog.is_empty() {
                     known.clear();
                 }
                 let before = self.logic.state();
@@ -1273,6 +1350,7 @@ impl World {
         self.offset = 0.;
         self.tracing = false;
         self.traced = Some(std::mem::replace(&mut self.logic, now));
+        self.traced_analog = Some(std::mem::replace(&mut self.analog, outs));
         if let Some((c, w)) = &mut self.fine {
             std::mem::swap(&mut self.capacitors, c);
             std::mem::swap(&mut self.windings, w);
@@ -1333,7 +1411,16 @@ impl World {
 
     /// Advances by `dt` seconds with the sketch's pins held as given.
     pub fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
-        let ends = self.pieces(0., dt);
+        let mut ends = self.pieces(0., dt);
+        self.recorded = None;
+        let fine = !self.analog.is_empty() && (!ends.is_empty() || self.circuit.parts.iter().any(|p| p.kind == Kind::Capacitor));
+        if fine {
+            if ends.is_empty() {
+                ends.push(dt);
+            }
+            (self.stride.fine, self.stride.left) = (true, SOLUTIONS);
+        }
+        let mut seen: Vec<Reading> = Vec::new();
         if ends.is_empty() {
             self.ended.clear();
             return self.advance_all(pins, dt);
@@ -1344,10 +1431,24 @@ impl World {
         let mut alerts: Vec<(u32, String)> = Vec::new();
         let mut turned: BTreeMap<(u8, u8), i32> = BTreeMap::new();
         let (mut start, mut last) = (0., None);
-        for end in ends {
+        let mut ends = ends.into_iter();
+        let mut goal = ends.next();
+        while let Some(to) = goal {
+            let end = if fine { self.reach(pins, start, to, dt) } else { to };
+            if to - end < 1e-10 {
+                goal = ends.next();
+            }
             // Just before a jump at the end of this piece.
             self.offset = end - 1e-9;
+            let before = if fine { self.charges(end - start) } else { Vec::new() };
             let (frame, sensed) = self.advance_all(pins, end - start);
+            if fine {
+                self.stride.amps = before.into_iter().map(|(id, volts, ohms)| (id, (self.capacitors.get(&(id, 0)).copied().unwrap_or(0.) - volts) / ohms)).collect();
+                self.stride.since += end - start;
+                if !self.probes.is_empty() {
+                    seen.push(Reading { at: end, jump: false, volts: self.read(&self.guess) });
+                }
+            }
             let share = (end - start) / dt;
             for (id, s) in &frame.parts {
                 let sum = means.entry(*id).or_default();
@@ -1375,6 +1476,14 @@ impl World {
             last = Some((frame, sensed));
         }
         self.offset = 0.;
+        if fine {
+            self.stride.fine = false;
+            self.recorded = Some(seen).filter(|s| !s.is_empty());
+            if self.stride.left == 0 {
+                let part = self.circuit.parts.iter().find(|p| matches!(p.device(), Device::Analog(_))).map_or(0, |p| p.id);
+                alerts.push((part, "This circuit switches faster than the simulation can follow, so its times are not right.".into()));
+            }
+        }
         for p in &self.circuit.parts {
             if let Some(g) = Generator::of(p) {
                 let turns = self.phases.entry(p.id).or_default();
@@ -1404,6 +1513,81 @@ impl World {
         }
         (frame.gpio, frame.alerts) = (gpio, alerts);
         (frame, sensed)
+    }
+
+    /// A capacitor in small steps, as volts behind ohms.
+    fn companion(&self, p: &Part, h: f64) -> (f64, f64) {
+        let (farad, volts) = (p.value * 1e-6, self.capacitors.get(&(p.id, 0)).copied().unwrap_or(0.));
+        match self.stride.amps.get(&p.id) {
+            Some(amps) => (volts + amps * (1. - END) * h / farad, (END * h / farad).max(1e-6)),
+            None => (volts, (h / farad).max(1e-6)),
+        }
+    }
+
+    fn charges(&self, h: f64) -> Vec<(u32, f64, f64)> {
+        self.circuit.parts.iter().filter(|p| p.kind == Kind::Capacitor).map(|p| { let (volts, ohms) = self.companion(p, h); (p.id, volts, ohms) }).collect()
+    }
+
+    /// How far the next small step goes from `start`: as far as nothing changes much, and up to
+    /// the moment where an output jumps. The step after that is a very short one with the jump.
+    fn reach(&mut self, pins: &BTreeMap<u8, Pin>, start: f64, to: f64, dt: f64) -> f64 {
+        let room = to - start;
+        if let Some(due) = self.stride.due.take() {
+            // The current after the jump has nothing to do with the one before.
+            self.stride.since = 0.;
+            self.stride.amps.clear();
+            return if due >= room - 1e-10 { to } else { start + due };
+        }
+        // Rather wrong than slow.
+        if self.stride.left == 0 {
+            return if room <= dt / 50. { to } else { start + dt / 50. };
+        }
+        let (analog, logic, guess) = (self.analog.clone(), self.logic.clone(), self.guess.clone());
+        let (next, since) = (self.stride.next, self.stride.since);
+        let mut look = |h: f64| {
+            self.stride.left = self.stride.left.saturating_sub(1);
+            self.offset = start + h - 1e-9;
+            let v = self.solve(pins, h, None, 0.5, &guess).1.v;
+            let jumps = self.analog.jumped(&analog) || (!self.logic.is_empty() && self.logic.state() != logic.state());
+            (self.analog, self.logic) = (analog.clone(), logic.clone());
+            let scale = v.iter().fold(1f64, |m, v| m.max(v.abs()));
+            let moved = self.circuit.parts.iter().filter(|p| p.kind == Kind::Capacitor).map(|p| {
+                let old = self.capacitors.get(&(p.id, 0)).copied().unwrap_or(0.);
+                (volt(&v, self.n(p, "+")) - volt(&v, self.n(p, "-")) - old).abs()
+            }).fold(0., f64::max);
+            (jumps, moved / scale / 0.08)
+        };
+        let mut h = if next > 0. { next.max(SMALLEST).min(room) } else { room };
+        loop {
+            // Without a sliver at the end.
+            if room - h < SMALLEST {
+                h = room;
+            }
+            let (jumps, moved) = look(h);
+            if moved > 1.3 && h > 10. * SMALLEST {
+                h = (h / moved.clamp(1.5, 20.)).max(SMALLEST);
+                continue;
+            }
+            if jumps {
+                let exact = (since * 1e-3).clamp(SMALLEST, 1e-5);
+                let (mut from, mut until) = (0., h);
+                while until - from > exact {
+                    let middle = (from + until) / 2.;
+                    if look(middle).0 { until = middle } else { from = middle }
+                }
+                self.stride.next = h;
+                if from == 0. {
+                    self.stride.since = 0.;
+                    self.stride.amps.clear();
+                    return if until >= room - 1e-10 { to } else { start + until };
+                }
+                self.stride.due = Some(until - from);
+                return start + from;
+            }
+            // A step that only ends at the end of the piece says little.
+            self.stride.next = (h * (0.8 / moved.max(0.1)).min(3.)).min(dt).max(if h == room { next } else { 0. });
+            return if h == room { to } else { start + h };
+        }
     }
 
     /// Advances everything at once, with signal generators as they are at `offset`.
@@ -1454,6 +1638,7 @@ impl World {
             let first = self.windings.clone();
             (average, amps, pin_amps, rail_amps, given) = (Vec::new(), HashMap::new(), BTreeMap::new(), 0., 0.);
             self.logic.unload();
+            self.analog.unload();
             for w in cuts.windows(2) {
                 let (span, middle) = (w[1] - w[0], (w[0] + w[1]) / 2.);
                 let h = period.map(|t| t * span);
@@ -1462,7 +1647,8 @@ impl World {
                 average.resize(s.v.len(), 0.);
                 settled &= s.settled;
                 self.logic.weigh(&s.v, span);
-                restless = restless.or(self.logic.restless);
+                self.analog.weigh(&s.v, span);
+                restless = restless.or(self.logic.restless).or(self.analog.restless);
                 for (a, v) in average.iter_mut().zip(&s.v) {
                     *a += v * span;
                 }
@@ -1583,7 +1769,8 @@ impl World {
 
         self.ringing = if restless.is_some() { self.ringing + dt } else { 0. };
         if let Some(part) = restless.filter(|_| self.ringing > 0.3) {
-            frame.alerts.push((part, "The outputs of these gates come back to their own inputs so that they never rest. On a real board they change millions of times a second, or stay half way.".into()));
+            let gates = self.circuit.part(part).is_some_and(|p| p.kind == Kind::Gates);
+            frame.alerts.push((part, if gates { "The outputs of these gates come back to their own inputs so that they never rest. On a real board they change millions of times a second, or stay half way.".into() } else { "The outputs of this chip come back to its own inputs so that they never rest. A resistor from the output to the + input makes it switch cleanly.".into() }));
         }
         self.logic.rest(|g| matches!(pins.get(&g), Some(Pin::Drive { .. } | Pin::Volts(_))));
 
@@ -1931,6 +2118,42 @@ impl World {
                 let reads = |n: usize| self.gpio_at(n).or_else(|| self.through_resistor(n));
                 sensed.answers.extend(self.logic.answer(p.id, reads, |n| self.driver_of(n)));
             }
+            Kind::OpAmp | Kind::Comparator | Kind::Timer => {
+                let Device::Analog(chip) = p.device() else { return };
+                let (ground, supply) = chip.supply();
+                let leg = |leg: usize| volt(v, self.node[self.nets.of(p.id, leg - 1)]);
+                s.volts = (leg(supply) - leg(ground)) as f32;
+                let (gives, high) = self.analog.load(p.id);
+                s.amps = gives.iter().map(|a| a.abs()).sum::<f64>() as f32;
+                s.level = if high { 1. } else { 0. };
+                let name = p.model().map_or("chip", |m| m.name.split([' ', ',']).next().unwrap_or("chip"));
+                let mut say = |text: String| frame.alerts.push((p.id, text));
+                if f64::from(s.volts) > chip.most * 1.1 {
+                    say(format!("{:.1} V destroys the {name}. It takes {} V at most.", s.volts, chip.most));
+                } else if s.volts < -0.5 {
+                    say(format!("VCC is below GND, which destroys the {name}. Its supply is reversed."));
+                } else if s.volts > 1. && f64::from(s.volts) < chip.least * 0.95 && self.time > 0.1 {
+                    say(format!("The {name} needs {} V and gets {:.1} V, so a real one may not work.", chip.least, s.volts));
+                }
+                for (i, amps) in gives.iter().enumerate().take(chip.units().len()) {
+                    let most = if *amps > 0. { chip.amps.0 } else { chip.amps.1 };
+                    if amps.abs() > most {
+                        say(format!("Output {} of the {name} is overloaded at {:.0} mA. It {} {:.0} mA at most.", p.terminal_name(chip.units()[i][2] - 1, self.board), amps.abs() * 1000., if *amps > 0. { "gives" } else { "takes" }, most * 1000.));
+                    }
+                }
+                let joined = |t: usize| self.shared.contains(&self.nets.of(p.id, t));
+                for u in chip.units().iter().filter(|u| chip.room > 0. && s.volts > 2. && joined(u[2] - 1)) {
+                    let (a, b, top) = (leg(u[0]), leg(u[1]), leg(supply) - chip.room);
+                    if a.min(b) > top + 0.1 {
+                        say(format!("Both inputs of the {name} are above {:.1} V. With {:.1} V of supply one of them has to be lower, or its output means nothing.", top, s.volts));
+                    }
+                }
+                if self.time > 0.5 {
+                    for l in self.analog.slack(p.id, v, joined) {
+                        say(format!("Nothing pulls output {} of the {name} up, so it is never high. Put 10 kΩ from it to 3V3, or use INPUT_PULLUP.", p.terminal_name(l - 1, self.board)));
+                    }
+                }
+            }
             Kind::LaserSensor => {
                 // Its pull-ups follow the supply a step later.
                 let fresh = s.volts < 1.;
@@ -2228,6 +2451,193 @@ mod tests {
         // A servo behind it still knows its pulses.
         t.pins.insert(4, Pin::Drive { duty: 1500. / 20000., hz: 50. });
         assert!((t.run(1.).parts[&s].angle - 90.).abs() < 1.);
+    }
+
+    fn volts_at(f: &Frame, pin: u8) -> f64 {
+        f.gpio[&pin]
+    }
+
+    #[test]
+    fn op_amps_amplify_and_stop_at_their_supplies() {
+        // A quarter of 3.3 V, times 1, 2 and 10.
+        for (model, supply, rf, want) in [(1, "3V3", 0., 0.825), (1, "3V3", 1e4, 1.65), (1, "3V3", 9e4, 3.27), (0, "3V3", 1e4, 1.65), (0, "3V3", 9e4, 1.95), (0, "5V", 9e4, 3.66)] {
+            let mut t = Bench::new();
+            let p = chip(&mut t, Kind::OpAmp, model, supply);
+            let (a, b) = (t.add(Kind::Resistor, 0, 3e4), t.add(Kind::Resistor, 0, 1e4));
+            t.wire((a, "1"), (t.esp, "3V3"));
+            t.wire((a, "2"), (p, "1IN+"));
+            t.wire((b, "1"), (p, "1IN+"));
+            t.wire((b, "2"), (t.esp, "GND"));
+            if rf > 0. {
+                let (f, g) = (t.add(Kind::Resistor, 0, rf), t.add(Kind::Resistor, 0, 1e4));
+                t.wire((f, "1"), (p, "1OUT"));
+                t.wire((f, "2"), (p, "1IN-"));
+                t.wire((g, "1"), (p, "1IN-"));
+                t.wire((g, "2"), (t.esp, "GND"));
+            } else {
+                t.wire((p, "1OUT"), (p, "1IN-"));
+            }
+            t.wire((p, "1OUT"), (t.esp, "GPIO34"));
+            let v = volts_at(&t.run(0.1), 34);
+            assert!((v - want).abs() < 0.06, "model {model} on {supply}, {rf} ohms: {v} and not {want}");
+        }
+    }
+
+    /// An op-amp with a diode in its feedback, a load, and a turning amplifier around half the supply.
+    #[test]
+    fn op_amps_work_with_diodes_and_transistors() {
+        let mut t = Bench::new();
+        let (p, d, q, r, e) = (chip(&mut t, Kind::OpAmp, 1, "5V"), t.add(Kind::Diode, 0, 0.), t.add(Kind::Npn, 0, 0.), t.add(Kind::Resistor, 0, 1e4), t.add(Kind::Resistor, 0, 100.));
+        // A diode without its voltage.
+        for (a, b) in [((p, "1IN+"), (t.esp, "3V3")), ((p, "1OUT"), (d, "A")), ((d, "K"), (p, "1IN-")), ((d, "K"), (r, "1")), ((r, "2"), (t.esp, "GND")), ((d, "K"), (t.esp, "GPIO34")),
+            // A current of 10 mA per volt.
+            ((p, "2IN+"), (t.esp, "GPIO25")), ((p, "2OUT"), (q, "B")), ((q, "E"), (p, "2IN-")), ((q, "E"), (e, "1")), ((e, "2"), (t.esp, "GND")), ((q, "C"), (t.esp, "5V"))] {
+            t.wire(a, b);
+        }
+        t.pins.insert(25, Pin::Volts(1.));
+        let f = t.run(0.1);
+        assert!((volts_at(&f, 34) - 3.3).abs() < 0.01, "{:?}", f.gpio);
+        assert!((f.parts[&q].amps - 0.01).abs() < 0.0003, "{:?} {:?}", f.parts[&q], f.alerts);
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+    }
+
+    #[test]
+    fn a_comparator_needs_a_resistor_and_with_another_it_has_two_thresholds() {
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::Comparator, 0, "5V");
+        let [a, b, f] = [1e4, 1e4, 1e4].map(|r| t.add(Kind::Resistor, 0, r));
+        for (x, y) in [((p, "1IN-"), (t.esp, "GPIO25")), ((a, "1"), (t.esp, "3V3")), ((a, "2"), (p, "1IN+")), ((b, "1"), (p, "1IN+")), ((b, "2"), (t.esp, "GND")), ((p, "1OUT"), (t.esp, "GPIO34"))] {
+            t.wire(x, y);
+        }
+        t.pins.insert(25, Pin::Volts(0.5));
+        let loose = t.run(1.);
+        assert!(loose.alerts.iter().any(|a| a.1.contains("pulls output 1OUT")), "{:?}", loose.alerts);
+        let up = t.add(Kind::Resistor, 0, 1e3);
+        for (x, y) in [((up, "1"), (t.esp, "3V3")), ((up, "2"), (p, "1OUT")), ((f, "1"), (p, "1OUT")), ((f, "2"), (p, "1IN+"))] {
+            t.wire(x, y);
+        }
+        // Thresholds at about a third and two thirds of 3.3 V.
+        let mut w = World::new(t.c.clone(), t.b);
+        let mut out = Vec::new();
+        for v in [0.5, 1.5, 2.0, 2.4, 2.0, 1.5, 0.9] {
+            t.pins.insert(25, Pin::Volts(v));
+            let (f, _) = (0..3).map(|_| w.step(&t.pins, 0.01)).last().unwrap();
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            out.push(f.gpio[&34] > 1.5);
+        }
+        assert_eq!(out, [true, true, true, false, false, false, true]);
+    }
+
+    /// Hertz and the share of the time that a pin is high, by the edges the sketch gets.
+    fn rhythm(t: &Bench, pin: u8, seconds: f64) -> (f64, f64, Frame) {
+        let mut w = World::new(t.c.clone(), t.b);
+        let (mut edges, mut frame) = (Vec::new(), Frame::default());
+        for k in 0..(seconds / 0.01) as usize {
+            let (f, s) = w.step(&t.pins, 0.01);
+            for wave in s.waves.iter().filter(|w| w.gpio == pin) {
+                edges.extend(wave.edges.iter().map(|(x, up)| ((k as f64 + x) * 0.01, *up)));
+            }
+            frame = f;
+        }
+        edges.dedup_by_key(|e| e.1);
+        let ups: Vec<f64> = edges.iter().filter(|e| e.1).map(|e| e.0).collect();
+        let n = ups.len();
+        assert!(n > 3, "{n} edges {:?}", frame.alerts);
+        let high: f64 = edges.windows(2).filter(|w| w[0].1 && w[0].0 >= ups[1] && w[0].0 < ups[n - 1]).map(|w| w[1].0 - w[0].0).sum();
+        ((n - 2) as f64 / (ups[n - 1] - ups[1]), high / (ups[n - 1] - ups[1]), frame)
+    }
+
+    #[test]
+    fn a_555_blinks_as_in_its_datasheet() {
+        for (model, supply, ra, rb, uf) in [(1, "3V3", 1e4, 47e3, 10.), (1, "3V3", 1e3, 1e4, 0.1), (1, "3V3", 1e3, 1e3, 0.1), (0, "5V", 1e4, 47e3, 1.)] {
+            let mut t = Bench::new();
+            let (p, a, b, c) = (chip(&mut t, Kind::Timer, model, supply), t.add(Kind::Resistor, 0, ra), t.add(Kind::Resistor, 0, rb), t.add(Kind::Capacitor, 0, uf));
+            let (x, y) = (t.add(Kind::Resistor, 0, 1e4), t.add(Kind::Resistor, 0, 2e4));
+            for (m, n) in [((p, "RST"), (t.esp, supply)), ((a, "1"), (t.esp, supply)), ((a, "2"), (p, "DIS")), ((b, "1"), (p, "DIS")), ((b, "2"), (p, "THR")), ((p, "THR"), (p, "TRIG")),
+                ((c, "+"), (p, "THR")), ((c, "-"), (t.esp, "GND")), ((p, "OUT"), (x, "1")), ((x, "2"), (t.esp, "GPIO34")), ((y, "1"), (t.esp, "GPIO34")), ((y, "2"), (t.esp, "GND"))] {
+                t.wire(m, n);
+            }
+            if supply == "3V3" {
+                t.c.part_mut(y).unwrap().value = 1e6;
+            }
+            let want = 1. / (2f64.ln() * (ra + 2. * rb) * uf * 1e-6);
+            let (hz, high, f) = rhythm(&t, 34, (8. / want).max(0.1));
+            let share = (ra + rb) / (ra + 2. * rb);
+            assert!((hz / want - 1.).abs() < 0.015 && (high - share).abs() < 0.01, "{ra} {rb} {uf}: {hz} Hz and not {want}, {high} and not {share}");
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+        }
+    }
+
+    #[test]
+    fn a_555_makes_one_pulse_and_obeys_reset() {
+        let mut t = Bench::new();
+        let (p, r, c) = (chip(&mut t, Kind::Timer, 1, "3V3"), t.add(Kind::Resistor, 0, 1e5), t.add(Kind::Capacitor, 0, 1.));
+        for (m, n) in [((p, "RST"), (t.esp, "GPIO26")), ((p, "TRIG"), (t.esp, "GPIO25")), ((r, "1"), (t.esp, "3V3")), ((r, "2"), (p, "THR")), ((p, "THR"), (p, "DIS")), ((c, "+"), (p, "THR")), ((c, "-"), (t.esp, "GND")), ((p, "OUT"), (t.esp, "GPIO34"))] {
+            t.wire(m, n);
+        }
+        let level = |on: bool| Pin::Drive { duty: f64::from(u8::from(on)), hz: 1000. };
+        let mut w = World::new(t.c.clone(), t.b);
+        let mut time = |w: &mut World, trig: bool, rst: bool, steps: usize| {
+            t.pins.insert(25, level(trig));
+            t.pins.insert(26, level(rst));
+            (0..steps).map(|_| w.step(&t.pins, 0.01).0.gpio[&34]).sum::<f64>() / 3.3 * 10.
+        };
+        time(&mut w, true, true, 20);
+        assert!(time(&mut w, true, true, 10) < 1.);
+        // 1.1 RC is 110 ms.
+        let high = time(&mut w, false, true, 1) + time(&mut w, true, true, 30);
+        assert!((high - 110.).abs() < 2.5, "{high} ms");
+        let high = time(&mut w, false, true, 1) + time(&mut w, true, true, 3);
+        assert!(high > 38., "{high}");
+        assert!(time(&mut w, true, false, 5) < 1.);
+    }
+
+    /// An op-amp that charges a capacitor through its own feedback swings between its thresholds.
+    #[test]
+    fn an_op_amp_oscillates_and_the_scope_sees_it() {
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::OpAmp, 1, "3V3");
+        let [a, b, f, r] = [1e4, 1e4, 1e4, 1e4].map(|r| t.add(Kind::Resistor, 0, r));
+        let c = t.add(Kind::Capacitor, 0, 0.1);
+        for (x, y) in [((a, "1"), (t.esp, "3V3")), ((a, "2"), (p, "1IN+")), ((b, "1"), (p, "1IN+")), ((b, "2"), (t.esp, "GND")), ((f, "1"), (p, "1OUT")), ((f, "2"), (p, "1IN+")),
+            ((r, "1"), (p, "1OUT")), ((r, "2"), (p, "1IN-")), ((c, "+"), (p, "1IN-")), ((c, "-"), (t.esp, "GND")), ((p, "1OUT"), (t.esp, "GPIO34"))] {
+            t.wire(x, y);
+        }
+        let (hz, high, f) = rhythm(&t, 34, 0.2);
+        let want = 1. / (2. * 2f64.ln() * 1e-3);
+        assert!((hz / want - 1.).abs() < 0.03 && (high - 0.5).abs() < 0.02, "{hz} Hz and not {want}, {high}");
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+        let mut w = World::new(t.c.clone(), t.b);
+        let terminal = t.c.part(c).unwrap().terminal("+", t.b).unwrap();
+        w.set_probes(&[End { part: c, terminal }]);
+        for _ in 0..5 {
+            w.step(&t.pins, 0.01);
+            w.trace(&t.pins, &[], 0.01);
+        }
+        w.step(&t.pins, 0.01);
+        let seen: Vec<f64> = w.trace(&t.pins, &[], 0.01).iter().map(|r| r.volts[0].unwrap()).collect();
+        let (low, top) = (seen.iter().copied().fold(9., f64::min), seen.iter().copied().fold(0., f64::max));
+        assert!((low - 1.1).abs() < 0.05 && (top - 2.2).abs() < 0.05 && seen.len() > 50, "{low} to {top} in {}", seen.len());
+    }
+
+    #[test]
+    fn mistakes_with_analog_chips_are_told() {
+        let mut t = Bench::new();
+        let p = chip(&mut t, Kind::OpAmp, 0, "3V3");
+        for (x, y) in [((p, "1IN+"), (t.esp, "3V3")), ((p, "1IN-"), (t.esp, "3V3")), ((p, "1OUT"), (t.esp, "GPIO34"))] {
+            t.wire(x, y);
+        }
+        assert!(t.run(0.1).alerts.iter().any(|a| a.1.contains("Both inputs of the LM358 are above 1.8 V")));
+        let mut t = Bench::new();
+        chip(&mut t, Kind::Timer, 0, "3V3");
+        assert!(t.run(0.3).alerts.iter().any(|a| a.1.contains("needs 4.5 V")));
+        let mut t = Bench::new();
+        let (p, l) = (chip(&mut t, Kind::OpAmp, 0, "5V"), t.add(Kind::Resistor, 0, 47.));
+        for (x, y) in [((p, "1IN+"), (t.esp, "3V3")), ((p, "1IN-"), (p, "1OUT")), ((p, "1OUT"), (l, "1")), ((l, "2"), (t.esp, "GND"))] {
+            t.wire(x, y);
+        }
+        let f = t.run(0.1);
+        assert!(f.alerts.iter().any(|a| a.1.contains("1OUT of the LM358 is overloaded")), "{:?}", f.alerts);
     }
 
     #[test]

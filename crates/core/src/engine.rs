@@ -141,6 +141,9 @@ impl PartState {
             Kind::StepperDriver => if self.level > 0. { "awake" } else if self.volts < 1. { "no power" } else { "asleep" }.into(),
             Kind::Gates | Kind::ShiftRegister if self.volts < 1.8 => "no power".into(),
             Kind::Gates => current(self.amps),
+            Kind::OpAmp | Kind::Comparator | Kind::Timer if self.volts < 1.6 => "no power".into(),
+            Kind::Timer => format!("{}, {}", if self.level > 0. { "high" } else { "low" }, current(self.amps)),
+            Kind::OpAmp | Kind::Comparator => current(self.amps),
             // From A to H.
             Kind::ShiftRegister => format!("A to H: {:08b}", (self.angle as u8).reverse_bits()),
             Kind::Servo => format!("{:.0}°", self.angle),

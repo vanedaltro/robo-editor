@@ -256,6 +256,21 @@ Power HC chips from 3V3. At 5 V they want 3.5 V for a high level, which an ESP32
 
 Shift registers follow every edge of the sketch. Everything else follows in steps of a hundredth of a second, so you see no delay of a gate, and an RC oscillator only if it is slow. Gates that feed back into themselves without rest get a warning instead. A shift register hears a pin that is wired to it directly or through gates, not through a resistor. After power-on a real 74HC595 shows anything; here it starts with zeros.
 
+### Op-amps, comparators and the 555
+
+These are newer than Solder 0.7.0. They work with the volts of your circuit, like the real ones:
+
+- **Op-amp LM358:** two in one chip, from 3 to 32 V. Its output stays about 1.3 V below the supply, so at 3.3 V it reaches 2 V.
+- **Op-amp MCP6002:** two in one chip, up to 6 V. Its output reaches both supplies, which suits the 3.3 V of an ESP32.
+- **Comparator LM393:** two in one chip. Its output only pulls down. Put 10 kΩ from it to 3V3, or use `INPUT_PULLUP`. That also makes it safe for the ESP32 when the chip runs on 5 V.
+- **Timer NE555** needs 4.5 V. The **TLC555** does the same from 2 V.
+
+Solder finds the moment at which an output switches, so the times of an oscillator are right to about one percent. The scope shows them, and `pulseIn` and interrupts get the edges. Above some kilohertz there are too many of them. Then the circuit gets a warning that its times are not right.
+
+You are told about a missing supply, an overloaded output, more than 3.3 V on a pin of the ESP32, an open comparator output that nothing pulls up, and inputs too close to the supply: on an LM358 or LM393, one of the two inputs has to stay 1.5 V below it.
+
+Not simulated: how fast an op-amp can be, its small input errors, and noise. Draw it [as a schematic](#as-a-schematic) to see its bandwidth with ngspice.
+
 ### Batteries and sleep
 
 How long does your robot run on its battery? Set the battery's **Capacity** in mAh, and while you simulate, Solder shows its current and how long it lasts. It counts with the average current since the start, so let the program go through everything it does once.
@@ -446,9 +461,9 @@ solder-cli spice build amp.kicad_sch robot    # from KiCad, for the project in t
 
 - Parts that share a connection share a row of holes where they can. The rails carry ground and the supply that is used most.
 - At the end, Solder compares every connection with the drawing.
-- Resistors, capacitors, diodes, LEDs, transistors, potentiometers, switches, batteries, sine and pulse sources find their real part. So do the modules in a drawing of the breadboard, and boxes with the same pins as a module that Solder has.
+- Resistors, capacitors, diodes, LEDs, transistors, potentiometers, switches, batteries, op-amps, comparators, the 555, sine and pulse sources find their real part. Two op-amps with the same supply share a chip. So do the modules in a drawing of the breadboard, and boxes with the same pins as a module that Solder has.
 - **The ESP32:** a net that is called after a pin, such as `GPIO4`, goes to that pin. Without an ESP32 in the drawing, a source of 3.3 V or 5 V to ground becomes its supply pin. Mind how much current that pin can give.
-- **What is different is said:** another transistor of the same kind, a value outside the range of the simulated part, or a part that the breadboard does not have yet, such as an op-amp or a coil. Those are left out.
+- **What is different is said:** another transistor of the same kind, a value outside the range of the simulated part, or a part that the breadboard does not have yet, such as a coil. Those are left out.
 
 Part numbers stay where they can: `R2` becomes `resistor2`. Then [build it for real](#build-it-for-real), one wire at a time.
 

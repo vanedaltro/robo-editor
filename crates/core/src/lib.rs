@@ -6,6 +6,7 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 pub mod agent;
+pub mod analog;
 pub mod api;
 #[cfg(feature = "assistant")]
 pub mod assistant;

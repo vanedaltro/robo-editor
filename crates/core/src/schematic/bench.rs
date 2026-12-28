@@ -73,6 +73,27 @@ pub fn from_circuit(c: &Circuit, board: &Board) -> Schematic {
                 let m = own_model(model, format!("{}(VTO=-{vp} BETA={})", if n { "NJF" } else { "PJF" }, show(idss / vp / vp)));
                 put(if n { "njf" } else { "pjf" }, "Q", m, &[], &["D", "G", "S"]);
             }
+            (Kind::OpAmp | Kind::Comparator, Device::Analog(chip)) => {
+                let net_of = |l: usize| nets.of(p.id, l - 1);
+                let mut shown: Vec<usize> = (0..2).filter(|i| chip.units()[*i].iter().any(|l| used(net_of(*l)))).collect();
+                if shown.is_empty() {
+                    shown.push(0);
+                }
+                for i in &shown {
+                    let (symbol, params) = if p.kind == Kind::OpAmp { ("opamp", vec![("rout", chip.ohms.0), ("top", chip.top), ("low", chip.low)]) } else { ("comparator", vec![("rout", chip.ohms.1), ("open", 1.)]) };
+                    let part = Part {
+                        symbol: symbol.into(),
+                        // As in every drawing with two of them in one chip.
+                        name: format!("U{}{}", p.id, if shown.len() < 2 { "" } else { ["A", "B"][*i] }),
+                        value: model.trim_end_matches(',').into(),
+                        params: params.into_iter().map(|(k, v)| (k.to_string(), show(v))).collect(),
+                        ..Part::default()
+                    };
+                    let [minus, plus, out] = chip.units()[*i];
+                    items.push(Item { part, nets: [plus, minus, chip.supply().1, chip.supply().0, out].map(|l| net_name(net_of(l))).into() });
+                }
+            }
+            (Kind::Timer, _) => put("ne555", "U", model.trim_end_matches(',').into(), &[], &["GND", "TRIG", "OUT", "RST", "CTRL", "THR", "DIS", "VCC"]),
             (Kind::Generator, Device::Wave(shape)) => {
                 let Some(g) = Generator::of(p) else { continue };
                 let period = 1. / g.hz;
@@ -263,13 +284,18 @@ mod tests {
             }
         }
         for p in &s.sheets[0].parts {
-            let id: u32 = p.name.trim_start_matches(|c: char| c.is_alphabetic()).parse().unwrap();
+            let id: u32 = p.name.trim_matches(|c: char| c.is_alphabetic()).parse().unwrap();
             let real = c.part(id).unwrap();
+            let unit = if p.name.ends_with('B') { 2 } else { 1 };
             for (pin, seen) in library.get(&p.symbol).unwrap().pins.iter().enumerate() {
                 let all: Vec<String> = (0..real.terminal_count(board)).map(|t| real.terminal_name(t, board)).collect();
                 let name = match (real.kind, seen.name.as_str()) {
                     (Kind::Capacitor, "1") | (Kind::Generator, "+") => all[0].clone(),
                     (Kind::Capacitor, "2") | (Kind::Generator, "-") => all[1].clone(),
+                    (Kind::OpAmp | Kind::Comparator, "V+") => "VCC".into(),
+                    (Kind::OpAmp | Kind::Comparator, "V-") => "GND".into(),
+                    (Kind::OpAmp | Kind::Comparator, "OUT") => format!("{unit}OUT"),
+                    (Kind::OpAmp | Kind::Comparator, n) => format!("{unit}IN{n}"),
                     (_, n) if all.iter().any(|a| a == n) => n.into(),
                     (_, n) => n.rsplit_once('_').unwrap().0.into(),
                 };
@@ -312,7 +338,8 @@ mod tests {
                     c.connect(End { part: id, terminal: t }, End { part: b, terminal: t * 7 % pads }, 0);
                 }
                 let s = drawn(&c, board);
-                assert_eq!(s.sheets[0].parts.len(), 2, "{}", spec.name);
+                let twin = matches!(spec.kind, Kind::OpAmp | Kind::Comparator);
+                assert_eq!(s.sheets[0].parts.len(), if twin { 3 } else { 2 }, "{}", spec.name);
                 let text = netlist(&s).text;
                 let bad: Vec<_> = crate::spice::parse::check(&text).into_iter().filter(|p| p.severity == Severity::Error).collect();
                 assert!(bad.is_empty(), "{bad:?}\n{text}");
