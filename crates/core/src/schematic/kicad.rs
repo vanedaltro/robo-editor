@@ -13,12 +13,12 @@ use std::hash::{Hash as _, Hasher as _};
 #[cfg(not(target_family = "wasm"))]
 use {anyhow::{Context as _, Result}, std::path::{Path, PathBuf}};
 
-/// Millimetres of a step of the grid. Pins of chips are two steps apart, as in KiCad.
-const STEP: f64 = 1.27;
+/// Millimetres of a step of the grid. Half of it would be enough for KiCad, but not for its letters.
+const STEP: f64 = 2.54;
 /// Sheets inside each other at most, in case one contains itself.
 const DEEPEST: usize = 20;
-/// Width and height in steps.
-const PAPERS: &[(&str, i32, i32)] = &[("A4", 233, 165), ("A3", 330, 233), ("A2", 467, 330), ("A1", 662, 467), ("A0", 936, 662)];
+/// Width and height in millimetres.
+const PAPERS: &[(&str, f64, f64)] = &[("A4", 297., 210.), ("A3", 420., 297.), ("A2", 594., 420.), ("A1", 841., 594.), ("A0", 1189., 841.)];
 
 /// The files for a schematic, with their names. The first one is the one to open.
 pub fn files(s: &Schematic, name: &str) -> Vec<(String, String)> {
@@ -154,13 +154,12 @@ struct Writer<'a> {
 impl Writer<'_> {
     fn write(mut self) -> String {
         let sheet = &self.s.sheets[self.ix];
-        // Everything goes onto the paper, by whole steps of KiCad's usual grid.
+        // Everything goes onto the paper, by whole steps, and above its table.
         let ids = sheet.ids().collect();
         let (l, t, r, b) = super::edit::bounds(sheet, self.library, &ids).unwrap_or((0., 0., 10., 10.));
-        let even = |v: f32| (v.floor() as i32).div_euclid(2) * 2;
-        let move_by = Point { x: 20 - even(l), y: 20 - even(t) };
-        let (w, h) = ((r - l) as i32 + 45, (b - t) as i32 + 45);
-        let paper = PAPERS.iter().find(|p| p.1 >= w && p.2 >= h).map_or_else(|| format!("\"User\" {} {}", mm(w as f64), mm(h as f64)), |p| quoted(p.0));
+        let move_by = Point { x: 10 - l.floor() as i32, y: 10 - t.floor() as i32 };
+        let (w, h) = ((r - l) as f64 + 20., (b - t) as f64 + 25.);
+        let paper = PAPERS.iter().find(|p| p.1 >= w * STEP && p.2 >= h * STEP).map_or_else(|| format!("\"User\" {} {}", mm(w), mm(h)), |p| quoted(p.0));
         let root = if self.ix == 0 { id(self.project, "root") } else { self.sheet.clone() };
         self.out = format!("(kicad_sch (version 20231120) (generator \"solder\") (generator_version \"8.0\")\n(uuid \"{root}\")\n(paper {paper})\n");
         if !self.s.title.is_empty() {
@@ -304,7 +303,7 @@ impl Writer<'_> {
             quoted(&format!("Solder:{symbol}")), mm(x), mm(y), if mirror { " (mirror y)" } else { "" }, yes(real), yes(real), self.id(key));
         // Texts turn with their part. This turns them back.
         let upright = if turn % 180 == 90 { 90 } else { 0 };
-        let flipped = matches!((turn, mirror), (180, false) | (0, true) | (90, true) | (270, false));
+        let flipped = matches!((turn, mirror), (180, false) | (90, false) | (0, true) | (270, true));
         for (what, text, (x, y, side)) in [("Reference", names[0].1.as_str(), places[0]), ("Value", value, places[1])] {
             let side = match side {
                 Side::Left if flipped => Side::Right,
@@ -326,7 +325,7 @@ impl Writer<'_> {
 
     fn supply(&mut self, ground: bool, name: &str, n: usize, at: (f64, f64), turn: i32, key: u32) {
         // Away from the wire, in the direction in which it points.
-        let away = if ground { (0., 2.) } else { (0., -1.4) };
+        let away = if ground { (0., 1.6) } else { (0., -1.) };
         let (dx, dy) = match turn { 90 => (away.1, -away.0), 180 => (-away.0, -away.1), 270 => (-away.1, away.0), _ => away };
         let side = if dx > 0.5 { Side::Left } else if dx < -0.5 { Side::Right } else { Side::Centre };
         let names: Vec<(String, String)> = self.all.places[self.ix].iter().enumerate().map(|(i, path)| (path.clone(), format!("#PWR{:02}{:02}{n:03}", self.ix, i))).collect();
