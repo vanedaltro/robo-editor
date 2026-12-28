@@ -475,6 +475,14 @@ impl Workspace {
         self.commit(before, window, cx);
     }
 
+    /// Puts another circuit in place of this one, as a step that can be undone.
+    pub fn replace_circuit(&mut self, with: Circuit, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(None, window, cx);
+        self.bench.wiring = None;
+        self.bench.drag = None;
+        self.edit_circuit(window, cx, |c| *c = with);
+    }
+
     fn commit(&mut self, before: Circuit, window: &mut Window, cx: &mut Context<Self>) {
         if before != self.bench.circuit {
             if self.overtaken("your last step was not saved. Undo brings your version back.", window, cx) {

@@ -47,6 +47,8 @@ pub enum Happened {
     /// The user wants a folder with this for KiCad.
     #[cfg(not(target_family = "wasm"))]
     Kicad,
+    /// The user wants this on the breadboard of the project.
+    Breadboard,
 }
 
 /// The line for adding parts by typing.

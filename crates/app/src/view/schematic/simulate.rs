@@ -37,7 +37,8 @@ impl Schem {
             };
             #[cfg(not(target_family = "wasm"))]
             let menu = menu.item(item("KiCad schematic", |_, cx| cx.emit(Happened::Kicad)));
-            menu.item(item("Drawing as SVG, for paper", |this, cx| this.export_drawing(false, cx)))
+            menu.item(item("Put on the breadboard", |_, cx| cx.emit(Happened::Breadboard)))
+                .item(item("Drawing as SVG, for paper", |this, cx| this.export_drawing(false, cx)))
                 .item(item("Drawing as SVG, for dark pages", |this, cx| this.export_drawing(true, cx)))
                 .item(item("SPICE code", |this, cx| this.export_netlist(cx)))
                 .item(item("Parts list, for a spreadsheet", |this, cx| this.export_parts(cx)))

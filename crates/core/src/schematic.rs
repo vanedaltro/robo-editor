@@ -11,6 +11,7 @@
 
 pub mod apply;
 pub mod bench;
+pub mod build;
 pub mod check;
 pub mod draw;
 pub mod edit;
@@ -28,6 +29,7 @@ pub mod typed;
 
 pub use apply::apply;
 pub use bench::from_circuit;
+pub use build::{Built, to_circuit};
 pub use check::{Finding, check};
 pub use editor::Editor;
 pub use from_kicad::import_kicad;
