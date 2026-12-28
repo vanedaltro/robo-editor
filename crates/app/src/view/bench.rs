@@ -821,6 +821,8 @@ struct Scene {
     severity: Vec<Option<Severity>>,
     mishaps: Vec<Mishap>,
     selected: Option<u32>,
+    /// What the guide for wiring has not come to yet, which is drawn faintly.
+    later: std::collections::HashSet<u32>,
     ghost: Option<Part>,
     /// Curve from the wire's first end to the mouse.
     pending: Option<[P; 4]>,
@@ -847,8 +849,10 @@ impl Scene {
         let layer = |k: Kind| if k.columns().is_some() { 0 } else if k == Kind::Board { 1 } else { 2 };
         for n in 0..3 {
             for ((p, live), severity) in parts().filter(|((p, _), _)| layer(p.kind) == n) {
+                pen.alpha = if self.later.contains(&p.id) { 0.2 } else { 1. };
                 draw_part(&mut pen, p, self.board, live);
                 pen.plain();
+                pen.alpha = 1.;
                 let (l, t, r, b) = p.bounds(self.board);
                 let mark = |pen: &mut Pen, grow: f32, width, c| pen.outline(l - grow, t - grow, r + grow, b + grow, 0.4, width, c);
                 if let Some(s) = severity {
@@ -864,14 +868,20 @@ impl Scene {
             let (Some(a), Some(b)) = ends else { continue };
             let c = wire_curve((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32));
             let color = hex(WIRE_COLORS[w.color % WIRE_COLORS.len()]);
+            let faint = if self.later.contains(&w.id) { 0.12 } else { 1. };
+            pen.alpha = faint;
             let edge = if self.selected == Some(w.id) { self.accent } else { hex(0x000000).opacity(0.45) };
             pen.curve(&c, if self.selected == Some(w.id) { 0.62 } else { 0.44 }, edge);
             pen.curve(&c, 0.3, color);
             pen.curve(&c.map(|p| (p.0, p.1 - 0.06)), 0.08, white().opacity(0.22));
             for p in [c[0], bezier(&c, 1.)] {
                 pen.dot(p, 0.24, color);
+                if self.selected == Some(w.id) {
+                    pen.ring(p, 0.6, 0.14, self.accent);
+                }
             }
         }
+        pen.alpha = 1.;
         for m in &self.mishaps {
             // On the wire or leg where it happens, or else at the corner of the part.
             let place = |e| self.circuit.end_position(e, self.board).map(|p| (p.0 as f32, p.1 as f32));
@@ -953,14 +963,17 @@ impl Workspace {
             let p = b.circuit.end_position(e, board)?;
             Some(((p.0 as f32, p.1 as f32), crate::theme::probe(c.color, cx)))
         }).collect();
+        let (later, now) = self.guided();
         Scene {
             probes,
-            circuit: b.circuit.clone(),
+            later,
+            // With each wire in a hole of its own, as the steps say it.
+            circuit: if b.guide.is_some() { solder_core::wiring::real(&b.circuit, board) } else { b.circuit.clone() },
             board,
             live: b.circuit.parts.iter().map(|p| live_of(b, p)).collect(),
             severity: b.circuit.parts.iter().map(|p| b.severity(p.id)).collect(),
             mishaps: b.mishaps.clone(),
-            selected: b.selected,
+            selected: now.or(b.selected),
             ghost,
             pending: start.zip(b.mouse).map(|(a, m)| wire_curve(a, hover.unwrap_or(m))),
             hover: hover.or(start),
@@ -1021,6 +1034,8 @@ impl Workspace {
                     let list = solder_core::shopping::spreadsheet(&solder_core::shopping::circuit(&this.bench.circuit, this.board()));
                     this.export("parts.csv", gpui::Task::ready(Some(list)), window, cx);
                 })))
+            .child(tool("guide", IconName::Cable).selected(b.guide.is_some()).tooltip("Build it for real, one wire at a time")
+                .on_click(cx.listener(|this, _, window, cx| this.guide_wiring(window, cx))))
             .children((!b.mishaps.is_empty()).then(|| Button::new("mend").ghost().xsmall().icon(IconName::Wrench).label(format!("Mend all ({})", b.mishaps.len()))
                 .tooltip(b.mishaps.iter().map(|m| m.text(&b.circuit, self.board())).collect::<Vec<_>>().join("\n"))
                 .on_click(cx.listener(|this, _, _, cx| this.mend_all(cx)))))
@@ -1057,6 +1072,7 @@ impl Workspace {
             .child(stage)
             .children(self.render_standstill(cx))
             .child(tools)
+            .children(self.render_wiring_guide(cx))
             .children(unreadable)
             .children(inspector)
     }

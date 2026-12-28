@@ -447,6 +447,21 @@ solder-cli parts --csv > parts.csv   # for a spreadsheet
 
 Sources and meters of a schematic are left out, because they stand for a supply or an instrument. The list has no prices or shops, and it does not say how much power or voltage a part must bear.
 
+### Build it for real
+
+The plug button below the breadboard shows what to plug in, one part or wire at a time. What comes later is drawn faintly. This is newer than Solder 0.7.0.
+
+- **Order:** parts, ground, supply, signals, and the battery last, so that nothing has power while you work.
+- **One wire in each hole:** a drawing may have many wires in one hole, which a real breadboard has no room for. The guide then uses another hole of the same row, or a rail along the edge with one wire to feed it. The connections stay the same, and so does your `circuit.json`.
+- **Pause:** finished steps are kept in the project's `.solder` folder. A wire that you change in the drawing has to be done again.
+- **Not checked:** Solder does not yet look at what you plugged in. Compare it with the drawing before you connect power.
+
+```sh
+solder-cli wiring            # all steps
+solder-cli wiring --done     # tick off the next one
+solder-cli wiring --restart  # begin again
+```
+
 ## Scope and logic analyser
 
 ![A simulated motor circuit with the encoder and PWM signals on the scope](scope.png)

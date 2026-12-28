@@ -781,6 +781,25 @@ impl Circuit {
         Nets { net, count: names.len() }
     }
 
+    /// Whether two holes of one breadboard are joined inside it.
+    pub fn same_strip(&self, a: usize, b: usize) -> bool {
+        let rows = HOLE_ROWS.len();
+        let strip = |t: usize| match t % rows {
+            row @ (0 | 1 | 12 | 13) => (usize::MAX, row),
+            row => (t / rows, usize::from(row > 6)),
+        };
+        strip(a) == strip(b)
+    }
+
+    /// The leg that sits in the same row of five holes, or on the same rail. The board first.
+    pub fn end_strip(&self, hole: End, board: &Board) -> Option<End> {
+        let base = self.part(hole.part).filter(|p| p.kind.columns().is_some())?;
+        let same: std::collections::HashSet<_> = (0..base.terminal_count(board)).filter(|t| self.same_strip(*t, hole.terminal)).map(|t| base.position(t, board)).collect();
+        let legs = self.parts.iter().filter(|p| p.kind.columns().is_none())
+            .flat_map(|p| (0..p.terminal_count(board)).map(move |t| (p, t))).filter(|(p, t)| same.contains(&p.position(*t, board)));
+        legs.min_by_key(|(p, _)| p.kind != Kind::Board).map(|(p, terminal)| End { part: p.id, terminal })
+    }
+
     /// The hole beside a board pad that stays free, so a wire can go there.
     fn beside(&self, name: &str, board: &Board) -> Option<End> {
         let b = self.board_part()?;

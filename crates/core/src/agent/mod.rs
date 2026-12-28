@@ -20,7 +20,7 @@ mod world;
 mod tests;
 
 pub use environment::{Rest, start_clean, start_clean_app};
-pub use circuit::{dial, end_name, find_end, find_part, label};
+pub use circuit::{COLORS, dial, end_name, find_end, find_part, label};
 pub use files::{Private, plain};
 /// What to tell a person before a tool runs their program.
 pub use sandbox::WARNING as RUN_WARNING;

@@ -114,6 +114,37 @@ pub fn parts(path: std::path::PathBuf, csv: bool) -> Result<bool> {
     Ok(true)
 }
 
+/// The steps to build the circuit, with those that are done ticked off.
+pub fn wiring(project: &Project, done: usize, restart: bool) -> Result<bool> {
+    use solder_core::wiring::{Progress, steps};
+    let steps = steps(&solder_core::wiring::real(&Circuit::load(&project.root, project.board)?, project.board), project.board);
+    let mut progress = if restart { Progress::default() } else { Progress::load(&project.root) };
+    for _ in 0..done {
+        let Some(i) = progress.next(&steps) else { break };
+        progress.set(&steps[i], true);
+    }
+    if done > 0 || restart {
+        progress.save(&project.root)?;
+    }
+    let next = progress.next(&steps);
+    let mut stage = None;
+    for (i, s) in steps.iter().enumerate() {
+        if stage.replace(s.stage) != Some(s.stage) {
+            println!("{}{}", if i > 0 { "\n" } else { "" }, s.stage.title());
+        }
+        let mark = if progress.has(s) { "x" } else if next == Some(i) { ">" } else { " " };
+        println!(" {mark} {:>3}  {}", i + 1, s.say);
+        if let Some(mind) = s.mind.filter(|_| !progress.has(s)) {
+            println!("        {mind}");
+        }
+    }
+    match next {
+        Some(i) => println!("\nNext: step {} of {}. When it is done: solder-cli wiring --done", i + 1, steps.len()),
+        None => println!("\nAll {} steps are done.", steps.len()),
+    }
+    Ok(true)
+}
+
 /// The user asked for the end, and everything Solder started has ended. Says
 /// what that left behind.
 #[derive(Debug)]

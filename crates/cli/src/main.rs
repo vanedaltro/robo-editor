@@ -128,6 +128,17 @@ enum Command {
         #[arg(long)]
         csv: bool,
     },
+    /// List the steps to build the circuit for real, one part or wire at a time
+    Wiring {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Tick off this many more steps
+        #[arg(long, value_name = "COUNT", num_args = 0..=1, default_missing_value = "1", conflicts_with = "restart")]
+        done: Option<usize>,
+        /// Start again with the first step
+        #[arg(long)]
+        restart: bool,
+    },
     /// Run the sketch on a simulated ESP32 wired as in circuit.json
     Simulate {
         #[arg(default_value = ".")]
@@ -279,6 +290,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Simulate { folder, seconds, breaks } => batch::simulate(&open(folder)?, seconds, &breaks),
         Command::Debug { folder, breaks, probe, simulate } => debug::run(&open(folder)?, &breaks, probe.as_deref(), simulate),
         Command::Parts { path, csv } => batch::parts(path, csv),
+        Command::Wiring { folder, done, restart } => batch::wiring(&open(folder)?, done.unwrap_or(0), restart),
         Command::World { folder, new } => world::run(&open(folder)?, new),
         Command::Test { folder, only, new } => trial::test(&open(folder)?, new, &only),
         Command::WeakSpots { folder } => trial::weak_spots(&open(folder)?),

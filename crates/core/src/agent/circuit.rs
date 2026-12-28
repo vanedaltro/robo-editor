@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-const COLORS: [&str; WIRE_COLORS.len()] = ["red", "black", "yellow", "blue", "green", "orange", "violet"];
+pub const COLORS: [&str; WIRE_COLORS.len()] = ["red", "black", "yellow", "blue", "green", "orange", "violet"];
 /// Where a hole's row sits in `HOLE_ROWS`.
 const ROWS: [&str; 14] = ["top+", "top-", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "bottom+", "bottom-"];
 
