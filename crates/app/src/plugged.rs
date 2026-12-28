@@ -716,7 +716,7 @@ mod tests {
     fn a_found_part_lands_in_the_circuit_wired_as_it_answered() {
         for board in BOARDS {
             for (kind, address) in [(Kind::Oled, 0x3C), (Kind::Oled, 0x3D), (Kind::MotionSensor, 0x68), (Kind::MotionSensor, 0x69), (Kind::LaserSensor, 0x29)] {
-                let (mut c, pins) = (Circuit::new(board), board.default_i2c());
+                let (mut c, pins) = (Circuit::new(board), if board.has_camera() { (14, 15) } else { board.default_i2c() });
                 assert_eq!(in_circuit(&c, kind, address, board), None);
                 let id = add_part(&mut c, kind, address, Some(pins), board);
                 assert_eq!(in_circuit(&c, kind, address, board), Some(id), "{} {address:x}", board.name);

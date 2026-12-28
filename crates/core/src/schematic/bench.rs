@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn every_kind_and_model_can_be_drawn() {
         let board = by_id("esp32-devkit-v1").unwrap();
-        for spec in SPECS.iter().filter(|s| s.kind != Kind::Board && s.kind.columns().is_none()) {
+        for spec in SPECS.iter().filter(|s| s.kind != Kind::Board && s.kind.columns().is_none() && !s.terminals.is_empty()) {
             for model in 0..spec.models.len().max(1) {
                 let mut c = Circuit::new(board);
                 let b = c.board_part().unwrap().id;

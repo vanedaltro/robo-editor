@@ -242,7 +242,7 @@ fn every_cpp_template_is_clean() {
             continue; // Its header says that it cannot be simulated there.
         }
         let dir = tempfile::tempdir().unwrap();
-        let root = create(dir.path(), "robot", t, by_id("esp32-devkit-v1").unwrap()).unwrap().root;
+        let root = create(dir.path(), "robot", t, t.board(by_id("esp32-devkit-v1").unwrap())).unwrap().root;
         let Some(rig) = Rig::open(dir, root) else { return };
         rig.open_file("src/main.cpp");
         assert_eq!(rig.diagnostics("src/main.cpp", |_| true), [], "{t:?}");

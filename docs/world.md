@@ -66,7 +66,7 @@ The sketch uses the usual driver, `esp_camera.h`:
 | --- | --- |
 | `esp_camera_init`, `esp_camera_fb_get`, `esp_camera_fb_return`, `esp_camera_deinit` | Up to VGA (640 x 480) |
 | `PIXFORMAT_GRAYSCALE`, `PIXFORMAT_RGB565`, `PIXFORMAT_RGB888`, `PIXFORMAT_JPEG` | JPEG with `jpeg_quality` from 0, the best, to 63 |
-| `set_hmirror`, `set_vflip`, `set_quality` | Other settings of the sensor are accepted and change nothing |
+| `set_hmirror`, `set_vflip`, `set_quality`, `set_framesize` | Other settings of the sensor are accepted and change nothing |
 
 - New pictures come 25 times a second, and 12 times when they are large.
 - The picture is cleaner than a real one: no noise, blur or bent edges, and the light never changes. Leave room for that in your code.
