@@ -18,17 +18,17 @@ Next are the points below, in this order.
 ## What makes Solder special
 
 3. **A world for the robot:** done, in version 0.5.0. [A floor with walls, ramps, lines and lamps](docs/world.md), in 2D and 3D, where the motors of the simulated circuit move the robot and its sensors see the surroundings. Next for it: arms and joints, things that can be pushed, and rustscape's mechanics.
-4. **Simulation against reality:** done, for the next version. [Measured and simulated curves on top of each other](docs/guide.md#compare-with-the-real-robot), and motor settings that adjust to match. Next for it: a recording from a real motor to check it with, and signals of the scope.
-5. **Things that break on purpose:** done, for the next version. [A loose or cut wire, a weak battery, a noisy sensor, a stuck motor](docs/guide.md#break-it-on-purpose), while you simulate and in robot tests.
+4. **Simulation against reality:** done, in version 0.7.0. [Measured and simulated curves on top of each other](docs/guide.md#compare-with-the-real-robot), and motor settings that adjust to match. Next for it: a recording from a real motor to check it with, and signals of the scope.
+5. **Things that break on purpose:** done, in version 0.7.0. [A loose or cut wire, a weak battery, a noisy sensor, a stuck motor](docs/guide.md#break-it-on-purpose), while you simulate and in robot tests.
 6. **Automatic tuning:** done, in version 0.6.0. [Solder tries many `@tune` values](docs/tests.md#find-the-best-values) and keeps the best that passes all tests. Next for it: part tolerances.
 7. **Robot tests:** done, in version 0.6.0. [Rules such as "always robot.line < 40"](docs/tests.md), in the apps and on every push.
-8. **Battery life, with sleep modes:** done, for the next version. [How long a battery lasts](docs/guide.md#batteries-and-sleep), with sketches that sleep and wake by a timer or a pin. Next for it: what WiFi takes, and Rust programs that sleep.
-9. **Networking:** done, for the next version. [Web requests, secure connections and MQTT](docs/guide.md#the-network) from a simulated sketch to real servers.
+8. **Battery life, with sleep modes:** done, in version 0.7.0. [How long a battery lasts](docs/guide.md#batteries-and-sleep), with sketches that sleep and wake by a timer or a pin. Next for it: what WiFi takes, and Rust programs that sleep.
+9. **Networking:** done, in version 0.7.0. [Web requests, secure connections and MQTT](docs/guide.md#the-network) from a simulated sketch to real servers.
 
 ## Later
 
 - Bluetooth, and WiFi that gets weak or lost
-- Schematics from KiCad, exchange with xschem, and a breadboard made from a schematic. The other way is done, for the next version: [a schematic from the breadboard](docs/guide.md#as-a-schematic), [parts lists](docs/guide.md#parts-list) and [schematics for KiCad](docs/guide.md#schematics-for-kicad)
+- Schematics from KiCad, exchange with xschem, and a breadboard made from a schematic. The other way is done, in version 0.7.0: [a schematic from the breadboard](docs/guide.md#as-a-schematic), [parts lists](docs/guide.md#parts-list) and [schematics for KiCad](docs/guide.md#schematics-for-kicad)
 - Mixed simulation: digital Verilog together with analog SPICE
 - Projects shared by a link in the browser demo
 

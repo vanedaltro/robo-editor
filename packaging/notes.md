@@ -1,14 +1,15 @@
 Write ESP32 code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.6.0**
+**New in 0.7.0**
 
-- **Tests for the robot:** write rules such as `always robot.line < 40` or `always abs(target - rpm) < 12 after 3 s`, and Solder checks them on the simulated robot. The Line follower and Motor speed templates come with a test. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/tests.md)
-- **Automatic tuning:** Solder tries many settings of the values you marked with `@tune` and keeps the best one that still passes every test. A chart shows each try, and **Write to code** puts the values into your files.
-- **On every push:** `solder-cli test` fails when a rule is broken, so it can guard your repository. The guide has a ready file for GitHub Actions.
-- **In the terminal too:** Alt+T runs the tests, and `solder-cli tune --write` finds the best values and writes them.
-- **For assistants:** they can write tests, run them, and search for better values.
+- **Break it on purpose:** loosen or cut a wire, drain the battery, block a motor or make a sensor noisy while you simulate, and see what your program does. Robot tests can do it too. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#break-it-on-purpose)
+- **Compare with the real robot:** Solder draws what your robot really did behind the simulated curves, and finds motor settings that bring the two together. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#compare-with-the-real-robot)
+- **Battery life:** see how long a battery lasts, also for sketches that sleep and wake by a timer or a pin. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#batteries-and-sleep)
+- **Networking:** simulated Arduino sketches reach real servers with web requests, MQTT and secure connections that check who answers. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#the-network)
+- **Signal generator:** sine, square, triangle and sawtooth waves for trying filters, inputs and interrupts.
+- **Schematics from the breadboard, and for KiCad:** one click draws your circuit as a schematic. Every schematic can go to KiCad 8 or later, and there is a list of the parts to buy. [How it works](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#as-a-schematic)
 
-Tuned values are the best for the simulated robot, so try them on the real one before you trust them. Rust programs, and sketches with libraries that the quick simulator does not know, are tested in real time and cannot be tuned. The Tests tab has been used in the browser version only, not yet in the desktop window. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+Good to know: the comparison was tried with recordings from the simulator, not yet with a real motor, and battery and sleep figures were not checked against a real board. The current of the radio is not counted. Before you make a board in KiCad, choose footprints and compare the pins with the data sheets. Most of the new parts were used in the browser version, not yet in the desktop window. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |
