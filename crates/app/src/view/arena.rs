@@ -19,7 +19,7 @@ use solder_core::world::scene::{Shape, short};
 
 impl Render for Arena {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.ed.is_none() {
+        if self.ed.is_none() && self.draft().is_none() {
             return self.render_empty(cx);
         }
         let picture = self.picture(window, cx);
@@ -71,7 +71,7 @@ impl Render for Arena {
             Some(Tool::Shape(_)) => "Click where it goes. Hold Shift for more than one.",
             None => "",
         };
-        let wrong = self.scene().map(|s| check(s, &self.circuit)).unwrap_or_default();
+        let wrong = self.scene().filter(|_| self.draft().is_none()).map(|s| check(s, &self.circuit)).unwrap_or_default();
         let messages = v_flex().absolute().bottom(px(10.)).left(px(10.)).max_w(px(520.)).gap_0p5().text_xs()
             .children(wrong.into_iter().take(4).map(|w| div().px_2().py_0p5().rounded(theme.radius).bg(theme.popover).text_color(theme.warning).child(w)));
         let speed = self.live.as_ref().map(|l| {
@@ -130,7 +130,10 @@ impl Arena {
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Give the robot a world"))
                     .child(div().max_w(px(460.)).text_center().text_color(muted).child(
                         "A floor with walls, boxes, ramps and lines, seen from above and in 3D. In the simulation, the motors of the circuit drive the robot there, and its sensors see what is around it."))
-                    .child(Button::new("begin").primary().label("Make a world").on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)))),
+                    .child(h_flex().gap_2()
+                        .child(Button::new("begin").primary().label("Make a world").on_click(cx.listener(|this, _, window, cx| this.begin(window, cx))))
+                        .child(Button::new("builder").outline().label("Build a robot").on_click(cx.listener(|_, _, _, cx| cx.emit(crate::arena::Event::Builder)))))
+                    .child(div().max_w(px(460.)).text_center().text_xs().text_color(muted).child("The robot builder starts without a circuit: choose wheels, motors and sensors, and it wires them for you.")),
             })
             .into_any_element()
     }
@@ -147,6 +150,9 @@ impl Arena {
             .child(Button::new("room").ghost().small().label("3D").tooltip("From the side (3). Drag to turn it, with the right button to move it.").selected(!self.plan).on_click(cx.listener(|this, _, _, cx| this.look(false, cx))))
             .child(tool("fit", IconName::Maximize, "Show everything (F)").on_click(cx.listener(|this, _, _, cx| this.fit(cx))))
             .child(tool("follow", IconName::Crosshair, "Keep the robot in the middle").selected(self.follow).on_click(cx.listener(|this, _, _, cx| this.toggle_follow(cx))))
+            .child(split())
+            .child(tool("builder", IconName::Bot, "Choose wheels, motors and sensors. Solder wires them.").label("Robot builder").selected(self.builder.is_some())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(crate::arena::Event::Builder))))
             .child(split())
             .child(tool("undo", IconName::Undo2, "Undo").disabled(!undo).on_click(cx.listener(|this, _, window, cx| this.undo(&crate::bench::Undo, window, cx))))
             .child(tool("redo", IconName::Redo2, "Redo").disabled(!redo).on_click(cx.listener(|this, _, window, cx| this.redo(&crate::bench::Redo, window, cx))))
@@ -253,6 +259,7 @@ impl Arena {
 
 impl Workspace {
     pub(super) fn render_world_side(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.arena.clone().update(cx, |a, cx| a.render_side(cx))
+        let project = self.project.as_ref();
+        self.arena.clone().update(cx, |a, cx| a.render_builder(project, cx).unwrap_or_else(|| a.render_side(cx)))
     }
 }

@@ -307,8 +307,15 @@ impl Workspace {
         // Visitors make several to look at, and cannot delete one.
         #[cfg(target_family = "wasm")]
         let name = crate::web::free_name(&w.parent, name.trim());
+        let robot = w.template == Template::Robot;
         match project::create(&w.parent, name.trim(), w.template, w.board) {
-            Ok(p) => self.show_project(p, window, cx),
+            Ok(p) => {
+                self.show_project(p, window, cx);
+                if robot {
+                    self.open_world(window, cx);
+                    self.start_builder(window, cx);
+                }
+            }
             Err(e) => self.notify_error(format!("{e:#}"), window, cx),
         }
     }
@@ -391,6 +398,7 @@ impl Workspace {
         self.bench.fit.set(true);
         self.save_circuit(window, cx);
         self.sync_from_disk(window, cx);
+        self.rewire_robot(window, cx);
         self.start_language(window, cx);
         self.analyze_now(window, cx);
     }

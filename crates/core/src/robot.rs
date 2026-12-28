@@ -59,6 +59,8 @@ pub struct Plan {
 pub struct Field {
     pub key: &'static str,
     pub label: &'static str,
+    /// For a narrow place, under a heading that says what it is about.
+    pub short: &'static str,
     pub unit: &'static str,
     pub min: f64,
     pub max: f64,
@@ -72,18 +74,18 @@ pub struct Choice {
     pub about: &'static str,
 }
 
-const fn f(key: &'static str, label: &'static str, unit: &'static str, min: f64, max: f64) -> Field {
-    Field { key, label, unit, min, max }
+const fn f(key: &'static str, label: &'static str, short: &'static str, unit: &'static str, min: f64, max: f64) -> Field {
+    Field { key, label, short, unit, min, max }
 }
 
 pub const FIELDS: &[Field] = &[
-    f("length", "Length", "mm", 80., 600.),
-    f("width", "Width", "mm", 60., 500.),
-    f("mass", "Weight", "g", 100., 10000.),
-    f("wheel", "Wheel diameter", "mm", 25., 200.),
-    f("rpm", "Motor speed at 6 V", "rpm", 10., 3000.),
-    f("stall", "Stall current at 6 V", "A", 0.1, 10.),
-    f("battery", "Battery", "V", 4.5, 13.5),
+    f("length", "Length", "Length", "mm", 80., 600.),
+    f("width", "Width", "Width", "mm", 60., 500.),
+    f("mass", "Weight", "Weight", "g", 100., 10000.),
+    f("wheel", "Wheel diameter", "Diameter", "mm", 25., 200.),
+    f("rpm", "Motor speed at 6 V", "Speed", "rpm", 10., 3000.),
+    f("stall", "Stall current at 6 V", "Stall", "A", 0.1, 10.),
+    f("battery", "Battery", "Voltage", "V", 4.5, 13.5),
 ];
 
 pub const CHOICES: &[Choice] = &[
@@ -243,9 +245,10 @@ impl Plan {
         let (radius, weight) = (self.wheel / 2000., self.mass / 1000. * 9.81);
         let speed = ((volts - m.idle * m.ohms) / m.volts_per_rpm).max(0.) * std::f64::consts::TAU / 60. * radius;
         let force = f64::from(self.wheels) * (m.torque() * (volts / m.ohms - m.idle)).max(0.) / radius;
-        // Two wheels carry about half of the weight, and the tyres hold only so much.
-        let grip = 0.8 * weight * if self.wheels == 4 { 1. } else { 0.5 };
-        Drive { speed, climbs: ((force.min(grip) / weight - 0.02).clamp(0., 1.)).asin().to_degrees(), amps: volts / m.ohms }
+        let strong = (force / weight - 0.02).clamp(0., 1.).asin();
+        // The tyres hold only so much, and two wheels carry about half of the weight.
+        let grip = (0.8 * if self.wheels == 4 { 1. } else { 0.5 } - 0.02_f64).atan();
+        Drive { speed, climbs: strong.min(grip).to_degrees(), amps: volts / m.ohms }
     }
 
     /// In a few words, for the builder.
@@ -276,14 +279,18 @@ impl Plan {
         if self.wheels == 4 && self.wheel + 6. > self.base() {
             out.push(format!("The wheels touch each other. Make the robot at least {:.0} mm long, or the wheels smaller.", ((self.wheel + 6.) / BASE).ceil()));
         }
-        if !self.runs_from_battery(board) {
-            out.push(format!("The {} still needs its USB cable. {}", board.name, if board.pads().any(|p| p == crate::board::Pad::Vin) {
-                format!("With a battery of {} V or more, it runs from VIN.", board.vin().0)
-            } else {
-                "To drive without it, give the board 5 V from a regulator, and never together with USB.".to_string()
-            }));
-        }
         out
+    }
+
+    /// Where the board gets its power from.
+    pub fn power(&self, board: &Board) -> String {
+        if self.runs_from_battery(board) {
+            "The battery runs the board too, through VIN.".into()
+        } else if board.pads().any(|p| p == crate::board::Pad::Vin) {
+            format!("The board runs from USB. From {} V on, the battery can run it too.", board.vin().0)
+        } else {
+            "The board runs from USB. To drive without the cable, give its 5V pin 5 V from a regulator, but never together with USB.".into()
+        }
     }
 
     /// Between the axles of four wheels.

@@ -10,6 +10,7 @@ mod assist;
 #[cfg_attr(target_family = "wasm", path = "web/assistant.rs")]
 mod assistant;
 mod bench;
+mod builder;
 mod colours;
 mod debugger;
 mod instrument;

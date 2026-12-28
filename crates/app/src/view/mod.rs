@@ -6,6 +6,7 @@ mod assistant;
 mod bench;
 mod board;
 mod bottom;
+mod builder;
 mod debugger;
 mod plot;
 mod plugged;

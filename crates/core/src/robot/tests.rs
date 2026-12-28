@@ -137,7 +137,7 @@ fn plans_have_limits_and_advice() {
     assert!(p.advice(uno)[0].contains("too weak"));
     p.set("stall", 10.).unwrap();
     assert!(p.advice(uno).iter().any(|a| a.contains("TB6612")));
-    assert!(p.advice(&BOARDS[0]).iter().any(|a| a.contains("USB")));
+    assert!(p.power(&BOARDS[0]).contains("USB") && p.power(uno).contains("VIN"));
 }
 
 /// The compiler of this computer has nothing to say about the code, on any kind of board.
