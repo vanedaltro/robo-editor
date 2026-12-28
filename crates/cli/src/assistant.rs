@@ -176,10 +176,11 @@ impl Assistant {
     }
 
     pub fn stop(&mut self) {
-        self.refuse();
+        // First, or the refusal could still send one more request.
         if let Some(c) = &self.work {
             c.set();
         }
+        self.refuse();
     }
 
     /// Stops it and gives it a moment to end what it started, such as a simulation.
