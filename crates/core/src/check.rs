@@ -512,6 +512,42 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     }
                 }
             }
+            Kind::OpAmp | Kind::Comparator | Kind::Timer => {
+                let Device::Analog(chip) = p.device() else { continue };
+                let leg = |l: usize| nets.of(p.id, l - 1);
+                if !(1..=p.terminal_count(board)).any(|l| wired(leg(l))) {
+                    continue;
+                }
+                let called = |l: usize| p.terminal_name(l - 1, board);
+                let model = p.model().map_or(name, |m| m.name).split([' ', ',']).next().unwrap_or(name);
+                let (ground, vcc) = (leg(chip.supply().0), leg(chip.supply().1));
+                let volts = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == vcc).map(|q| q.value)
+                    .or((Some(vcc) == pads.v5).then_some(5.)).or((Some(vcc) == pads.v3).then_some(3.3)).or(regulated(vcc));
+                if let Some(g) = gpio_on(vcc) {
+                    say(p.id, Error, format!("GPIO{g} powers this chip. Wire VCC to 3V3 or 5V."));
+                } else if !wired(vcc) || !wired(ground) {
+                    say(p.id, Error, format!("This {model} has no power. Wire VCC (leg {}) to {} and GND (leg {}) to GND.",
+                        chip.supply().1, if chip.least > 3.3 { "5V" } else { "3V3 or 5V" }, chip.supply().0));
+                }
+                match volts {
+                    Some(v) if v > chip.most => say(p.id, Error, format!("{v} V destroys the {model}. It takes {} V at most.", chip.most)),
+                    Some(v) if v < chip.least => say(p.id, Warning, format!("The {model} needs at least {} V at VCC and gets {v} V.{}", chip.least,
+                        if p.kind == Kind::Timer { " A TLC555 works from 2 V." } else { "" })),
+                    _ => {}
+                }
+                for (i, u) in chip.units().iter().enumerate().filter(|(_, u)| wired(leg(u[2]))) {
+                    let loose: Vec<String> = chip.inputs(i).into_iter().filter(|l| !wired(leg(*l))).map(called).collect();
+                    if !loose.is_empty() {
+                        say(p.id, Warning, format!("Nothing is wired to {}, so {} does what it likes.", loose.join(" and "), called(u[2])));
+                    }
+                    let out = leg(u[2]);
+                    if supply(out) || Some(out) == pads.gnd {
+                        say(p.id, Error, format!("Output {} is wired straight to a supply or to ground, which destroys it.", called(u[2])));
+                    } else if p.kind != Kind::Comparator && let (Some(g), Some(v)) = (gpio_on(out), volts.map(|v| v - chip.top).filter(|v| *v > 3.65)) {
+                        say(p.id, Error, format!("Output {} can put {v:.1} V on GPIO{g}. ESP32 pins tolerate 3.3 V. Power the chip from 3V3, or put a voltage divider in between.", called(u[2])));
+                    }
+                }
+            }
             Kind::GearedStepper => {
                 let (v, g) = (net(p, "VCC"), net(p, "GND"));
                 let inputs = ["IN1", "IN2", "IN3", "IN4"].map(|n| net(p, n));
@@ -687,6 +723,34 @@ mod tests {
                 let f = check(&Circuit::starter(t, b), b, &code);
                 assert!(f.is_empty(), "{t:?} on {}: {f:?}", b.id);
             }
+        }
+    }
+
+    #[test]
+    fn analog_chips() {
+        let (c, b, id) = setup();
+        let with = |kind, model: usize, wires: &[(&str, &str)]| {
+            let mut c = c.clone();
+            let p = c.add(kind, 40, 40);
+            c.part_mut(p).unwrap().model = model;
+            wires.iter().for_each(|(x, y)| wire(&mut c, b, (p, x), (id, y)));
+            text(&c, b)
+        };
+        let on = |supply: &'static str| [("VCC", supply), ("GND", "GND"), ("1IN+", "GPIO25"), ("1IN-", "GPIO26"), ("1OUT", "GPIO34")];
+        assert_eq!(with(Kind::OpAmp, 0, &on("3V3")), "");
+        assert_eq!(with(Kind::OpAmp, 1, &[]), "");
+        // An LM358 only reaches 3.7 V, and a comparator nothing by itself.
+        assert_eq!(with(Kind::Comparator, 0, &on("5V")), "");
+        for (kind, model, wires, want) in [
+            (Kind::OpAmp, 1, &on("5V")[..], "can put 5.0 V on GPIO34"),
+            (Kind::OpAmp, 0, &on("3V3")[1..], "has no power. Wire VCC (leg 8) to 3V3 or 5V"),
+            (Kind::OpAmp, 0, &[&on("3V3")[..3], &on("3V3")[4..]].concat(), "Nothing is wired to 1IN-, so 1OUT"),
+            (Kind::Comparator, 0, &[&on("3V3")[..4], &[("1OUT", "3V3")]].concat(), "straight to a supply"),
+            (Kind::Timer, 0, &[("VCC", "3V3"), ("GND", "GND")], "needs at least 4.5 V at VCC and gets 3.3 V. A TLC555"),
+            (Kind::Timer, 1, &[("VCC", "3V3"), ("GND", "GND"), ("OUT", "GPIO34"), ("TRIG", "GPIO25"), ("THR", "GPIO26")], "Nothing is wired to RST"),
+        ] {
+            let got = with(kind, model, wires);
+            assert!(got.contains(want), "{kind:?} {wires:?}: {got}");
         }
     }
 

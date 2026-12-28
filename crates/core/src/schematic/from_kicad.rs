@@ -863,7 +863,7 @@ fn known(s: &Placed, all: &[Placed], tell: &mut Vec<String>) -> Option<Known> {
         let l = names(&["VCC", "R", "TR", "THR", "Q", "DIS", "CV", "GND"])?;
         let symbol = Library::builtin().iter().find(|b| b.id == "ne555")?;
         let order = ["VCC", "RST", "TRIG", "THR", "OUT", "DIS", "CTRL", "GND"];
-        return made("ne555", symbol.pins.iter().map(|p| order.iter().position(|o| *o == p.name).map(|i| l[i])).collect::<Option<_>>()?, String::new());
+        return made("ne555", symbol.pins.iter().map(|p| order.iter().position(|o| *o == p.name).map(|i| l[i])).collect::<Option<_>>()?, s.value.clone());
     }
     if matches!(family, "Amplifier_Operational" | "Comparator") || what == "OPAMP" {
         let (plus, minus) = (by(&|p| p.name == "+")?, by(&|p| p.name == "-")?);
@@ -873,9 +873,9 @@ fn known(s: &Placed, all: &[Placed], tell: &mut Vec<String>) -> Option<Known> {
             Some(Leg::Elsewhere(other.1))
         });
         return match (supply("V+"), supply("V-")) {
-            (Some(high), Some(low)) => made(if family == "Comparator" { "comparator" } else { "opamp" }, vec![plus, minus, high, low, out], String::new()),
+            (Some(high), Some(low)) => made(if family == "Comparator" { "comparator" } else { "opamp" }, vec![plus, minus, high, low, out], s.value.clone()),
             _ if family == "Comparator" => None,
-            _ => made("opamp3", vec![plus, minus, out], String::new()),
+            _ => made("opamp3", vec![plus, minus, out], s.value.clone()),
         };
     }
     source(s, what, &numbers(&["1", "2"])?, tell)

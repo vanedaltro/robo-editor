@@ -48,14 +48,14 @@ pub static MODELS: &[Model] = &[
     m("PJF", "pjf", "Small P-channel JFET", ".model PJF PJF(VTO=-2 BETA=1m LAMBDA=20m CGS=4p CGD=4p IS=10f)"),
     m("SWITCH", "sw", "On above 2.5 V", ".model SWITCH SW(VT=2.5 VH=0.1 RON=0.1 ROFF=100meg)"),
     m("OPAMP", "x", "Op-amp whose output reaches both supplies", "\
-.subckt OPAMP inp inn vp vn out gain=100k gbw=1meg slew=1meg rout=50
+.subckt OPAMP inp inn vp vn out gain=100k gbw=1meg slew=1meg rout=50 top=0 low=0
 Rp inp 0 1g
 Rn inn 0 1g
 Bin 0 p I={slew*1n}*tanh({6.2832*gbw/slew}*(v(inp)-v(inn)))
 Cp p 0 1n
 Rg p 0 {gain/(6.2832n*gbw)}
 Blim p 0 I=1m*(uramp(v(p)-1.5*(v(vp)-v(vn)))-uramp(-v(p)-1.5*(v(vp)-v(vn))))
-Bout o 0 V=(v(vp)+v(vn))/2+(v(vp)-v(vn))/2*tanh(2*v(p)/(v(vp)-v(vn)+1u))
+Bout o 0 V=(v(vp)-top+v(vn)+low)/2+(v(vp)-top-v(vn)-low)/2*tanh(2*v(p)/(v(vp)-v(vn)+1u))
 Ro o out {rout}
 .ends OPAMP"),
     m("OPAMP_IDEAL", "x", "Op-amp without supply pins or limits", "\
@@ -67,15 +67,16 @@ Rg p 0 {gain*1k}
 Cp p 0 {1m/(6.2832*gbw)}
 E1 out 0 p 0 1
 .ends OPAMP_IDEAL"),
-    m("COMPARATOR", "x", "Comparator that drives its output to either supply", "\
-.subckt COMPARATOR inp inn vp vn out delay=100n rout=50
+    m("COMPARATOR", "x", "Comparator that drives its output to either supply, or with open=1 only pulls it down", "\
+.subckt COMPARATOR inp inn vp vn out delay=100n rout=50 open=0
 Rp inp 0 1g
 Rn inn 0 1g
 Bin p 0 V=0.5+0.5*tanh(5k*(v(inp)-v(inn)))
 Rd p q 1k
 Cd q 0 {delay/693}
-Bout o 0 V=v(vn)+(v(vp)-v(vn))*(0.5+0.5*tanh(10*(v(q)-0.5)))
-Ro o out {rout}
+Bl out vn I=v(out,vn)/rout*(0.5-0.5*tanh(10*(v(q)-0.5)))
+Bh out vp I=(1-open)*v(out,vp)/rout*(0.5+0.5*tanh(10*(v(q)-0.5)))
+Ro out vn 100meg
 .ends COMPARATOR"),
     m("NE555", "x", "Timer", "\
 .subckt NE555 gnd trig out reset ctrl thr dis vcc

@@ -559,12 +559,13 @@ fn builtin() -> Vec<Symbol> {
 
     m.group = "Chips";
     let tri = (-2., -2., 2., 2.);
-    m.add("opamp", "Op-amp", "U", "operational amplifier lm358 tl072", AMP, 'X', &[0, 1, 2, 3, 4], "OPAMP [gain={gain}] [gbw={gbw}] [slew={slew}] [rout={rout}]", tri, join([triangle(), supplies()]), vec![
-        field("gain", "Gain without feedback", "", "100k"), field("gbw", "Gain × bandwidth", "Hz", "1meg"), field("slew", "Fastest change of the output", "V/s", "1meg"), field("rout", "Output resistance", "Ω", "50")], &[]);
+    m.add("opamp", "Op-amp", "U", "operational amplifier lm358 tl072", AMP, 'X', &[0, 1, 2, 3, 4], "OPAMP [gain={gain}] [gbw={gbw}] [slew={slew}] [rout={rout}] [top={top}] [low={low}]", tri, join([triangle(), supplies()]), vec![
+        field("gain", "Gain without feedback", "", "100k"), field("gbw", "Gain × bandwidth", "Hz", "1meg"), field("slew", "Fastest change of the output", "V/s", "1meg"), field("rout", "Output resistance", "Ω", "50"),
+        field("top", "Output stays below V+ by", "V", ""), field("low", "Output stays above V- by", "V", "")], &[]);
     m.add("opamp3", "Op-amp without supply pins", "U", "ideal operational amplifier", &[("+", -3, 1), ("-", -3, -1), ("OUT", 3, 0)], 'X', &[0, 1, 2], "OPAMP_IDEAL [gain={gain}] [gbw={gbw}]", tri, triangle(),
         vec![field("gain", "Gain without feedback", "", "1meg"), field("gbw", "Gain × bandwidth", "Hz", "10meg")], &[]);
-    m.add("comparator", "Comparator", "U", "lm393 schmitt", AMP, 'X', &[0, 1, 2, 3, 4], "COMPARATOR [delay={delay}] [rout={rout}]", tri,
-        join([triangle(), supplies(), vec![line(&[(-0.9, 0.35), (-0.5, 0.35), (-0.5, -0.35), (-0.1, -0.35)])]]), vec![field("delay", "Delay", "s", "100n"), field("rout", "Output resistance", "Ω", "50")], &[]);
+    m.add("comparator", "Comparator", "U", "lm393 schmitt", AMP, 'X', &[0, 1, 2, 3, 4], "COMPARATOR [delay={delay}] [rout={rout}] [open={open}]", tri,
+        join([triangle(), supplies(), vec![line(&[(-0.9, 0.35), (-0.5, 0.35), (-0.5, -0.35), (-0.1, -0.35)])]]), vec![field("delay", "Delay", "s", "100n"), field("rout", "Output resistance", "Ω", "50"), field("open", "Only pulls down, as an LM393", "1 or 0", "")], &[]);
     let names = |n: &[&str]| n.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     let mut timer = chip("ne555", "Timer 555", &names(&["VCC", "RST", "TRIG", "THR"]), &names(&["OUT", "DIS", "CTRL", "GND"]), &names(&["GND", "TRIG", "OUT", "RST", "CTRL", "THR", "DIS", "VCC"]));
     (timer.group, timer.words, timer.prefix, timer.spice.form) = (m.group, "ne555 oscillator astable monostable", "U".into(), "NE555".into());

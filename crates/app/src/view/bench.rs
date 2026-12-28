@@ -523,7 +523,7 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 pen.text((x, if y < 3. { 0.7 } else { 4.3 }), 0.36, white(), part.terminal_name(t, board));
             }
         }
-        Kind::Gates | Kind::ShiftRegister => {
+        Kind::Gates | Kind::ShiftRegister | Kind::OpAmp | Kind::Comparator | Kind::Timer => {
             let legs = part.kind.spec().terminals;
             let right = legs.iter().map(|l| l.1).max().unwrap_or(0) as f32;
             for (_, x, y) in legs {
@@ -534,9 +534,12 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
             // Leg 1 is to the lower left of the notch.
             pen.dot((-0.25, -1.5), 0.22, hex(0x4a5257));
             pen.dot((-0.25, -1.), 0.09, hex(0x8d979c));
-            pen.text((right / 2., -1.5), 0.6, white(), short);
+            pen.text((right / 2. + if right < 4. { 0.15 } else { 0. }, -1.5), if right < 4. { 0.5 } else { 0.6 }, white(), short.trim_end_matches(',').to_string());
             for (t, (_, x, y)) in legs.iter().enumerate() {
                 pen.text((*x as f32, if *y < 0 { -2.4 } else { -0.6 }), 0.3, hex(0xe8b93c), part.terminal_name(t, board));
+            }
+            if part.kind == Kind::Timer && live.running && s.volts > 1.6 {
+                pen.dot((2., -1.02), 0.13, hex(0xff4a3d).opacity(if level > 0. { 1. } else { 0.25 }));
             }
             if part.kind == Kind::ShiftRegister && live.running && s.volts > 1.8 {
                 // Its byte, from A at the left.

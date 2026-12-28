@@ -25,6 +25,8 @@ pub struct Built {
 const DEEPEST: usize = 20;
 /// Breadboards for the parts, beside the one of the ESP32.
 const MOST_BOARDS: usize = 6;
+/// The net of the 5 V pin, as long as the drawing has no other name for it.
+const OWN_5V: &str = "5v";
 const RED: usize = 0;
 const BLACK: usize = 1;
 
@@ -64,6 +66,8 @@ struct Real {
     name: String,
     part: Part,
     legs: Vec<(usize, String)>,
+    /// The second amplifier of the same chip.
+    twin: Option<String>,
 }
 
 enum Found {
@@ -128,7 +132,7 @@ fn real(f: &Flat, board: &Board, drawn: bool, notes: &mut Vec<String>) -> Found 
             }
         }
         let legs = legs.iter().enumerate().filter_map(|(i, l)| Some((part.terminal(l, board)?, net(i)))).collect();
-        Found::Real(Real { name: name.clone(), part, legs })
+        Found::Real(Real { name: name.clone(), part, legs, twin: None })
     };
     // The same model if there is one, by the first word of its name.
     let modelled = |kind: Kind, alike: &[(&str, &str)], notes: &mut Vec<String>| {
@@ -182,6 +186,38 @@ fn real(f: &Flat, board: &Board, drawn: bool, notes: &mut Vec<String>) -> Found 
         "pmos" => made(modelled(Kind::PMosfet, &[("PFET", "NDP6020P")], notes), &["D", "G", "S"], None, notes),
         "njf" => made(modelled(Kind::NJfet, &[("NJF", "2N5457")], notes), &["D", "G", "S"], None, notes),
         "pjf" => made(modelled(Kind::PJfet, &[("PJF", "2N5460")], notes), &["D", "G", "S"], None, notes),
+        "opamp" | "comparator" | "opamp3" => {
+            let (three, value) = (p.symbol == "opamp3", p.value.to_uppercase());
+            let mut part = new(if p.symbol == "comparator" { Kind::Comparator } else { Kind::OpAmp });
+            if part.kind == Kind::OpAmp {
+                let known = part.kind.spec().models.iter().position(|m| !value.is_empty() && value.starts_with(m.name.split(',').next().unwrap_or("")));
+                // One that stays away from its supply is more like the LM358.
+                part.model = known.unwrap_or(usize::from(given("top", 0.).is_none_or(|v| v < 0.5)));
+            }
+            let is = part.model().map_or("", |m| m.name.split(',').next().unwrap_or(""));
+            if !value.starts_with(is) {
+                notes.push(format!("{name} is {} here{}", with_article(is), if p.value.is_empty() { String::new() } else { format!(" instead of {}", p.value) }));
+            }
+            if three {
+                notes.push(format!("{name} has no supply in the drawing. Here it runs on the ESP32's 5 V, and its output stays above 0 V"));
+            }
+            let pins: Vec<(&str, String)> = if three { vec![("1IN+", net(0)), ("1IN-", net(1)), ("VCC", OWN_5V.into()), ("GND", "0".into()), ("1OUT", net(2))] }
+                else { ["1IN+", "1IN-", "VCC", "GND", "1OUT"].into_iter().enumerate().map(|(i, l)| (l, net(i))).collect() };
+            let legs = pins.into_iter().filter_map(|(l, n)| Some((part.terminal(l, board)?, n))).collect();
+            Found::Real(Real { name: name.clone(), part, legs, twin: None })
+        }
+        "ne555" => {
+            let mut part = new(Kind::Timer);
+            let value = p.value.to_uppercase();
+            // Those made with CMOS run on less and take less.
+            part.model = usize::from(["TLC", "LMC", "ICM", "TS555", "7555"].iter().any(|m| value.contains(m)));
+            let is = part.model().map_or("", |m| m.name.split(',').next().unwrap_or(""));
+            if !value.is_empty() && !value.starts_with(is) {
+                notes.push(format!("{name} is {} here instead of {}", with_article(is), p.value));
+            }
+            let legs: Vec<&str> = f.pins.iter().map(|p| p.0.as_str()).collect();
+            made(part, &legs, None, notes)
+        }
         "ammeter" => Found::Join(net(0), net(1)),
         "vdc" => {
             let Some(v) = number else { return Found::None(format!("the voltage {:?} is no number", p.value)) };
@@ -230,6 +266,31 @@ fn real(f: &Flat, board: &Board, drawn: bool, notes: &mut Vec<String>) -> Found 
     }
 }
 
+/// Two amplifiers with the same supply share a chip.
+fn pair(reals: &mut Vec<Real>, board: &Board) {
+    let mut i = 0;
+    while i < reals.len() {
+        let twins = matches!(reals[i].part.kind, Kind::OpAmp | Kind::Comparator);
+        let supply = |r: &Real| ["VCC", "GND"].map(|n| r.legs.iter().find(|l| Some(l.0) == r.part.terminal(n, board)).map(|l| l.1.clone()));
+        let other = (i + 1..reals.len()).filter(|_| twins).find(|j| {
+            let (a, b) = (&reals[i], &reals[*j]);
+            (a.part.kind, a.part.model) == (b.part.kind, b.part.model) && supply(a) == supply(b)
+        });
+        if let Some(j) = other {
+            let second = reals.remove(j);
+            for (from, to) in [("1IN+", "2IN+"), ("1IN-", "2IN-"), ("1OUT", "2OUT")] {
+                let leg = |n: &str| second.part.terminal(n, board);
+                if let (Some(a), Some(b)) = (leg(from), leg(to)) {
+                    let nets: Vec<_> = second.legs.iter().filter(|l| l.0 == a).map(|l| (b, l.1.clone())).collect();
+                    reals[i].legs.extend(nets);
+                }
+            }
+            reals[i].twin = Some(second.name);
+        }
+        i += 1;
+    }
+}
+
 /// A box, such as those that a schematic of the breadboard has for modules.
 fn boxed(f: &Flat, own: &str, board: &Board) -> Found {
     let key = |t: &str| word(&t.replace(" (", " ").replace([')', ','], "")).to_lowercase();
@@ -273,7 +334,7 @@ fn boxed(f: &Flat, own: &str, board: &Board) -> Found {
             legs.push((t, net));
         }
     }
-    Found::Real(Real { name: f.name.clone(), part, legs })
+    Found::Real(Real { name: f.name.clone(), part, legs, twin: None })
 }
 
 /// Whether a pin of a box is this leg. Regulators call theirs by several names.
@@ -290,7 +351,7 @@ fn is_leg(pin: &str, leg: &str) -> bool {
 /// Whether it stands in the holes. The others lie beside the breadboard, with wires to them.
 fn plugs(kind: Kind) -> bool {
     use Kind::*;
-    matches!(kind, Resistor | Capacitor | Diode | Led | Buzzer | Button | Potentiometer | LightSensor | Npn | Pnp | NMosfet | PMosfet | NJfet | PJfet | Regulator | MotorDriver | StepperDriver | Gates | ShiftRegister)
+    matches!(kind, Resistor | Capacitor | Diode | Led | Buzzer | Button | Potentiometer | LightSensor | Npn | Pnp | NMosfet | PMosfet | NJfet | PJfet | Regulator | MotorDriver | StepperDriver | Gates | ShiftRegister | OpAmp | Comparator | Timer)
 }
 
 /// Holes that are joined inside a breadboard: which board, which column or none for a rail,
@@ -498,6 +559,10 @@ pub fn to_circuit(s: &Schematic, board: &Board) -> Result<Built> {
     if reals.is_empty() {
         bail!("nothing in this schematic has a part for the breadboard{}", notes.first().map_or(String::new(), |n| format!(". {n}")));
     }
+    if let Some(net) = pads.iter().find(|p| p.0 == "5V").map(|p| p.1.clone()) {
+        reals.iter_mut().flat_map(|r| &mut r.legs).filter(|l| l.1 == OWN_5V).for_each(|l| l.1.clone_from(&net));
+    }
+    pair(&mut reals, board);
     // Current meters are wires here.
     for i in 0..joins.len() {
         let (a, b) = joins[i].clone();
@@ -569,7 +634,7 @@ pub fn to_circuit(s: &Schematic, board: &Board) -> Result<Built> {
         placed.push((id, i));
     }
     placed.sort_by_key(|p| p.1);
-    parts.extend(placed.iter().map(|(id, i)| (reals[*i].name.clone(), *id)));
+    parts.extend(placed.iter().flat_map(|(id, i)| std::iter::once(&reals[*i].name).chain(&reals[*i].twin).map(|n| (n.clone(), *id))));
 
     // Then the wires, net by net.
     let mut used = HashSet::new();
@@ -701,8 +766,10 @@ fn renumber<'a>(c: &mut Circuit, names: impl Iterator<Item = &'a (String, u32)>)
     let mut new: HashMap<u32, u32> = HashMap::new();
     let mut taken: HashSet<u32> = HashSet::new();
     for (name, id) in names {
+        // `U3A` and `U3B` are one chip.
+        let name = name.strip_suffix(['A', 'B']).filter(|n| n.ends_with(|c: char| c.is_ascii_digit())).unwrap_or(name);
         let digits = &name[name.trim_end_matches(|c: char| c.is_ascii_digit()).len()..];
-        if let Some(n) = digits.parse::<u32>().ok().filter(|n| (1..100_000).contains(n)) && taken.insert(n) {
+        if let Some(n) = digits.parse::<u32>().ok().filter(|n| (1..100_000).contains(n) && !new.contains_key(id)) && taken.insert(n) {
             new.insert(*id, n);
         }
     }
@@ -847,6 +914,43 @@ mod tests {
         assert_eq!(leg("Q1", "C"), leg("R2", "1"));
         let empty = to_circuit(&import("Only a coil\nL1 a 0 1m\n.end\n").schematic, board).unwrap_err();
         assert!(empty.to_string().contains("L1 is left out"), "{empty}");
+    }
+
+    /// Four op-amps take two chips, a 555 finds its legs, and all of it comes back.
+    #[test]
+    fn two_op_amps_share_a_chip() {
+        let board = by_id("esp32-devkit-v1").unwrap();
+        let mut c = Circuit::new(board);
+        let esp = c.board_part().unwrap().id;
+        let ids: Vec<u32> = [(Kind::OpAmp, 0), (Kind::OpAmp, 1), (Kind::Comparator, 0), (Kind::Timer, 0), (Kind::Timer, 1)].into_iter().map(|(kind, model)| {
+            let id = c.add(kind, 100, 20 * c.parts.len() as i32);
+            c.part_mut(id).unwrap().model = model;
+            let last = c.add(Kind::Resistor, 200, 20 * c.parts.len() as i32);
+            for t in 0..8 {
+                let pad = match c.part(id).unwrap().terminal_name(t, board).as_str() { "VCC" => "5V", "GND" => "GND", _ => ["GPIO25", "GPIO26", "GPIO27", "GPIO32", "GPIO33"][t % 5] };
+                let pad = c.part(esp).unwrap().terminal(pad, board).unwrap();
+                c.connect(End { part: id, terminal: t }, End { part: esp, terminal: pad }, 0);
+            }
+            c.connect(End { part: id, terminal: 0 }, End { part: last, terminal: 0 }, 0);
+            c.connect(End { part: id, terminal: 1 }, End { part: last, terminal: 1 }, 0);
+            id
+        }).collect();
+        let drawn = from_circuit(&c, board);
+        let b = build(&drawn, board);
+        assert!(b.notes.is_empty(), "{:?}", b.notes);
+        for id in &ids {
+            let (old, new) = (c.part(*id).unwrap(), b.circuit.part(*id).unwrap());
+            assert_eq!((old.kind, old.model), (new.kind, new.model));
+        }
+        assert_eq!(kinds(&b.circuit), kinds(&c));
+        assert_eq!(kicad::tests::joined(&from_circuit(&b.circuit, board)).len(), kicad::tests::joined(&drawn).len());
+        assert!(b.parts.iter().filter(|p| p.1 == ids[0]).map(|p| p.0.clone()).eq([format!("U{}A", ids[0]), format!("U{}B", ids[0])]));
+        // The examples of the schematic editor, on the breadboard.
+        for (slug, kind) in [("active-filter", Kind::OpAmp), ("timer-555", Kind::Timer)] {
+            let b = build(&(examples::EXAMPLES.iter().find(|e| e.slug == slug).unwrap().build)(), board);
+            assert!(b.circuit.parts.iter().any(|p| p.kind == kind), "{slug}: {:?}", b.notes);
+            assert!(!b.notes.iter().any(|n| n.starts_with("U1 is left out")), "{:?}", b.notes);
+        }
     }
 
     /// Every example and a large ladder find their places.
