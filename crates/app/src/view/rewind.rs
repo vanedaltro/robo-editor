@@ -61,7 +61,7 @@ fn shown(v: f64) -> String {
     if v == v.trunc() && v.abs() < 1e15 {
         return format!("{v}");
     }
-    let places = if v.abs() >= 100. { 2 } else if v.abs() >= 0.01 { 4 } else { return format!("{v:.3e}") };
+    let places = if (100. ..1e15).contains(&v.abs()) { 2 } else if (0.01..100.).contains(&v.abs()) { 4 } else { return format!("{v:.3e}") };
     format!("{v:.places$}").trim_end_matches('0').trim_end_matches('.').to_string()
 }
 

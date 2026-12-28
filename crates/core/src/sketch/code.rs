@@ -381,6 +381,8 @@ pub struct Program {
 /// A number that can be looked at from outside.
 pub struct Number {
     pub name: std::sync::Arc<str>,
+    /// The file it is in, by its place among those of the sketch.
+    pub file: u16,
     pub at: u32,
     pub cell: super::types::Cell,
     pub num: super::types::Num,

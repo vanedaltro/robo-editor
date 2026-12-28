@@ -13,6 +13,9 @@
 //   L microseconds: the sketch leaves this much out of its time, so the physics pause too
 //   Y pin level: an output that moved just before the sketch asks something, so that a part
 //     which it switches knows at once
+//   J index name: a global variable of the sketch, before setup() begins
+//   U {value}: what these variables hold now, in the order of their indexes, as the
+//     bits of a double in hex
 //   F number: asks for the helper with secure connections. The answer is its port and password
 //   B: setup() begins
 //   Z and nine numbers: the sketch sleeps, as `solderPlan` in esp_sleep.h says. No T lines come
@@ -595,6 +598,29 @@ static void say(const char *data, size_t n, int64_t now) {
   append(data, n, now);
 }
 
+// Global variables that Solder keeps for each moment. The code that names them is added
+// to the sketch's files, see `numbers` in sim.rs.
+static std::vector<std::pair<const char *, double (*)()>> &numbers() {
+  static std::vector<std::pair<const char *, double (*)()>> all;
+  return all;
+}
+void solderNumber(const char *name, double (*value)()) { numbers().push_back({name, value}); }
+static void reportNumbers(int64_t now) {
+  static int64_t last = -1;
+  if (numbers().empty() || (last >= 0 && now - last < 25000000)) return;
+  last = now;
+  char b[40];
+  out += "\x01U";
+  for (auto &n : numbers()) {
+    // As bits, because printing a double can wait for a lock, see `Fixed`.
+    double v = n.second();
+    unsigned long long bits;
+    memcpy(&bits, &v, sizeof bits);
+    snprintf(b, sizeof b, " %llx", bits), out += b;
+  }
+  out += "\n";
+}
+
 static void report(int64_t now, bool force = false) {
   int64_t us = now / 1000;
   // After each step in the debugger, the circuit should show what the line did.
@@ -623,6 +649,7 @@ static void report(int64_t now, bool force = false) {
   }
   settleSpi();
   reportChanges(now);
+  reportNumbers(now);
   if (int64_t more = (omitted - admitted) / 1000; more >= 1000) sendf("L %lld", (long long)more), admitted += more * 1000;
   // Whole lines, unless the rest does not come.
   size_t whole = text.rfind('\n') + 1;
@@ -1850,6 +1877,7 @@ int main(int, char **argv) {
   // Pins that a global variable has set up with an interrupt.
   for (int i = 0; i < 64; i++)
     if (handlers >> i & 1) look(i);
+  for (size_t i = 0; i < numbers().size(); i++) sendf("J %zu %s", i, numbers()[i].first);
   sendf("B");
   report(rough(), true);
   chip.unlock();

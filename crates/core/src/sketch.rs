@@ -226,6 +226,11 @@ impl Vm {
         self.machine.advance(dt, sensed, bus)
     }
 
+    /// The names of these variables, with the place of their file among the sources.
+    pub fn names(&self) -> Vec<(usize, std::sync::Arc<str>)> {
+        self.machine.program.numbers.iter().map(|n| (n.file as usize, n.name.clone())).collect()
+    }
+
     /// What the sketch's global variables hold now, by name.
     pub fn numbers(&self) -> Vec<(std::sync::Arc<str>, f64)> {
         use types::Num;

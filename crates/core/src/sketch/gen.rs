@@ -316,10 +316,10 @@ impl Gen {
         }).collect();
         found.sort_by_key(|(_, g)| (g.order, g.at));
         let plain = |t: Ty| self.t.is_number(t) || matches!(self.t.kind(t), Kind::Enum(_));
-        let one = |name: String, at: u32, t: Ty| Number { name: name.into(), at, cell: self.t.cell(t), num: self.t.num(t) };
+        let one = |name: String, g: &Global, at: u32, t: Ty| Number { name: name.into(), file: g.place.file, at, cell: self.t.cell(t), num: self.t.num(t) };
         found.into_iter().flat_map(|(n, g)| match self.t.array(g.ty) {
-            Some((t, count)) if plain(t) && count <= 16 => (0..count).map(|i| one(format!("{n}[{i}]"), g.at + i * self.t.size(t), t)).collect(),
-            _ if plain(g.ty) => vec![one(n.to_string(), g.at, g.ty)],
+            Some((t, count)) if plain(t) && count <= 16 => (0..count).map(|i| one(format!("{n}[{i}]"), g, g.at + i * self.t.size(t), t)).collect(),
+            _ if plain(g.ty) => vec![one(n.to_string(), g, g.at, g.ty)],
             _ => Vec::new(),
         }).take(MOST_NUMBERS).collect()
     }

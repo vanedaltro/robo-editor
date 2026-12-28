@@ -402,8 +402,8 @@ Good to know:
 The robot left the line, and you looked away? Drag the time bar above the lower panel back to that moment. The circuit, the displays, the pins, the plot and the robot in its world show what was there then. The arrows go one moment at a time, and **Now** returns to the present.
 
 - The simulation runs on while you look back. After it ends, you can still go through all of it until the next one starts.
-- **Variables:** beside the plot stands what your sketch's global variables held at that moment. Those that had just changed are in colour. So far this works where the quick simulator runs the sketch, which is the demo in the browser. The desktop app compiles sketches, and their variables are not kept yet.
-- Variables inside functions, objects and arrays of more than 16 numbers are not shown. The scope and the Monitor stay in the present.
+- **Variables:** beside the plot stands what your sketch's global variables held at that moment. Those that had just changed are in colour. This works for sketches that the quick simulator can read, in the desktop app too. It does not for Rust programs, or for sketches with libraries that Solder does not know.
+- Variables inside functions, objects and arrays of more than 16 numbers are not shown. Neither are those in header files, in the desktop app. The scope and the Monitor stay in the present.
 - About the last minute is kept in steps of 30 ms. What lies further back gets coarser, so even a long run stays from its start.
 
 This is newer than Solder 0.7.0.
