@@ -151,6 +151,7 @@ pub fn change(s: &Session, a: &Value) -> Result<Change> {
         reply: format!("Done. The world now:\n{}", told(&scene, &circuit)),
         before,
         after: Some(after),
+        also: Vec::new(),
         undoes: None,
     })
 }

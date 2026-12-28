@@ -742,6 +742,7 @@ pub fn change(s: &Session, a: &Value) -> Result<Change> {
             if touched.is_empty() { String::new() } else { format!("New parts:\n{}\n", touched.join("\n")) }),
         before,
         after: Some(after),
+        also: Vec::new(),
         undoes: None,
     })
 }

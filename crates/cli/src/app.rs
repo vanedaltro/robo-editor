@@ -176,6 +176,8 @@ pub enum Incoming {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Prompt {
+    /// A number for the robot builder.
+    Robot(&'static str),
     Find,
     NewFile,
     /// The value of a part.
@@ -252,6 +254,8 @@ pub struct App {
     pub sheet: Sheet,
     pub screens: Shown,
     pub arena: crate::world::Arena,
+    /// What is chosen in the robot builder, until it is built.
+    pub robot: Option<solder_core::robot::Plan>,
     pub desk: Desk,
     pub knobs: Vec<Knob>,
     /// The slider the keys move.
@@ -397,6 +401,7 @@ impl App {
             sheet: Sheet::new(project.board),
             screens: Shown::default(),
             arena: Default::default(),
+            robot: None,
             desk: Desk::default(),
             knobs: Vec::new(),
             knob: 0,
@@ -1068,6 +1073,15 @@ impl App {
                                 return Ok(());
                             }
                             self.focus_editor(session)?;
+                        }
+                        Some(Prompt::Robot(key)) => {
+                            if !text.trim().is_empty() && !self.set_robot(key, &text) {
+                                let why = self.status.take();
+                                self.ask(Prompt::Robot(key), session)?;
+                                self.status = why;
+                                return Ok(());
+                            }
+                            self.show_robot(key, session)?;
                         }
                         Some(Prompt::World) => {
                             if !text.trim().is_empty() && !self.set_in_world(&text) {

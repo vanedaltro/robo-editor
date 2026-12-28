@@ -22,13 +22,14 @@ use termite::{Color, KeySymbol, Modifiers, PointerButton, PointerKind, Rect, Ses
 
 /// Corners of the robot's way that are kept.
 const TRAIL: usize = 2000;
-const NONE: &str = "This project has no world yet. n makes one, with the robot of your circuit in it.";
-pub const HELP: [&str; 18] = [
+const NONE: &str = "This project has no world yet. n makes one, with the robot of your circuit in it. b builds a robot: you choose, it is wired for you.";
+pub const HELP: [&str; 19] = [
     "arrows      move what is chosen by 1 cm (Shift: 10 cm), or look around",
     "Tab [ ]     choose the next or the last thing",
     ", .         turn what is chosen by 15°",
     "e           set a number of what is chosen, such as length 300",
     "o           put a sensor on the next servo, or back on the body",
+    "b           robot builder: wheels, motors and sensors",
     "a           add: w wall, b box, p post, l line, r ramp, i lamp",
     "c           copy what is chosen",
     "d Del       take it away",
@@ -345,6 +346,10 @@ impl App {
             k => k,
         };
         let help = std::mem::take(&mut self.arena.help);
+        if key == KeySymbol::Character('b') && !self.arena.adding {
+            self.robot = None;
+            return self.show_robot("", session);
+        }
         if self.arena.editor.is_none() {
             match (key, &self.circuit) {
                 (KeySymbol::Character('n'), Some(c)) if self.arena.unreadable.is_none() => {
@@ -531,11 +536,11 @@ impl App {
     }
 
     pub fn world_hints(&self) -> Vec<(&'static str, &'static str)> {
-        let Some(e) = &self.arena.editor else { return vec![("n", "New world"), ("Alt+W", "Back"), ("F2", "Code")] };
+        let Some(e) = &self.arena.editor else { return vec![("n", "New world"), ("b", "Robot"), ("Alt+W", "Back"), ("F2", "Code")] };
         if self.arena.adding {
             return vec![("w b p l r i", "What to add"), ("Esc", "Stop")];
         }
-        let mut keys = vec![("?", "Keys"), ("Tab", "Choose"), ("a", "Add")];
+        let mut keys = vec![("?", "Keys"), ("Tab", "Choose"), ("a", "Add"), ("b", "Robot")];
         keys.extend(if e.selected.is_some() { [("↑↓←→", "Move"), (", .", "Turn"), ("e", "Set")] } else { [("↑↓←→", "Look"), ("+ -", "Zoom"), ("f", "Follow")] });
         keys.push(("v", if self.arena.plan { "3D" } else { "Plan" }));
         keys.extend(view::simulate(self).map(|what| ("F5", what)));

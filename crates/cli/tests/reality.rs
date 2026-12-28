@@ -11,9 +11,7 @@ fn cli(dir: &Path, args: &[&str]) -> (bool, String) {
 #[test]
 fn a_recording_is_compared() {
     let dir = tempfile::tempdir().unwrap();
-    let list = cli(dir.path(), &["list"]).1;
-    let template = list.split_whitespace().find(|w| w.contains("motor")).unwrap().to_string();
-    let (ok, said) = cli(dir.path(), &["new", "robot", "--template", &template]);
+    let (ok, said) = cli(dir.path(), &["new", "robot", "--template", "motor-speed"]);
     assert!(ok, "{said}");
     let root = dir.path().join("robot");
     let (ok, said) = cli(&root, &["compare"]);

@@ -22,6 +22,7 @@ mod picker;
 mod projects;
 mod schematic;
 mod reality;
+mod robot;
 mod scope;
 mod spice;
 mod screens;
@@ -158,6 +159,16 @@ enum Command {
         #[arg(long)]
         new: bool,
     },
+    /// Show the robot of the robot builder, or build it: wheels=4 line=yes
+    Robot {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// What to change, such as wheels=4 rpm=300 looks=yes. Without any, the settings are listed
+        settings: Vec<String>,
+        /// Build it with the settings as they are
+        #[arg(long)]
+        build: bool,
+    },
     /// Run the tests in tests.json on the simulated robot; fails if one does
     Test {
         #[arg(default_value = ".")]
@@ -292,6 +303,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Parts { path, csv } => batch::parts(path, csv),
         Command::Wiring { folder, done, restart } => batch::wiring(&open(folder)?, done.unwrap_or(0), restart),
         Command::World { folder, new } => world::run(&open(folder)?, new),
+        Command::Robot { folder, settings, build } => robot::run(folder, settings, build, open),
         Command::Test { folder, only, new } => trial::test(&open(folder)?, new, &only),
         Command::WeakSpots { folder } => trial::weak_spots(&open(folder)?),
         Command::Tune { folder, goal, tries, values, write } => trial::tune(&open(folder)?, goal, tries, values, write),

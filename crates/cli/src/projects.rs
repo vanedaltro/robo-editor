@@ -46,10 +46,15 @@ pub fn set_board(app: &mut App, board: &'static Board, session: &mut Session) ->
     }
     app.retarget_circuit(old, board);
     app.reload_unchanged(session)?;
+    let robot = app.rewire_robot(session);
     if app.language.running() {
         app.start_language();
     }
     app.analyze(Some(session));
+    if let Some(why) = robot {
+        app.say(why, Tone::Error);
+        return Ok(());
+    }
     let lost = app.problems.iter().filter(|p| p.at.is_some()).count();
     let note = if lost > 0 { format!(" {lost} problems in the code, see Problems.") } else { String::new() };
     app.say(format!("The project is now for the {}.{note}", board.name), if lost > 0 { Tone::Warning } else { Tone::Success });
@@ -57,7 +62,7 @@ pub fn set_board(app: &mut App, board: &'static Board, session: &mut Session) ->
 }
 
 /// The names of what is not saved, if anything.
-fn unsaved(app: &App) -> Option<String> {
+pub fn unsaved(app: &App) -> Option<String> {
     let mut names: Vec<String> = app.buffers.iter().filter(|b| b.dirty).map(|b| app.relative(&b.path)).collect();
     if app.circuit_dirty() {
         names.push("the circuit".into());

@@ -13,6 +13,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [Completion, definitions and live mistakes](#completion-definitions-and-live-mistakes)
 - [Verilog and SPICE](#verilog-and-spice)
 - [State machines](#state-machines)
+- [Robot builder](robot.md)
 - [A world for the robot](world.md)
 - [Robot tests and tuning](tests.md)
 - [Debugging on the board](#debugging-on-the-board)
@@ -149,6 +150,7 @@ The same tools work in scripts and CI:
 | `solder-cli test` | Run [the robot's tests](tests.md). Fails if one does. `--new` makes a first `tests.json` |
 | `solder-cli tune` | Find the best `@tune` values that pass all tests. `--write` puts them into the code |
 | `solder-cli world` | The [robot's world](world.md) in words. `--new` makes one. Fails if something in it looks wrong |
+| `solder-cli robot wheels=4 line=yes` | [Build a robot](robot.md), or change it. Without settings, it lists them |
 | `solder-cli scope --pins 4,18` | Show signals of the simulation as text, with measurements |
 | `solder-cli scope --port PORT --pins 18 --trigger 18:rising` | The same from a second ESP32. Exit code 3 if no trigger came |
 | `solder-cli scope --pins 21,22 --decode i2c` | Read messages: `uart`, `i2c` (SDA first) or `spi` (clock, data, select) |
@@ -773,7 +775,7 @@ It needs a debugger for your computer:
 
 ## Assistants
 
-A language model can work on a project with 22 tools: read and edit files, check pins and wiring, make state machines and descriptions of new parts, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), build [a world](world.md) for the robot, simulate with button presses and serial input, hear where the robot drove, [test the robot and search for better values](tests.md), read pin states, and capture and decode signals. One more builds the project for the board. Over MCP it is offered only if you allow it.
+A language model can work on a project with 25 tools: read and edit files, check pins and wiring, make state machines and descriptions of new parts, add, move and wire parts by name (`led5.A` to `board.GPIO4`, or hole `a12`), build [a world](world.md) for the robot, [put a whole robot together](robot.md), simulate with button presses and serial input, hear where the robot drove, [test the robot and search for better values](tests.md), read pin states, and capture and decode signals. One more builds the project for the board. Over MCP it is offered only if you allow it.
 
 These limits hold for every assistant:
 
@@ -1033,6 +1035,7 @@ The mouse chooses, moves parts, scrolls and zooms.
   - `mishap.rs` has what breaks on purpose: the words for it, and `Wear`, which changes the circuit while it runs.
   - `machine.rs` has state machines: `machine/write.rs` makes the code, `machine/check.rs` finds mistakes, `machine/draw.rs` knows where lines and boxes are, and `machine/files.rs` keeps the code beside the file. The app's editor is `machine.rs` and `view/machine.rs` in `crates/app`.
   - `world.rs` has [the robot's world](world.md): `world/scene.rs` is the file, `world/mechanics.rs` what moves the robot, `world/sense.rs` what sensors notice, `world/place.rs` ties these to a circuit engine, `world/edit.rs` is editing with undo, `world/draw.rs` makes the pictures without a graphics card, and `world/story.rs` tells a run in words. The apps' views are `arena.rs` and `view/arena.rs` in `crates/app`, and `world.rs` in `crates/cli`.
+  - `robot.rs` has the [robot builder](robot.md)'s plan: `robot/pins.rs` chooses the pins, `robot/wire.rs` places and wires the parts, `robot/code.rs` writes the C++, and `robot/build.rs` puts it into a project. The apps' sides are `builder.rs` and `view/builder.rs` in `crates/app`, and `robot.rs` in `crates/cli`.
   - `trial.rs` has [robot tests and tuning](tests.md): `trial/rule.rs` reads rules and goals, `trial/judge.rs` checks them during a run, `trial/run.rs` does the runs, `trial/search.rs` chooses what to try, and `trial/report.rs` puts it into words. The apps' sides are `trial.rs` and `view/trial.rs` in `crates/app`, and `trial.rs` in `crates/cli`.
   - `syntax.rs` says which language a file is and how to edit it, for both apps. `syntax/lex.rs` finds the words of Verilog and SPICE, `syntax/words/` lists and describes them. `index.rs` knows what is defined where, with `index/verilog.rs` and `index/netlist.rs`. To look for false alarms in real designs, run `SOLDER_CORPUS=~/designs cargo test -p solder-core --lib -- --ignored corpus --nocapture`.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.

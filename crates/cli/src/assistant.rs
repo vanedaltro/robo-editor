@@ -234,7 +234,7 @@ impl Front for Bridge<'_> {
     }
 
     fn approve(&mut self, change: &Change) -> Answer {
-        self.ask(About::Change { title: brief(&change.title), path: brief(&change.path), preview: change.preview.clone() })
+        self.ask(About::Change { title: brief(&change.title), path: brief(&change.paths()), preview: change.preview.clone() })
     }
 
     fn allow_run(&mut self, tool: &Tool) -> Answer {
@@ -496,7 +496,7 @@ impl App {
             About::Undo(change) => {
                 let mut lines = barred(&brief(&change.title), SILK, room);
                 lines.extend(diff(&change.preview, room));
-                (format!("Take back the last change to {}?", brief(&change.path)), lines, "y yes   n no")
+                (format!("Take back the last change to {}?", brief(&change.paths())), lines, "y yes   n no")
             }
             About::Simulate { file, programs, shown, .. } => {
                 let mut lines = own(if *programs {

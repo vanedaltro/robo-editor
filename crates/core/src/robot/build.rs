@@ -178,7 +178,7 @@ pub fn preview(project: &Project, plan: &Plan) -> Result<Built, String> {
 pub type Files = Vec<(PathBuf, String)>;
 
 /// The files of a robot that differ from what is there. The main file is among them only while
-/// it is still a first program that nobody changed.
+/// it is still a first program that nobody changed, perhaps one for another board.
 pub fn files(project: &Project, built: &Built) -> Result<Files, String> {
     let root = &project.root;
     let folder = if project.kind == ProjectKind::PlatformIo { PathBuf::from("src") } else { PathBuf::new() };
@@ -198,7 +198,7 @@ pub fn files(project: &Project, built: &Built) -> Result<Files, String> {
     let main = project.main_file().filter(|p| !is_ours(p)).and_then(|p| p.strip_prefix(root).map(|p| p.to_path_buf()).ok()).unwrap_or_else(|| folder.join("main.cpp"));
     let same = |a: &str, b: &str| a.replace("\r\n", "\n").trim() == b.trim();
     let old = Plan::load(root).and_then(Result::ok);
-    let untouched = read(&main).is_none_or(|t| t.trim().is_empty() || old.is_some_and(|o| same(&t, &code::starter(&o, project.board))));
+    let untouched = read(&main).is_none_or(|t| t.trim().is_empty() || old.is_some_and(|o| crate::board::BOARDS.iter().any(|b| same(&t, &code::starter(&o, b)))));
     if untouched {
         out.push((main, code::starter(&built.plan, project.board)));
     }

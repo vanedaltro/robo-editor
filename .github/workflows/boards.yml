@@ -2,7 +2,7 @@
 name: Arduino boards
 on:
   push:
-    paths: [crates/core/src/project.rs, crates/core/src/board.rs, crates/core/templates/**, .github/workflows/boards.yml]
+    paths: [crates/core/src/project.rs, crates/core/src/board.rs, crates/core/src/robot/**, crates/core/templates/**, .github/workflows/boards.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,6 +54,16 @@ jobs:
             if ! said=$(./solder-cli new "made/$t" --template "$t" --board "$BOARD" 2>&1); then
               case "$said" in *"does not work on"*) echo "-- $t is not for this board"; continue ;; *) echo "$said"; exit 1 ;; esac
             fi
+            if pio run -d "made/$t" > log.txt 2>&1; then
+              built=$((built + 1)); echo "ok $t"; grep -E '^(RAM|Flash):' log.txt
+            else
+              failed="$failed $t"; echo "FAILED $t"; tail -60 log.txt
+            fi
+          done
+          # Robots with all that the builder can add, in two halves so that they fit each board.
+          for with in "wheels=4 looks=yes line=yes bumpers=yes" "round=yes encoders=yes motion=yes"; do
+            t="robot-${with%%=*}"
+            ./solder-cli new "made/$t" --template robot --board "$BOARD" && ./solder-cli robot "made/$t" $with || exit 1
             if pio run -d "made/$t" > log.txt 2>&1; then
               built=$((built + 1)); echo "ok $t"; grep -E '^(RAM|Flash):' log.txt
             else

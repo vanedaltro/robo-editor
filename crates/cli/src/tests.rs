@@ -1362,3 +1362,32 @@ fn a_kept_plot_brings_the_motors_in_line() {
     assert_eq!(motor(b.app.circuit.as_ref().unwrap()).dials()[0].1, 150.);
     assert!(b.app.circuit_dirty(), "saving is up to the person");
 }
+
+#[test]
+fn a_robot_is_chosen_from_a_list_and_built() {
+    use solder_core::robot::Plan;
+    let mut b = Bench::sized(Template::Robot, 110, 40);
+    let plan = |b: &Bench| Plan::load(&b.app.project.root).unwrap().unwrap();
+    assert_eq!(plan(&b).wheels, 2);
+    b.alt('w');
+    b.keys("b");
+    assert!(b.screen().contains("Robot:") && b.screen().contains("The robot is built like this"), "{}", b.screen());
+    b.key(KeySymbol::Down);
+    b.key(KeySymbol::Enter);
+    assert!(b.screen().contains("Build it again"), "{}", b.screen());
+    b.keys("battery");
+    b.key(KeySymbol::Enter);
+    b.keys("99");
+    b.key(KeySymbol::Enter);
+    assert!(b.app.prompt.is_some(), "it is asked again: {}", b.screen());
+    b.keys("9");
+    b.key(KeySymbol::Enter);
+    assert_eq!(plan(&b).wheels, 2, "nothing is written yet");
+    b.key(KeySymbol::Home);
+    b.key(KeySymbol::Enter);
+    assert!(b.screen().contains("The robot is in the circuit"), "{}", b.screen());
+    let made = plan(&b);
+    assert_eq!((made.wheels, made.battery), (4, 9.));
+    assert_eq!(b.app.world_scene().unwrap().robot.wheels.len(), 4);
+    assert!(!b.app.world_dirty() && !b.app.circuit_dirty());
+}

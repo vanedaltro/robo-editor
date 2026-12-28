@@ -57,7 +57,7 @@ impl Arena {
             })).into_any_element());
         }
         let trouble = b.refused.clone().or(b.built.as_ref().err().cloned()).filter(|t| !t.is_empty());
-        let advice = b.plan.advice(board);
+        let advice = b.plan.advice();
         let ready = trouble.is_none() && b.waits;
         let label = if !b.exists { "Put it on the breadboard" } else if b.waits { "Build again" } else { "Built" };
         let foot = v_flex().flex_none().p_3().gap_1p5().border_t_1().border_color(theme.border).text_xs()

@@ -200,7 +200,7 @@ impl Front for Bridge<'_> {
     }
 
     fn approve(&mut self, change: &Change) -> Answer {
-        self.ask(About::Change { title: brief(&change.title), path: one_line(&change.path), text: lines(&change.preview).into() })
+        self.ask(About::Change { title: brief(&change.title), path: one_line(&change.paths()), text: lines(&change.preview).into() })
     }
 
     fn allow_run(&mut self, tool: &Tool) -> Answer {

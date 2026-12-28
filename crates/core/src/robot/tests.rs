@@ -131,12 +131,12 @@ fn plans_have_limits_and_advice() {
     assert!(Plan::from_text(&text.replace("\"wheels\": 2", "\"wheels\": 5")).is_err());
     assert!(Plan::from_text(&text.replace("\"solder_robot\": 1", "\"solder_robot\": 9")).unwrap_err().contains("newer"));
     let uno = by_id("arduino-uno").unwrap();
-    assert!(p.advice(uno).is_empty(), "{:?}", p.advice(uno));
+    assert!(p.advice().is_empty(), "{:?}", p.advice());
     p.set("mass", 10000.).unwrap();
     p.set("stall", 0.1).unwrap();
-    assert!(p.advice(uno)[0].contains("too weak"));
+    assert!(p.advice()[0].contains("too weak"));
     p.set("stall", 10.).unwrap();
-    assert!(p.advice(uno).iter().any(|a| a.contains("TB6612")));
+    assert!(p.advice().iter().any(|a| a.contains("TB6612")));
     assert!(p.power(&BOARDS[0]).contains("USB") && p.power(uno).contains("VIN"));
 }
 
@@ -169,4 +169,30 @@ fn a_compiler_likes_the_code() {
         }
     });
     assert!(done.into_inner() > 20);
+}
+
+#[test]
+fn another_board_gets_its_own_first_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = project(&dir, "r", "esp32-devkit-v1");
+    let old = p.board;
+    build::apply(&p, &plan(4, &["looks"])).unwrap();
+    let main = p.root.join("src/main.cpp");
+    let read = || std::fs::read_to_string(&main).unwrap();
+    assert!(read().contains("printf"));
+    let uno = crate::board::by_id("arduino-uno").unwrap();
+    let switch = |p: &mut Project, from: &'static Board, to: &'static Board| {
+        let mut c = Circuit::load(&p.root, from).unwrap();
+        p.set_board(to).unwrap();
+        c.change_board(from, to);
+        c.save(&p.root).unwrap();
+        build::apply(p, &build::current(p).unwrap()).unwrap();
+    };
+    switch(&mut p, old, uno);
+    // Only the ESP32's Serial has printf.
+    assert!(!read().contains("printf") && read().contains("beginRobot"));
+    std::fs::write(&main, read() + "// mine\n").unwrap();
+    let mine = read();
+    switch(&mut p, uno, old);
+    assert_eq!(read(), mine);
 }

@@ -107,6 +107,15 @@ impl Default for Plan {
     }
 }
 
+/// A setting as someone types it.
+pub fn value(text: &str) -> Option<f64> {
+    match text.trim().to_lowercase().as_str() {
+        "yes" | "on" | "true" => Some(1.),
+        "no" | "off" | "false" => Some(0.),
+        t => t.replace(',', ".").parse().ok().filter(|v: &f64| v.is_finite()),
+    }
+}
+
 /// How well it will drive, from the numbers of its motors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drive {
@@ -207,6 +216,15 @@ impl Plan {
         Ok(())
     }
 
+    /// Each setting with its value and what it may be.
+    pub fn listed(&self) -> Vec<String> {
+        let yes = |on: bool| if on { "yes" } else { "no" };
+        let mut out = vec![format!("wheels={} (2 or 4)", self.wheels), format!("round={} (a disc, as wide as it is long)", yes(self.round))];
+        out.extend(FIELDS.iter().map(|f| format!("{}={} ({} in {}, {} to {})", f.key, self.get(f.key).unwrap_or(0.), f.label, f.unit, f.min, f.max)));
+        out.extend(CHOICES.iter().map(|c| format!("{}={} ({}: {})", c.key, yes(self.has(c.key)), c.label, c.about)));
+        out
+    }
+
     /// Takes over what its owner changed in the circuit and the world since it was built.
     pub fn follow(&mut self, circuit: &Circuit, scene: Option<&Scene>) {
         self.parts.retain(|_, id| circuit.part(*id).is_some());
@@ -258,7 +276,7 @@ impl Plan {
     }
 
     /// What will not work well. Nothing here keeps it from being built.
-    pub fn advice(&self, board: &Board) -> Vec<String> {
+    pub fn advice(&self) -> Vec<String> {
         let d = self.drive();
         let mut out = Vec::new();
         if d.climbs < 3. {
