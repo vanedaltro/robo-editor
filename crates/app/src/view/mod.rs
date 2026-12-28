@@ -15,6 +15,7 @@ mod schematic;
 mod scope;
 mod trial;
 mod welcome;
+mod wiring;
 
 pub use schematic::Palette;
 

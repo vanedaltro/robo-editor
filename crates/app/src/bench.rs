@@ -10,6 +10,7 @@ use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use solder_core::board::Board;
 use solder_core::check::{self, Fault};
 use solder_core::circuit::{Circuit, End, Kind};
+use solder_core::wiring::Progress;
 use solder_core::clock::Instant;
 use solder_core::disk;
 pub use solder_core::edit::{format_value, parse_value};
@@ -71,6 +72,8 @@ pub struct Bench {
     pub mouse: Option<(f32, f32)>,
     drag: Option<Drag>,
     pub inspector: Option<Inspector>,
+    /// Building the circuit for real, one step at a time.
+    pub guide: Option<Guide>,
 
     pub faults: Vec<Fault>,
     /// What is broken on purpose, in this and the next simulation. Not saved.
@@ -82,6 +85,12 @@ pub struct Bench {
     pub spin: HashMap<u32, f32>,
     shown_at: Option<Instant>,
     pub pressed: HashSet<u32>,
+}
+
+/// Which step of building the circuit is shown, and which are done.
+pub struct Guide {
+    pub at: usize,
+    pub progress: Progress,
 }
 
 impl Bench {
@@ -103,6 +112,7 @@ impl Bench {
             mouse: None,
             drag: None,
             inspector: None,
+            guide: None,
             faults: Vec::new(),
             mishaps: Vec::new(),
             frame: None,
