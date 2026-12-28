@@ -88,6 +88,8 @@ pub fn wiring(board: &Board) -> Wiring {
         (Chip::Esp32, _) => Wiring { digital: &[18, 19, 21, 22, 23, 25, 26, 27], analog: &[34, 35, 32, 33, 36, 39], test: 4 },
         (Chip::Esp32S3, _) => Wiring { digital: &[4, 5, 6, 7, 15, 16, 17, 18], analog: &[1, 2, 8, 9, 10], test: 14 },
         (Chip::Esp32C3, _) => Wiring { digital: &[0, 1, 3, 4, 5, 6, 7], analog: &[0, 1, 3, 4], test: 10 },
+        // `write_firmware` turns them away.
+        _ => Wiring { digital: &[], analog: &[], test: 0 },
     }
 }
 
@@ -98,6 +100,9 @@ const MARK: &str = "; Solder probe firmware";
 /// Writes the firmware as an ordinary PlatformIO project into `dir`, such as
 /// `.solder/probe`. Only ever replaces a folder that it wrote itself.
 pub fn write_firmware(dir: &Path, board: &'static Board) -> Result<Project> {
+    if !board.can_measure() {
+        bail!("The {} cannot measure for Solder. Use an ESP32, ESP32-S3 or ESP32-C3 board.", board.name);
+    }
     let ini = dir.join("platformio.ini");
     let ours = fs::read_to_string(&ini).is_ok_and(|s| s.starts_with(MARK));
     if !ours && fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
@@ -1703,7 +1708,7 @@ mod tests {
     #[test]
     fn probe_pins_are_on_the_header_and_free_of_other_duties() {
         // The camera has the pins that an instrument needs.
-        for b in BOARDS.iter().filter(|b| !b.has_camera()) {
+        for b in BOARDS.iter().filter(|b| b.can_measure()) {
             let (w, c) = (wiring(b), b.chip);
             assert!(w.digital.len() >= 7 && w.analog.len() >= 4, "{}", b.id);
             for p in w.digital.iter().chain(w.analog).chain([&w.test]) {
@@ -1743,7 +1748,7 @@ mod tests {
     #[test]
     fn firmware_folders_are_complete_for_every_board_and_replace_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
-        for b in BOARDS {
+        for b in BOARDS.iter().filter(|b| b.can_measure()) {
             let at = dir.path().join(b.id);
             let p = write_firmware(&at, b).unwrap();
             assert_eq!(p.board.id, b.id);
@@ -1754,6 +1759,7 @@ mod tests {
             assert_eq!(fs::read_to_string(at.join("platformio.ini")).unwrap().contains("CDC_ON_BOOT"), b.needs_cdc_flags);
             write_firmware(&at, b).unwrap();
         }
+        assert!(write_firmware(&dir.path().join("uno"), by_id("arduino-uno").unwrap()).is_err_and(|e| e.to_string().contains("cannot measure")));
         let mine = dir.path().join("mine");
         fs::create_dir(&mine).unwrap();
         fs::write(mine.join("platformio.ini"), "[env:x]\n").unwrap();

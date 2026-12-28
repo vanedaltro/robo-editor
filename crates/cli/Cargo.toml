@@ -6,7 +6,7 @@ version = "0.8.0"
 edition = "2024"
 rust-version = "1.101"
 license = "MIT"
-description = "Solder in the terminal: edit, check, build, upload and simulate ESP32 projects."
+description = "Solder in the terminal: edit, check, build, upload and simulate ESP32 and Arduino projects."
 
 [[bin]]
 name = "solder-cli"

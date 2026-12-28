@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="Solder, the ESP32 IDE that runs your circuit" width="100%">
+  <img src="docs/banner.svg" alt="Solder, the ESP32 and Arduino IDE that runs your circuit" width="100%">
 </p>
 
 <p align="center">
@@ -9,6 +9,7 @@
   <a href="#install"><img src="https://img.shields.io/badge/runs%20on-macOS%20%7C%20Windows%20%7C%20Linux-555" alt="Runs on macOS, Windows and Linux"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/written%20in-Rust-b7410e?logo=rust&amp;logoColor=white" alt="Written in Rust"></a>
   <a href="https://www.espressif.com/en/products/socs"><img src="https://img.shields.io/badge/for-ESP32-e7352c?logo=espressif&amp;logoColor=white" alt="For the ESP32"></a>
+  <a href="docs/guide.md#arduino-boards"><img src="https://img.shields.io/badge/and-Arduino-00878f?logo=arduino&amp;logoColor=white" alt="And Arduino boards"></a>
   <a href="https://vanedaltro.github.io/robo-editor/demo/"><img src="https://img.shields.io/badge/try%20it-in%20your%20browser-654ff0?logo=webassembly&amp;logoColor=white" alt="Try it in your browser"></a>
 </p>
 
@@ -20,7 +21,7 @@
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
-Write ESP32 code, draw the circuit, and run both together before you touch a wire. Then upload to the real board and look at its signals. For analog electronics there is a schematic editor that writes the SPICE code while you draw. Solder is written in Rust and comes as a desktop app and a terminal app that open the same projects.
+Write code for an ESP32 or Arduino, draw the circuit, and run both together before you touch a wire. Then upload to the real board and look at its signals. For analog electronics there is a schematic editor that writes the SPICE code while you draw. Solder is written in Rust and comes as a desktop app and a terminal app that open the same projects.
 
 ![A simulated motor circuit on a breadboard, with live pins and the encoder and PWM signals on the scope](docs/scope.png)
 
@@ -30,6 +31,7 @@ Write ESP32 code, draw the circuit, and run both together before you touch a wir
 
 - **Your real code.** Arduino C++ and esp-hal Rust are compiled for your computer and run against a circuit solver.
 - **Your real libraries.** The Arduino libraries that a sketch uses are compiled too, and talk to simulated I2C and SPI parts.
+- **Arduino boards too.** Uno, Nano, Mega, Uno R4, Due, Zero and Nano ESP32, [each with its own pins, volts and limits](docs/guide.md#arduino-boards).
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
 - **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer.
 - **A world to drive in.** [Build a floor](docs/world.md) with walls, ramps, lines and lamps, in 2D or 3D. The simulated motors drive the robot through it, and its distance, line, light and motion sensors see what is around it.
@@ -152,7 +154,7 @@ sudo apt install clang cmake pkg-config libudev-dev libxkbcommon-dev libxkbcommo
 
 | Projects | Boards with a pinout |
 | --- | --- |
-| PlatformIO, Arduino sketches, ESP-IDF, Rust | ESP32 DevKit V1, ESP32 DevKitC V4, ESP32-S3 DevKitC-1, XIAO ESP32-S3, ESP32-C3 DevKitM-1, ESP32-C3 SuperMini, ESP32-CAM |
+| PlatformIO, Arduino sketches, ESP-IDF, Rust | ESP32 DevKit V1, ESP32 DevKitC V4, ESP32-S3 DevKitC-1, XIAO ESP32-S3, ESP32-C3 DevKitM-1, ESP32-C3 SuperMini, ESP32-CAM, Arduino Uno, Nano, Mega 2560, Uno R4 Minima, Uno R4 WiFi, Due, Zero, Nano ESP32 |
 
 If PlatformIO is missing, Solder offers to install it. ESP-IDF projects build and upload, but cannot be simulated.
 

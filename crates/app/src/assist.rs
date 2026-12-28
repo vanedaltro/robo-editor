@@ -64,13 +64,14 @@ impl CompletionProvider for Assist {
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: insert })),
                 ..Default::default()
             };
-            for a in api::ITEMS.iter().filter(|a| a.name.to_lowercase().starts_with(&lower)) {
-                items.push(item(a.name, a.insert(), CompletionItemKind::FUNCTION, Some(a.signature.into()), Some(a.doc)));
+            let board = self.0.borrow().board;
+            for a in api::items(board).filter(|a| a.name.to_lowercase().starts_with(&lower)) {
+                items.push(item(a.name, a.insert(), CompletionItemKind::FUNCTION, Some(a.declared(board).into()), Some(&a.about(board))));
             }
             let words: BTreeSet<&str> = source
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .filter(|w| w.len() > 2 && *w != prefix && w.to_lowercase().starts_with(&lower))
-                .filter(|w| !w.starts_with(|c: char| c.is_ascii_digit()) && api::lookup(w).is_none())
+                .filter(|w| !w.starts_with(|c: char| c.is_ascii_digit()) && api::lookup(w, board).is_none())
                 .collect();
             for w in words.into_iter().take(20) {
                 items.push(item(w, w.to_string(), CompletionItemKind::VARIABLE, None, None));
@@ -86,9 +87,9 @@ impl CompletionProvider for Assist {
 
 /// A Markdown summary of one pin.
 pub fn describe_pin(facts: &Facts, gpio: u8) -> String {
-    let chip = facts.board.chip;
-    let mut out = format!("**GPIO{gpio}** on {}\n\n{}", facts.board.name, chip.capabilities(gpio).join(", "));
-    if let Some(why) = chip.strapping(gpio) {
+    let board = facts.board;
+    let mut out = format!("**{}** on {}\n\n{}", board.pin(gpio), board.name, board.capabilities(gpio).join(", "));
+    if let Some(why) = board.strapping(gpio) {
         out.push_str(&format!("\n\nStrapping pin: {why}."));
     }
     for i in facts.report.issues.iter().filter(|i| i.gpio == gpio) {
@@ -104,13 +105,13 @@ impl HoverProvider for Assist {
         let word = source[range.clone()].trim_end_matches('.');
         let facts = self.0.borrow();
         let short = word.rsplit('.').next().unwrap_or(word);
-        let doc = api::lookup(word)
-            .map(|a| format!("```cpp\n{}\n```\n\n{}", a.signature, a.doc))
+        let doc = api::lookup(word, facts.board)
+            .map(|a| format!("```cpp\n{}\n```\n\n{}", a.declared(facts.board), a.about(facts.board)))
             .or_else(|| {
                 let used = facts.report.uses.iter().find(|u| u.name.as_deref() == Some(word));
                 let direct = || short.strip_prefix("GPIO_NUM_").or(short.strip_prefix("GPIO"))?.parse().ok();
                 let gpio = used.map(|u| u.gpio).or_else(direct)?;
-                facts.board.chip.has_gpio(gpio).then(|| describe_pin(&facts, gpio))
+                facts.board.has_pin(gpio).then(|| describe_pin(&facts, gpio))
             });
         Task::ready(Ok(doc.map(|value| Hover {
             contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }),

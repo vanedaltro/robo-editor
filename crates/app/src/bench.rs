@@ -539,7 +539,7 @@ impl Workspace {
     pub fn remove_selected(&mut self, _: &Remove, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.bench.selected else { return };
         if self.bench.circuit.part(id).is_some_and(|p| p.kind == Kind::Board) {
-            return self.notify_error("The ESP32 board stays on the bench. Change it with the board menu at the top.", window, cx);
+            return self.notify_error("The board stays on the bench. Change it with the board menu at the top.", window, cx);
         }
         self.select(None, window, cx);
         self.edit_circuit(window, cx, |c| c.remove(id));

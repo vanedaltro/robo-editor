@@ -1,6 +1,7 @@
 //! Step debugging inside the editor, on a board or in the simulation, and the
 //! Debug panel with the call stack, the tasks, the values and the breakpoints.
 
+use solder_core::board::PinSet;
 use crate::app::{App, Connection, Incoming, Panel, Prompt, Task, Tone, View};
 use crate::canvas::queue;
 use crate::picker::{Item, Pick};
@@ -50,7 +51,7 @@ pub struct Stepping {
     /// The values whose parts are shown.
     open: Vec<String>,
     /// The GPIOs that stop a simulated sketch when it changes them, a bit for each.
-    pub pins: u64,
+    pub pins: PinSet,
     /// The line and the variable that a question is about.
     line: Option<(PathBuf, u32)>,
     value: Option<(String, String)>,
@@ -167,7 +168,7 @@ impl App {
             }
             Prompt::Pins => {
                 let now: Vec<String> = debug::pin_list(d.pins).iter().map(u8::to_string).collect();
-                (" Stop when the sketch changes GPIO: ".into(), "such as 4, 18; empty stops at none".into(), now.join(", "))
+                (" Stop when the sketch changes pin: ".into(), "such as 4, 18; empty stops at none".into(), now.join(", "))
             }
             _ => return None,
         })
@@ -194,7 +195,7 @@ impl App {
                     self.step(Command::Set { name, value: text.trim().into() });
                 }
             }
-            _ => match debug::pins(text, self.project.board.chip) {
+            _ => match debug::pins(text, self.project.board) {
                 Ok(pins) => {
                     self.debug.pins = pins;
                     if self.debug.simulated || !self.busy_debugging() {
@@ -285,7 +286,7 @@ impl App {
         }
         let running = matches!(self.link, Some(Connection::Simulation(_)));
         let chosen = self.port.as_deref() == Some(SIMULATED_BOARD);
-        let nothing = self.port.is_none() && !serial::ports().iter().any(|p| p.likely_esp);
+        let nothing = self.port.is_none() && !serial::ports().iter().any(|p| p.is_board());
         let simulated = probe.is_none() && (running || chosen || nothing);
         if simulated {
             self.sync_circuit();
@@ -604,7 +605,7 @@ impl App {
         }
         if d.pins != 0 {
             left.push(title("STOP WHEN A PIN CHANGES"));
-            left.extend(debug::pin_list(d.pins).into_iter().map(|p| Row::new(format!("GPIO{p}"), "", About::Pin(p))));
+            left.extend(debug::pin_list(d.pins).into_iter().map(|p| Row::new(self.project.board.pin(p), "", About::Pin(p))));
         }
         right.push(title("WATCHES"));
         for (ix, w) in d.watches.iter().enumerate() {

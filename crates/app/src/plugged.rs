@@ -128,7 +128,7 @@ impl Plugged {
                 id: self.next_id, port: port.clone(), chip: None, boards: Vec::new(), warnings: Vec::new(), mac_shown: false,
                 sda: None, scl: None, asking: false, scan: None, error: None,
             });
-            if port.likely_esp {
+            if port.is_board() {
                 self.fresh.push(port.name.clone());
             }
         }
@@ -165,7 +165,7 @@ impl Plugged {
 
     /// Why no port is chosen, and what to do about it.
     pub fn no_board(&self) -> &'static str {
-        let mut boards = self.cards.iter().filter(|c| c.port.likely_esp).map(|c| self.measures(&c.port.name)).peekable();
+        let mut boards = self.cards.iter().filter(|c| c.port.is_board()).map(|c| self.measures(&c.port.name)).peekable();
         if boards.peek().is_none() {
             "No board found. Plug one in with a data-capable USB cable, then choose its port."
         } else if boards.all(|measures| measures) {
@@ -229,7 +229,7 @@ pub fn scannable(chip: Chip) -> Vec<u8> {
 
 /// The notice for a new board: title and text.
 fn arrival(port: &Port, chosen: bool, measured: bool) -> (&'static str, String) {
-    let title = if port.likely_esp { "Board plugged in" } else { "USB serial device plugged in" };
+    let title = if port.is_board() { "Board plugged in" } else { "USB serial device plugged in" };
     let fact = identify::from_usb(port).pop().unwrap_or_default();
     let mut text = format!("{} on {}. {fact}.", port.description, short(&port.name));
     if measured {
@@ -259,7 +259,7 @@ fn add_part(c: &mut Circuit, kind: Kind, address: u8, pins: Option<(u8, u8)>, bo
     }
     let Some((sda, scl)) = pins else { return id };
     let supply = if kind == Kind::LaserSensor { "VIN" } else { "VCC" };
-    let mut wires = vec![(supply, "3V3".to_string()), ("GND", "GND".into()), ("SDA", format!("GPIO{sda}")), ("SCL", format!("GPIO{scl}"))];
+    let mut wires = vec![(supply, "3V3".to_string()), ("GND", "GND".into()), ("SDA", board.pin(sda)), ("SCL", board.pin(scl))];
     if kind == Kind::MotionSensor && address == 0x69 {
         wires.push(("AD0", "3V3".into()));
     }
@@ -410,6 +410,9 @@ impl Workspace {
     pub fn check_plugged(&mut self) {
         for c in &mut self.plugged.cards {
             c.warnings = c.chip.as_ref().zip(self.project.as_ref()).map_or(Vec::new(), |(i, p)| identify::disagreements(i, p));
+            if let Some((b, p)) = c.port.arduino().zip(self.project.as_ref()).filter(|(b, p)| b.id != p.board.id) {
+                c.warnings.push(format!("This is an {}, but the project is for the {}.", b.name, p.board.name));
+            }
         }
     }
 
@@ -427,6 +430,9 @@ impl Workspace {
     /// Why the chosen board cannot be asked now.
     pub fn cannot_ask(&self) -> Option<String> {
         let port = self.session.port.as_deref().unwrap_or_default();
+        if self.robot_card().is_some_and(|c| c.port.arduino().is_some()) {
+            return Some("Only the chips of ESP32 boards can be asked what they are.".into());
+        }
         refusal(short(port), self.plugged.running.is_some(), self.session.job.is_some(), self.debug.active() && !self.debug.simulated, self.scope.second.owns(port))
     }
 
@@ -714,7 +720,7 @@ mod tests {
 
     #[test]
     fn a_found_part_lands_in_the_circuit_wired_as_it_answered() {
-        for board in BOARDS {
+        for board in BOARDS.iter().filter(|b| b.chip.is_esp()) {
             for (kind, address) in [(Kind::Oled, 0x3C), (Kind::Oled, 0x3D), (Kind::MotionSensor, 0x68), (Kind::MotionSensor, 0x69), (Kind::LaserSensor, 0x29)] {
                 let (mut c, pins) = (Circuit::new(board), if board.has_camera() { (14, 15) } else { board.default_i2c() });
                 assert_eq!(in_circuit(&c, kind, address, board), None);

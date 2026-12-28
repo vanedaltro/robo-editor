@@ -164,7 +164,8 @@ impl Workspace {
                 move |menu, _, _| {
                     BOARDS.iter().fold(menu, |menu, b| {
                         let weak = weak.clone();
-                        menu.item(PopupMenuItem::new(b.name).checked(b.id == board.id).on_click(move |_, window, cx| {
+                        // The ESP32 boards, a line, then those by Arduino.
+                        menu.when(b.id == "arduino-uno", |m| m.separator()).item(PopupMenuItem::new(b.name).checked(b.id == board.id).on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| this.set_board(b, window, cx));
                         }))
                     })
@@ -197,7 +198,7 @@ impl Workspace {
                         .iter()
                         .fold(menu, |m, p| m.item(item(p.1.clone(), p.0.clone())))
                         .separator()
-                        .item(item("Simulated ESP32 (no hardware)".into(), SIMULATED_BOARD.into()))
+                        .item(item("Simulated board (no hardware)".into(), SIMULATED_BOARD.into()))
                         .item(item("Simulated motor (no hardware)".into(), SIMULATOR.into()))
                 }
             });

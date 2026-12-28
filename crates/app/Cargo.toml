@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "An ESP32 IDE for robotics, hobby electronics and prototypes."
+description = "An ESP32 and Arduino IDE for robotics, hobby electronics and prototypes."
 
 [[bin]]
 name = "solder"

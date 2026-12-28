@@ -402,11 +402,12 @@ impl Chip {
         }
     }
 
-    /// Takes `number mask`: the pins the scope needs from now on.
+    /// Takes `number mask`: the pins the scope needs from now on. Boards by Arduino have more
+    /// pins than fit into 64 bits, but no Rust programs.
     fn watch(&mut self, order: &str) {
         let mut words = order.split(' ');
         let (Some(Ok(number)), Some(Ok(pins))) =
-            (words.next().map(str::parse), words.next().map(|w| u64::from_str_radix(w, 16))) else { return };
+            (words.next().map(str::parse), words.next().map(|w| u128::from_str_radix(w, 16).map(|m| m as u64))) else { return };
         let t = nanos().max(self.watch.noted);
         let states = std::array::from_fn(|i| self.signal(i as u8, t / 1000));
         // Motors count on the edges until now.

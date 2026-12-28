@@ -86,7 +86,7 @@ impl Work<'_> {
             return Ok(End { part: part.id, terminal: (column - 1) * HOLE_ROWS.len() + row });
         }
         let gpio = terminal.trim_start_matches("GPIO").trim_start_matches("IO");
-        let numbered = (part.kind == Kind::Board && gpio.parse::<u8>().is_ok()).then(|| format!("GPIO{gpio}"));
+        let numbered = (part.kind == Kind::Board && gpio.parse::<u8>().is_ok()).then(|| self.board.pin(gpio.parse().unwrap_or(0)));
         let all: Vec<String> = (0..part.terminal_count(self.board)).map(|t| part.terminal_name(t, self.board)).collect();
         let found = part.terminal(numbered.as_deref().unwrap_or(terminal), self.board)
             .or_else(|| all.iter().position(|n| n.eq_ignore_ascii_case(terminal)));
@@ -119,7 +119,7 @@ impl Work<'_> {
         })
     }
 
-    /// Holes under the ESP32 board cannot be reached.
+    /// Holes under the board cannot be reached.
     fn covered(&self, (x, y): (i32, i32)) -> bool {
         self.c.board_part().is_some_and(|b| {
             let (l, t, r, bottom) = b.bounds(self.board);
@@ -148,7 +148,7 @@ impl Work<'_> {
         let part = self.c.part(e.part).context("no such part")?;
         if part.kind.columns().is_some() {
             let at = part.position(e.terminal, self.board);
-            let taken = self.holder(e, None).or_else(|| self.covered(at).then(|| "the ESP32 board above it".into()));
+            let taken = self.holder(e, None).or_else(|| self.covered(at).then(|| "the board above it".into()));
             if let Some(by) = taken {
                 let instead = self.free_beside(e).map_or("That strip is full.".into(), |f| format!("{} is free and joined to it.", self.show(f)));
                 bail!("{} is taken by {by}. {instead}", self.show(e));
@@ -185,7 +185,7 @@ impl Work<'_> {
                 bail!("Leg {name} would go where {by} is. Choose another place.");
             }
             if p.kind != Kind::Board && hole.is_some() && self.covered(*at) {
-                bail!("Leg {name} would go under the ESP32 board. Choose another place.");
+                bail!("Leg {name} would go under the board. Choose another place.");
             }
         }
         let plugged = legs.iter().filter(|l| l.2.is_some()).count();
@@ -380,7 +380,7 @@ impl Work<'_> {
                 let p = self.part(text("part")?)?;
                 let (id, name) = (p.id, label(p));
                 if p.kind == Kind::Board {
-                    bail!("The ESP32 board cannot be removed.");
+                    bail!("The board cannot be removed.");
                 }
                 if self.c.carried(id, self.board).len() > 1 {
                     bail!("{name} has parts plugged in. Move or remove them first.");
@@ -512,21 +512,21 @@ pub fn board_pins(s: &mut Session, a: &Value) -> Result<String> {
     let work = Work { c, board, own: Vec::new(), names: HashMap::new() };
     let nets = work.c.nets(board);
     let free_only = a["free_only"].as_bool().unwrap_or(false);
-    let mut out = vec![format!("{} ({}). Pins give 3.3 V and 40 mA at most, and tolerate 3.3 V.", board.name, board.chip.name())];
-    let Some(b) = work.c.board_part() else { bail!("circuit.json has no ESP32 board. Ask the user to open the project in Solder.") };
+    let mut out = vec![format!("{} ({}). Pins give {v} V and {} mA at most, and tolerate {v} V.", board.name, board.chip.name(), board.chip.pin_milliamps(), v = board.chip.volts())];
+    let Some(b) = work.c.board_part() else { bail!("circuit.json has no board. Ask the user to open the project in Solder.") };
     for t in 0..b.terminal_count(board) {
         let name = b.terminal_name(t, board);
         let wired = joined(&work.c, &nets, nets.of(b.id, t), board).into_iter().filter(|n| !n.starts_with("board.")).collect::<Vec<_>>();
         let mut line = vec![name.clone()];
-        if let Some(gpio) = name.strip_prefix("GPIO").and_then(|n| n.parse::<u8>().ok()) {
-            let (caps, strap, label) = (board.chip.capabilities(gpio), board.chip.strapping(gpio), code.label(gpio));
-            let serial = [board.chip.uart0().0, board.chip.uart0().1].contains(&gpio);
-            if free_only && (label.is_some() || !wired.is_empty() || strap.is_some() || board.chip.flash(gpio) || serial) {
+        if let Some(crate::board::Pad::Io(gpio)) = crate::circuit::board_pad(board, t) {
+            let (caps, strap, label) = (board.capabilities(gpio), board.strapping(gpio), code.label(gpio));
+            let serial = board.uart(gpio).0 || board.uart(gpio).1;
+            if free_only && (label.is_some() || !wired.is_empty() || strap.is_some() || board.flash(gpio) || serial) {
                 continue;
             }
             line.push(caps.join(", "));
             line.extend(strap.map(|w| format!("CAUTION: {w}")));
-            if board.chip.flash(gpio) {
+            if board.flash(gpio) {
                 line.push("CAUTION: wired to the flash memory, do not use".into());
             }
             line.extend(label.map(|l| format!("code uses it as {l}")));

@@ -34,8 +34,8 @@ Priority: optional
 Depends: $linked, libvulkan1, libwayland-client0, libxkbcommon-x11-0
 Recommends: mesa-vulkan-drivers, clang | g++
 Suggests: clangd
-Description: ESP32 IDE that simulates your code and circuit together
- Write ESP32 code, draw the circuit and run both together before you touch a
+Description: ESP32 and Arduino IDE that simulates your code and circuit together
+ Write ESP32 or Arduino code, draw the circuit and run both together before you touch a
  wire. Then upload to the real board and look at its signals.
 EOF
 dpkg-deb --root-owner-group --build "$work/deb" "$out/solder-$version-linux-$arch.deb"

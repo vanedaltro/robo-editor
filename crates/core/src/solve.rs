@@ -353,8 +353,8 @@ impl Engine for World {
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
         World::step(self, pins, dt)
     }
-    fn listens(&self) -> u64 {
-        self.steppers.iter().flat_map(|s| s.pins()).chain(self.texts.iter().flat_map(|t| t.pins.into_iter().flatten().filter(|g| *g < 64)))
+    fn listens(&self) -> crate::board::PinSet {
+        self.steppers.iter().flat_map(|s| s.pins()).chain(self.texts.iter().flat_map(|t| t.pins.into_iter().flatten().filter(|g| *g < crate::board::PINS)))
             .fold(self.logic.listens(), |m, g| m | 1 << g)
     }
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
@@ -436,7 +436,7 @@ impl Stepping {
             Driven::Steps { step, dir, .. } => [step, dir, None, None],
             Driven::Coils(pins) => pins,
         };
-        all.into_iter().flatten().filter(|g| *g < 64)
+        all.into_iter().flatten().filter(|g| *g < crate::board::PINS)
     }
 }
 
@@ -595,7 +595,7 @@ impl World {
     pub fn new(circuit: Circuit, board: &'static Board) -> Self {
         let mut w = Self {
             nets: Nets::default(),
-            pads: Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None },
+            pads: Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None, vin: None },
             shared: Default::default(),
             node: Vec::new(),
             nodes: 0,
@@ -697,7 +697,7 @@ impl World {
         }
         let feed = power::feed(&circuit, &self.nets, &self.pads, self.board);
         if std::mem::replace(&mut self.feed, feed) != feed {
-            self.fed = if feed == Feed::V3 { 3.3 } else { 5. };
+            self.fed = match feed { Feed::V3 => 3.3, Feed::Vin => 9., _ => 5. };
         }
         self.used.retain(|id, _| circuit.part(*id).is_some());
         self.coils.retain(|id, _| circuit.part(*id).is_some());
@@ -918,9 +918,28 @@ impl World {
     fn left(&self, p: &Part) -> f64 {
         Self::holds(p) * self.weak.get(&p.id).copied().unwrap_or(1.) - self.used.get(&p.id).map_or(0., |u| u.0)
     }
+    /// Volts of the board's 5V pin.
+    fn five(&self) -> f64 {
+        match self.feed {
+            Feed::V5 => self.fed,
+            Feed::Vin => (self.fed - power::VIN_DROP).clamp(0., 5.),
+            _ => 5.,
+        }
+    }
+    /// Volts of a high level.
+    fn high(&self) -> f64 {
+        match self.board.chip.volts() {
+            v if v < 4. => v,
+            _ if self.feed == Feed::V3 => self.fed.clamp(0., 5.),
+            v => self.five().clamp(0., v),
+        }
+    }
     /// Volts that the board's 3V3 pin has, and what the board takes from the pin that feeds it.
     fn board_supply(&self) -> (f64, f64) {
-        let volts = if self.feed == Feed::V5 { (self.fed - power::DROP).clamp(0., 3.3) } else { 3.3 };
+        let volts = match self.feed {
+            Feed::V5 | Feed::Vin => (self.five() - power::DROP).clamp(0., 3.3),
+            _ => 3.3,
+        };
         (volts, power::chip(self.board.chip, self.sleep) + power::rest(self.board) + self.given.max(0.))
     }
 
@@ -967,14 +986,14 @@ impl World {
         let (mut els, mut nodes) = (Vec::new(), self.nodes);
         let rail = |net: Option<usize>| net.map_or(NONE, |n| self.node[n]);
         let (inner, takes) = self.board_supply();
-        for (net, volts, own) in [(self.pads.v3, inner, Feed::V3), (self.pads.v5, 5.0, Feed::V5)] {
+        for (net, volts, own) in [(self.pads.v3, inner, Feed::V3), (self.pads.v5, self.five(), Feed::V5), (self.pads.vin, 0., Feed::Vin)] {
             if rail(net) == NONE {
                 continue;
             }
             if self.feed == own {
                 // As a resistor, so that nothing flows without a voltage.
                 els.push(El::Resistor(rail(net), NONE, self.fed.max(1.) / takes));
-            } else if own == Feed::V3 || self.feed == Feed::Usb {
+            } else if own == Feed::V3 || own == Feed::V5 && matches!(self.feed, Feed::Usb | Feed::Vin) {
                 els.push(El::Supply(rail(net), NONE, volts, 0.15));
             }
         }
@@ -1222,14 +1241,15 @@ impl World {
 
     /// The GPIO pins at this point of the PWM period.
     fn drivers(&self, els: &mut Vec<El>, pins: &BTreeMap<u8, Pin>, phase: f64) {
+        let (high, chip) = (self.high(), self.board.chip);
         for (g, net) in &self.pads.gpio {
             let node = self.node[*net];
             match pins.get(g).copied().unwrap_or(Pin::Input) {
                 _ if node == NONE => {}
                 Pin::Input => els.push(El::Resistor(node, NONE, 1e8)),
-                Pin::PullUp => els.push(El::Supply(node, NONE, 3.3, 45_000.)),
-                Pin::PullDown => els.push(El::Resistor(node, NONE, 45_000.)),
-                Pin::Drive { duty, .. } => els.push(El::Supply(node, NONE, if phase < duty { 3.3 } else { 0. }, 30.)),
+                Pin::PullUp => els.push(El::Supply(node, NONE, high, chip.pull_ohms())),
+                Pin::PullDown => els.push(El::Resistor(node, NONE, chip.pull_ohms())),
+                Pin::Drive { duty, .. } => els.push(El::Supply(node, NONE, if phase < duty { high } else { 0. }, 30.)),
                 Pin::Volts(v) => els.push(El::Supply(node, NONE, v, 250.)),
             }
         }
@@ -1835,6 +1855,7 @@ impl World {
         let mut pin_amps: BTreeMap<u8, f64> = BTreeMap::new();
         let mut rail_amps = 0.;
         let (mut given, inner) = (0., self.board_supply().0);
+        let (five, high) = (self.five(), self.high());
         let (mut settled, mut restless) = (true, None);
         // A tick spans many periods, so only the steady one matters. Repeating finds it.
         for _ in 0..if period.is_some() && swings.is_none() { 3 } else { 1 } {
@@ -1861,7 +1882,7 @@ impl World {
                     if let Some(Pin::Drive { duty, .. }) = pins.get(g)
                         && node != NONE
                     {
-                        let i = (if middle < *duty { 3.3 } else { 0. } - volt(&s.v, node)) / 30.;
+                        let i = (if middle < *duty { high } else { 0. } - volt(&s.v, node)) / 30.;
                         let worst = pin_amps.entry(*g).or_default();
                         *worst = worst.max(i.abs());
                         given += i.max(0.) * span;
@@ -1872,6 +1893,9 @@ impl World {
                 }
                 if let Some(n) = self.pads.v5.map(|n| self.node[n]).filter(|_| self.feed == Feed::Usb) {
                     rail_amps += (5. - volt(&s.v, n)) / 0.15 * span;
+                }
+                if let Some(n) = self.pads.v5.map(|n| self.node[n]).filter(|_| self.feed == Feed::Vin) {
+                    given += (five - volt(&s.v, n)).max(0.) / 0.15 * span;
                 }
                 for p in &self.circuit.parts {
                     let across = |a: &str, b: &str| volt(&s.v, self.n(p, a)) - volt(&s.v, self.n(p, b));
@@ -1951,29 +1975,31 @@ impl World {
         }
         let board_id = self.circuit.board_part().map_or(0, |b| b.id);
         for (g, i) in &pin_amps {
-            if *i > 0.04 {
-                frame.alerts.push((board_id, format!("GPIO{g} is overloaded at {:.0} mA. The limit is 40 mA.", i * 1000.)));
+            let most = self.board.chip.pin_milliamps();
+            if *i > most / 1000. {
+                frame.alerts.push((board_id, format!("{} is overloaded at {:.0} mA. The limit is {most} mA.", self.board.pin(*g), i * 1000.)));
             }
         }
         if rail_amps > 0.9 {
             frame.alerts.push((board_id, format!("The 5V pin supplies {rail_amps:.1} A. USB gives about 0.5 A, so a real board would reset.")));
         }
         self.given = given;
-        if let Some(n) = match self.feed { Feed::Usb => None, Feed::V5 => self.pads.v5, Feed::V3 => self.pads.v3 } {
+        if let Some(n) = match self.feed { Feed::Usb => None, Feed::V5 => self.pads.v5, Feed::V3 => self.pads.v3, Feed::Vin => self.pads.vin } {
             self.fed = volt(&average, self.node[n]);
-            let volts = if self.feed == Feed::V5 { self.board_supply().0 } else { self.fed };
+            let volts = if self.feed == Feed::V3 { self.fed } else if self.board.chip.volts() > 4. { self.high() } else { self.board_supply().0 };
             if volts < power::LEAST && self.time > 0.1 {
-                let pin = if self.feed == Feed::V5 { "5V" } else { "3V3" };
-                frame.alerts.push((board_id, format!("The board gets only {:.1} V at its {pin} pin, so the ESP32 would reset.", self.fed.max(0.))));
+                let pin = match self.feed { Feed::V5 => "5V", Feed::Vin => "VIN", _ => "3V3" };
+                frame.alerts.push((board_id, format!("The board gets only {:.1} V at its {pin} pin, so the {} would reset.", self.fed.max(0.), self.board.brain())));
             }
         }
         for (g, net) in &self.pads.gpio {
             let v = volt(&average, self.node[*net]);
-            if v > 3.7 {
-                frame.alerts.push((board_id, format!("GPIO{g} is at {v:.1} V. ESP32 pins tolerate 3.3 V.")));
+            let (logic, name) = (self.board.chip.volts(), self.board.pin(*g));
+            if v > logic + 0.4 {
+                frame.alerts.push((board_id, format!("{name} is at {v:.1} V. {} pins tolerate {logic} V.", self.board.brain())));
             }
             if v < -0.5 {
-                frame.alerts.push((board_id, format!("GPIO{g} is at {v:.1} V, below ground, which destroys the chip.")));
+                frame.alerts.push((board_id, format!("{name} is at {v:.1} V, below ground, which destroys the chip.")));
             }
             frame.gpio.insert(*g, v);
         }

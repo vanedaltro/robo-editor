@@ -68,8 +68,9 @@ pub fn from_usb(port: &Port) -> Vec<String> {
         (SEEED, _) => "A Seeed board. Not all of them have an ESP32".into(),
         (ESPRESSIF, 0x1001) => "The chip has built-in USB: an ESP32-S3, C3 or a newer one, not the original ESP32".into(),
         (ESPRESSIF, _) => "The chip or its program provides the USB: an ESP32-S2, S3 or a newer one".into(),
-        _ if port.likely_esp => "A separate USB chip is on the board. It does not say which ESP32 is behind it".into(),
-        _ => "Not a USB chip that Solder knows from ESP32 boards".into(),
+        _ if let Some(b) = port.arduino() => format!("An {}, or a copy that says so", b.name),
+        _ if port.likely_esp => "A separate USB chip is on the board. It does not say which ESP32 is behind it, or whether it is an Arduino Nano or a copy of an Uno".into(),
+        _ => "Not a USB chip that Solder knows from ESP32 or Arduino boards".into(),
     });
     out
 }

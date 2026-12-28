@@ -4,7 +4,7 @@
 use crate::batch;
 use crate::traces::hz_text;
 use anyhow::{Context as _, Result, bail};
-use solder_core::board::{Board, Pad};
+use solder_core::board::Board;
 use solder_core::circuit::Circuit;
 use solder_core::live::{self, HELPER, HELPER_TEXT, Pin, Pins, Splitter};
 use solder_core::pins::{self, Report};
@@ -81,7 +81,7 @@ pub fn run(o: &Options) -> Result<bool> {
     let Some(program) = batch::prepare(&project)? else { return Ok(false) };
     let simulation = Simulation::start(program, circuit, project.board, move |e| {
         drop(match e {
-            sim::Event::Frame(f) => tx.send(Update::Pins(live::from_simulation(&f))),
+            sim::Event::Frame(f) => tx.send(Update::Pins(live::from_simulation(&f, project.board))),
             sim::Event::Line(l) => tx.send(Update::Line(l)),
             sim::Event::Ended(why) => tx.send(Update::Ended(why)),
             _ => Ok(()),
@@ -184,9 +184,13 @@ pub struct Names {
 }
 
 impl Names {
+    fn pin(&self, gpio: u8) -> String {
+        self.board.map_or_else(|| format!("GPIO{gpio}"), |b| b.pin(gpio))
+    }
+
     /// A chip has pins that no header has. They only fill the screen.
     fn shows(&self, gpio: u8) -> bool {
-        let on = |b: &Board| b.left.iter().chain(b.right).any(|p| *p == Pad::Io(gpio)) && !b.chip.flash(gpio);
+        let on = |b: &Board| b.has_pad(gpio) && !b.flash(gpio);
         self.board.is_none_or(on) || self.report.uses.iter().any(|u| u.gpio == gpio)
     }
 }
@@ -194,7 +198,7 @@ impl Names {
 /// `high`, `low`, or `between` where an input may read either.
 pub fn level(p: &Pin) -> &'static str {
     match p.volts {
-        Some(v) if !p.high && v > 0.825 => "between",
+        Some(_) if p.between => "between",
         _ if p.high => "high",
         _ => "low",
     }
@@ -237,7 +241,7 @@ pub fn table(pins: &Pins, names: &Names, width: usize, height: usize) -> Vec<Str
     let cell = |(g, p): &(u8, &Pin)| {
         let name: String = names.report.label(*g).unwrap_or_default().chars().take(9).collect();
         let mark = if p.pwm.is_some() { '◐' } else if p.high { '●' } else { '○' };
-        whole(&format!("{mark} {:<6} {name:<9} ", format!("GPIO{g}")), &state(p), wide - 1)
+        whole(&format!("{mark} {:<6} {name:<9} ", names.pin(*g)), &state(p), wide - 1)
     };
     let mut out: Vec<String> = (0..rows).map(|r| {
         let line: String = (0..columns).filter_map(|c| shown.get(c * rows + r)).map(|p| format!("{:<wide$}", cell(p))).collect();
@@ -270,7 +274,7 @@ pub fn changes(old: &Pins, new: &Pins, names: &Names) -> Vec<String> {
         old.get(g).is_none_or(|o| about(o) != about(p) || p.moved && p.pwm.is_none())
     }).map(|(g, p)| {
         let name = names.report.label(*g).map(|n| format!(" {n}")).unwrap_or_default();
-        format!("GPIO{g}{name}: {}", state(p))
+        format!("{}{name}: {}", names.pin(*g), state(p))
     }).collect()
 }
 

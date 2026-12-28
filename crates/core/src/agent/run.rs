@@ -278,7 +278,7 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     s.stage = Some(stage);
     let (program, warnings, notes) = match built? {
         Ok(ready) => ready,
-        Err(report) => return Ok((format!("The program does not compile for the simulator, so it did not run.\n{report}\nThe simulator knows only part of the ESP32 functions and libraries, so also use build before blaming the code."), None)),
+        Err(report) => return Ok((format!("The program does not compile for the simulator, so it did not run.\n{report}\nThe simulator knows only part of the {} functions and libraries, so also use build before blaming the code.", project.board.brain()), None)),
     };
     let seconds = a["seconds"].as_f64().unwrap_or(3.);
     let (tx, rx) = mpsc::channel();
@@ -438,7 +438,7 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     }
     out.push(format!("Parts at the end:\n{}", listed(&parts, "  no part has a reading")));
     let shown = seen(s, &c);
-    out.push(format!("Pins at the end:\n{}", listed(&pins(&run, f64::MAX, &shown), "  none")));
+    out.push(format!("Pins at the end:\n{}", listed(&pins(&run, f64::MAX, &shown, project.board), "  none")));
     s.runs.push(run);
     let extra = s.runs.len().saturating_sub(KEPT_RUNS);
     s.runs.drain(..extra);
@@ -485,16 +485,16 @@ fn seen(s: &Session, c: &Circuit) -> HashSet<u8> {
     s.code().uses.iter().map(|u| u.gpio).chain(wired).collect()
 }
 
-fn pins(run: &Run, at: f64, shown: &HashSet<u8>) -> Vec<String> {
+fn pins(run: &Run, at: f64, shown: &HashSet<u8>, board: &Board) -> Vec<String> {
     let after = run.frames.partition_point(|f| f.0 <= at);
     let Some((_, now)) = run.frames.get(after.saturating_sub(1)) else { return Vec::new() };
     now.iter().filter(|(g, _)| shown.contains(g)).map(|(g, v)| {
         let all = run.frames.iter().filter_map(|f| f.1.get(g));
         let (lo, hi) = all.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-        // Thresholds of an ESP32 input.
-        let level = if *v >= 2.475 { "high" } else if *v <= 0.825 { "low" } else { "in between, as with PWM or an analog signal" };
+        let (low, high) = board.sure();
+        let level = if *v >= high { "high" } else if *v <= low { "low" } else { "in between, as with PWM or an analog signal" };
         let moved = if hi - lo > 0.05 { format!(", moved between {} and {} V", number(lo), number(hi)) } else { ", steady".into() };
-        format!("  GPIO{g}: {} V, {level}{moved}", number(*v))
+        format!("  {}: {} V, {level}{moved}", board.pin(*g), number(*v))
     }).collect()
 }
 
@@ -521,7 +521,7 @@ pub fn pin_states(s: &mut Session, a: &Value) -> Result<String> {
     }
     let end = run.frames.last().map_or(0., |f| f.0);
     Ok(format!("{} at {:.2} s. Voltages are averages over a PWM period, read about every 30 ms, so faster changes do not show; capture_signals sees those.\n{}",
-        run.name, at.min(end), listed(&pins(run, at, &seen(s, &s.circuit()?)), "No pins are in use.")))
+        run.name, at.min(end), listed(&pins(run, at, &seen(s, &s.circuit()?), s.project.board), "No pins are in use.")))
 }
 
 pub fn real_board_schema() -> Value {

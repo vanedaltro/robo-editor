@@ -294,8 +294,8 @@ impl CompletionProvider for Smart {
             let facts = facts.borrow();
             let note = |name: &str| {
                 let used = || facts.report.uses.iter().find(|u| u.name.as_deref() == Some(name));
-                match api::lookup(name) {
-                    Some(a) if !rust => Some(a.doc.to_string()),
+                match api::lookup(name, facts.board) {
+                    Some(a) if !rust => Some(a.about(facts.board)),
                     _ => used().map(|u| describe_pin(&facts, u.gpio)),
                 }
             };
@@ -649,7 +649,7 @@ mod tests {
             Some(Documentation::MarkupContent(m)) => m.value.clone(),
             _ => String::new(),
         };
-        let note = |name: &str| api::lookup(name).map(|a| a.doc.to_string());
+        let note = |name: &str| api::lookup(name, &solder_core::board::BOARDS[0]).map(|a| a.doc.to_string());
         let items = merge(vec![item("begin(")], Vec::new(), "Serial.", note);
         assert!(doc(&items[0]).starts_with("Opens the serial port.") && doc(&items[0]).ends_with("From the header."));
 

@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Told to every model, whichever way it is connected.
-pub const GUIDE: &str = "These tools work on one ESP32 project in Solder: its code, and circuit.json, a breadboard circuit that Solder draws and simulates.\n\
+pub const GUIDE: &str = "These tools work on one ESP32 or Arduino project in Solder: its code, and circuit.json, a breadboard circuit that Solder draws and simulates.\n\
 - Start with project_overview. To build a circuit: list_parts, board_pins, change_circuit with all steps in one call, then check and simulate.\n\
 - A robot with motors and sensors can drive in a world of its own: read_world, change_world, then simulate. Write down what it has to do in tests.json, run test_robot after each change, and let tune_robot find values.\n\
 - Everything runs in Solder's simulator. It runs the program at this computer's speed, so times between events are not those of a chip. You cannot touch a real board; use_real_board says what to ask the user.\n\

@@ -11,8 +11,12 @@ typedef uint16_t word;
 #define INPUT 0x01
 #define OUTPUT 0x03
 #define INPUT_PULLUP 0x05
+#if !SOLDER_AVR
 #define INPUT_PULLDOWN 0x09
+#endif
+#if SOLDER_ESP
 #define OUTPUT_OPEN_DRAIN 0x13
+#endif
 #define RISING 1
 #define FALLING 2
 #define CHANGE 3
@@ -29,6 +33,7 @@ typedef uint16_t word;
 #define LSBFIRST 0
 #define MSBFIRST 1
 #define SERIAL_8N1 0x800001c
+#if SOLDER_ESP
 #define ADC_0db 0
 #define ADC_2_5db 1
 #define ADC_6db 2
@@ -40,13 +45,19 @@ typedef uint16_t word;
 #define RTC_NOINIT_ATTR __solder_kept
 #define RTC_SLOW_ATTR __solder_kept
 #define RTC_FAST_ATTR __solder_kept
+#endif
 #define PROGMEM
 #define F(s) (s)
 #define PSTR(s) (s)
 #define pgm_read_byte(p) (*(const uint8_t *)(p))
 #define pgm_read_word(p) (*(const uint16_t *)(p))
+#ifndef F_CPU
+#define F_CPU 240000000L
+#endif
 static const uint8_t SDA = SOLDER_SDA, SCL = SOLDER_SCL;
+static const uint8_t SCK = SOLDER_SCK, MISO = SOLDER_MISO, MOSI = SOLDER_MOSI, SS = SOLDER_SS;
 
+#if SOLDER_ESP
 enum gpio_num_t : int {
   GPIO_NUM_0 = 0, GPIO_NUM_1 = 1, GPIO_NUM_2 = 2, GPIO_NUM_3 = 3, GPIO_NUM_4 = 4,
   GPIO_NUM_5 = 5, GPIO_NUM_6 = 6, GPIO_NUM_7 = 7, GPIO_NUM_8 = 8, GPIO_NUM_9 = 9,
@@ -59,6 +70,7 @@ enum gpio_num_t : int {
   GPIO_NUM_45 = 45, GPIO_NUM_46 = 46, GPIO_NUM_47 = 47, GPIO_NUM_48 = 48,
 };
 
+#endif
 #define constrain(x, lo, hi) ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
 #define sq(x) ((x) * (x))
 #define radians(d) ((d) * DEG_TO_RAD)
@@ -242,16 +254,20 @@ class Print {
   size_t println(long long v, int base = 10) { return print(v, base) + println(); }
   size_t println(unsigned long long v, int base = 10) { return print(v, base) + println(); }
   size_t println(double v, int digits = 2) { return print(v, digits) + println(); }
+#if SOLDER_ESP
   // The compiler makes print(solderFormat(...)) of this.
   size_t printf(const char *format, ...);
 
+#endif
  private:
   size_t number(long long v, int base, int how) { char b[72]; return write((const uint8_t *)b, solderNumber(b, v, base, how)); }
 };
 
 [[millis]] unsigned long millis();
 [[micros]] unsigned long micros();
+#if SOLDER_ESP
 [[clock]] int64_t esp_timer_get_time();
+#endif
 [[delay]] void delay(unsigned long ms);
 [[delay_us]] void delayMicroseconds(unsigned us);
 // Waits, unless in the handler of an interrupt.
@@ -349,20 +365,34 @@ class HardwareSerial : public Stream {
   int port;
 };
 HardwareSerial Serial(0), Serial1(1), Serial2(2);
+#if !SOLDER_ESP
+HardwareSerial Serial3(3);
+#define SerialUSB Serial
+#endif
 
 [[pin_mode]] void pinMode(int pin, int mode);
 [[digital_write]] void digitalWrite(int pin, int value);
 [[digital_read]] int digitalRead(int pin);
 [[analog_read]] int analogRead(int pin);
+#if SOLDER_ESP
 [[analog_volts]] uint32_t analogReadMilliVolts(int pin);
+#endif
+#if !SOLDER_AVR
 [[analog_bits]] void analogReadResolution(int bits);
+#endif
+#if SOLDER_ESP
 inline void analogSetAttenuation(int) {}
 inline void analogSetPinAttenuation(int, int) {}
+#endif
 [[analog_write]] void analogWrite(int pin, int value);
+#if !SOLDER_AVR
 [[pwm_bits]] void analogWriteResolution(int bits);
+#endif
+#if SOLDER_ESP
 [[pwm_hz]] void analogWriteFrequency(int hz);
 [[dac_write]] void dacWrite(int pin, int value);
 [[touch_read]] int touchRead(int pin);
+#endif
 [[pulse_in]] unsigned long pulseIn(int pin, int state, unsigned long timeout = 1000000);
 inline unsigned long pulseInLong(int pin, int state, unsigned long timeout = 1000000) { return pulseIn(pin, state, timeout); }
 [[tone]] void tone(int pin, unsigned hz, unsigned long ms = 0);
@@ -371,12 +401,15 @@ inline void noTone(int pin) { tone(pin, 0, 0); }
 [[strip]] void solderShow(int pin, const uint8_t *data, int n);
 // Tells Solder which state a drawn state machine is in.
 [[machine]] void solderMachine(const char *name, int state);
+#if SOLDER_ESP
 inline void neopixelWrite(int pin, int r, int g, int b) {
   uint8_t grb[] = {(uint8_t)g, (uint8_t)r, (uint8_t)b};
   solderShow(pin, grb, 3);
 }
 inline void rgbLedWrite(int pin, int r, int g, int b) { neopixelWrite(pin, r, g, b); }
 
+#endif
+#if SOLDER_ESP
 [[ledc_attach]] bool ledcAttach(int pin, uint32_t hz, int bits);
 [[ledc_setup]] double ledcSetup(int channel, double hz, int bits);
 [[ledc_attach_pin]] void ledcAttachPin(int pin, int channel);
@@ -386,6 +419,14 @@ inline void ledcDetach(int pin) { ledcDetachPin(pin); }
 [[ledc_read]] uint32_t ledcRead(int pinOrChannel);
 [[ledc_tone]] uint32_t ledcWriteTone(int pinOrChannel, uint32_t hz);
 inline bool ledcAttachChannel(int pin, uint32_t hz, int bits, int) { return ledcAttach(pin, hz, bits); }
+
+#endif
+// PWM on any pin, for libraries that make it with a timer.
+[[ledc_attach]] void solderPwm(int pin, uint32_t hz, int bits);
+[[ledc_write]] void solderDuty(int pin, uint32_t duty);
+// What the sketch last wrote to a pin, also to an input.
+[[latch]] int solderLatch(int pin);
+[[is_output]] int solderIsOutput(int pin);
 
 inline void shiftOut(int data, int clock, int order, int value) {
   for (int i = 0; i < 8; i++) {
@@ -411,11 +452,22 @@ inline long map(long x, long inMin, long inMax, long outMin, long outMax) {
 inline long random(long max) { return random(0, max); }
 [[seed]] void randomSeed(unsigned long seed);
 
+#if SOLDER_AVR
+inline int digitalPinToInterrupt(int pin) {
+  static const int8_t all[] = {SOLDER_INTERRUPTS};
+  for (int i = 0; i < (int)sizeof(all); i++) if (all[i] == pin) return i;
+  return -1;
+}
+#else
 #define digitalPinToInterrupt(p) (p)
+#endif
 [[attach]] void attachInterrupt(int pin, void (*handler)(), int mode);
+#if SOLDER_ESP
 [[attach_arg]] void attachInterruptArg(int pin, void (*handler)(void *), void *arg, int mode);
+#endif
 [[detach]] void detachInterrupt(int pin);
 
+#if SOLDER_ESP
 // FreeRTOS: tasks take turns, switching whenever one waits, or after a millisecond.
 struct SolderTask { unsigned given; };
 typedef void *TaskHandle_t;
@@ -551,6 +603,8 @@ inline uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks) {
   return n;
 }
 
+#endif
+#if SOLDER_ESP
 [[restart]] void solderRestart();
 struct EspClass {
   void restart() { solderRestart(); }
@@ -572,3 +626,65 @@ inline void solderSleep() { solderSleepAs(solderPlan); }
 inline int solderCause() { return solderWoke(0); }
 inline uint64_t solderWakers() { return solderWoke(1); }
 #include "esp_sleep.h"
+#endif
+
+#if SOLDER_ANALOGS
+const uint8_t A0 = SOLDER_A0, A1 = SOLDER_A0 + 1, A2 = SOLDER_A0 + 2, A3 = SOLDER_A0 + 3, A4 = SOLDER_A0 + 4, A5 = SOLDER_A0 + 5;
+#if SOLDER_ANALOGS > 6
+const uint8_t A6 = SOLDER_A0 + 6, A7 = SOLDER_A0 + 7;
+#endif
+#if SOLDER_ANALOGS > 8
+const uint8_t A8 = SOLDER_A0 + 8, A9 = SOLDER_A0 + 9, A10 = SOLDER_A0 + 10, A11 = SOLDER_A0 + 11;
+#endif
+#if SOLDER_ANALOGS > 12
+const uint8_t A12 = SOLDER_A0 + 12, A13 = SOLDER_A0 + 13, A14 = SOLDER_A0 + 14, A15 = SOLDER_A0 + 15;
+#endif
+#endif
+#if defined(ARDUINO_SAM_DUE)
+#define DAC0 66
+#define DAC1 67
+#elif defined(ARDUINO_ARCH_RENESAS)
+#define DAC 14
+#elif defined(ARDUINO_ARCH_SAMD)
+#define DAC0 14
+#endif
+#if defined(ARDUINO_ARCH_RENESAS) || defined(ARDUINO_NANO_ESP32)
+#define D0 0
+#define D1 1
+#define D2 2
+#define D3 3
+#define D4 4
+#define D5 5
+#define D6 6
+#define D7 7
+#define D8 8
+#define D9 9
+#define D10 10
+#define D11 11
+#define D12 12
+#define D13 13
+#endif
+
+#if !SOLDER_ESP
+// The voltage that analogRead() answers its highest number for, here in millivolts.
+[[reference]] void analogReference(int millivolts);
+#define NUM_DIGITAL_PINS SOLDER_PINS
+#define NUM_ANALOG_INPUTS SOLDER_ANALOGS
+#if SOLDER_AVR
+#define DEFAULT SOLDER_MV
+#define INTERNAL 1100
+#define INTERNAL1V1 1100
+#define INTERNAL2V56 2560
+#define EXTERNAL 0
+#define _BV(b) (1 << (b))
+#define cli() noInterrupts()
+#define sei() interrupts()
+#include "ports.h"
+#else
+#define AR_DEFAULT SOLDER_MV
+#define AR_EXTERNAL 0
+#if defined(ARDUINO_ARCH_RENESAS)
+#define AR_INTERNAL 1500
+#endif
+#endif
+#endif

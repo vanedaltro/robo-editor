@@ -884,12 +884,12 @@ impl Workspace {
         Some(match p {
             Point::Level(g) => match self.facts.borrow().report.label(g) {
                 Some(name) => format!("{name} ({g})"),
-                None => format!("GPIO{g}"),
+                None => board.pin(g),
             },
             Point::Volts(end) => {
                 let part = self.bench.circuit.part(end.part)?;
                 match (part.kind, board_pad(board, end.terminal)) {
-                    (Kind::Board, Some(Pad::Io(g))) => format!("GPIO{g} volts"),
+                    (Kind::Board, Some(Pad::Io(g))) => format!("{} volts", board.pin(g)),
                     _ => format!("{} {}", part.kind.spec().name, part.terminal_name(end.terminal, board)),
                 }
             }

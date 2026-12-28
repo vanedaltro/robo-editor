@@ -287,7 +287,7 @@ pub fn overview(s: &mut Session, _: &Value) -> Result<String> {
     let pins: Vec<String> = used.iter().map(|g| {
         let mut roles: Vec<&str> = code.uses.iter().filter(|u| u.gpio == *g).map(|u| u.role.label()).collect();
         roles.dedup();
-        format!("GPIO{g} {} ({})", code.label(*g).unwrap_or_default(), roles.join(", "))
+        format!("{} {} ({})", p.board.pin(*g), code.label(*g).unwrap_or_default(), roles.join(", "))
     }).collect();
     let tuned: Vec<String> = s.sources().iter().flat_map(|(path, text)| tune::find(path, text))
         .map(|t| format!("{} = {} ({}..{})", t.name, t.format(t.value), t.min, t.max)).collect();

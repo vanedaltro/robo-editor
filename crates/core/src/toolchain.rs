@@ -137,8 +137,13 @@ pub fn steps(project: &Project, board: &Board, action: Action, port: Option<&str
             vec![step(&pio, &args)]
         }
         Kind::Arduino => {
-            let cli = require("arduino-cli", &["arduino-cli"], &[".local/bin", "bin"],
-                "Get it from arduino.github.io/arduino-cli, then run: arduino-cli core install esp32:esp32")?;
+            let cli = require("arduino-cli", &["arduino-cli"], &[".local/bin", "bin"], match board.core() {
+                "arduino:avr" => "Get it from arduino.github.io/arduino-cli, then run: arduino-cli core install arduino:avr",
+                "arduino:renesas_uno" => "Get it from arduino.github.io/arduino-cli, then run: arduino-cli core install arduino:renesas_uno",
+                "arduino:sam" => "Get it from arduino.github.io/arduino-cli, then run: arduino-cli core install arduino:sam",
+                "arduino:samd" => "Get it from arduino.github.io/arduino-cli, then run: arduino-cli core install arduino:samd",
+                _ => "Get it from arduino.github.io/arduino-cli, then run: arduino-cli core install esp32:esp32",
+            })?;
             let mut args = vec!["compile", "--fqbn", board.fqbn];
             match action {
                 Action::Build => {}
@@ -185,7 +190,7 @@ pub fn steps(project: &Project, board: &Board, action: Action, port: Option<&str
             steps
         }
         // The apps say `Kind::no_program` before they come here.
-        Kind::Hardware => return Err(Missing { tool: "A build tool for circuit files", install: "Open an ESP32 project to build a program." }),
+        Kind::Hardware => return Err(Missing { tool: "A build tool for circuit files", install: "Open a project with a program to build a program." }),
     })
 }
 

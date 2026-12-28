@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Solder
-Comment=ESP32 IDE that simulates your code and circuit together
+Comment=ESP32 and Arduino IDE that simulates your code and circuit together
 Exec=solder %f
 Icon=solder
 Terminal=false

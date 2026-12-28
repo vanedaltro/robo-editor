@@ -75,7 +75,7 @@ impl Workspace {
         self.session.real_epoch += 1;
         let epoch = self.session.real_epoch;
         let (tx, mut rx) = unbounded();
-        self.session.real = Some(Link::open(&port, self.session.baud, move |e| drop(tx.unbounded_send((Instant::now(), e)))));
+        self.session.real = Some(Link::open(&port, self.session.baud, self.board().is_arduino(), move |e| drop(tx.unbounded_send((Instant::now(), e)))));
         self.arena.update(cx, |a, cx| {
             a.real = None;
             a.listens = true;

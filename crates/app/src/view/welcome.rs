@@ -46,7 +46,8 @@ impl Workspace {
             .dropdown_menu(move |menu, _, _| {
                 BOARDS.iter().fold(menu, |menu, b| {
                     let weak = weak.clone();
-                    menu.item(PopupMenuItem::new(b.name).checked(b.id == board.id).on_click(move |_, _, cx| {
+                    // The ESP32 boards, a line, then those by Arduino.
+                        menu.when(b.id == "arduino-uno", |m| m.separator()).item(PopupMenuItem::new(b.name).checked(b.id == board.id).on_click(move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.welcome.board = b;
                             cx.notify();

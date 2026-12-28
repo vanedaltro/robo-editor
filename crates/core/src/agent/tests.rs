@@ -208,7 +208,7 @@ fn parts_do_not_land_on_each_other_and_a_failed_step_changes_nothing() {
         (json!([{"do": "add", "kind": "button", "at": "a18"}]), "Leg 1 would go where resistor"),
         (json!([{"do": "add", "kind": "resistor", "at": "a28"}]), "would miss the holes"),
         (json!([{"do": "add", "kind": "led", "at": "c25", "turns": 1}]), "share one strip"),
-        (json!([{"do": "add", "kind": "led", "at": "e5"}]), "under the ESP32 board"),
+        (json!([{"do": "add", "kind": "led", "at": "e5"}]), "under the board"),
         (json!([{"do": "wire", "from": "a18", "to": "a30"}]), "a18 is taken by resistor"),
         (json!([{"do": "add", "kind": "led"}, {"do": "add", "kind": "lamp"}]), "Step 2 (add) failed, so nothing was changed"),
         (json!([{"do": "wire", "from": "led.A", "to": "board.GPIO4"}]), "no part called led"),

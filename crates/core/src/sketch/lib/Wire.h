@@ -1,8 +1,13 @@
-// I2C as the ESP32 Arduino core does it. The circuit decides which chips hear these pins.
+// I2C as the Arduino cores do it. The circuit decides which chips hear these pins.
 #pragma once
 #include "Arduino.h"
 
+#if SOLDER_ESP
 #define I2C_BUFFER_LENGTH 128
+#else
+#define I2C_BUFFER_LENGTH SOLDER_WIRE
+#define BUFFER_LENGTH SOLDER_WIRE
+#endif
 
 // One transaction. Returns what endTransmission returns.
 [[bus]] int solderBus(int sda, int scl, int address, const uint8_t *data, unsigned n, uint8_t *back, unsigned want, unsigned hz);
@@ -72,7 +77,7 @@ class TwoWire : public Stream {
     static bool told = false;
     if (room < n && !told) {
       told = true;
-      Serial.printf("Solder: Wire holds %u bytes per transmission, so the rest was lost, as on a real board. Send it in parts.\n", I2C_BUFFER_LENGTH);
+      Serial.print("Solder: Wire holds " + String((int)I2C_BUFFER_LENGTH) + " bytes per transmission, so the rest was lost, as on a real board. Send it in parts.\n");
     }
     return room;
   }

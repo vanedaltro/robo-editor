@@ -173,7 +173,7 @@ fn owns(chosen: Option<&str>, known: &[String], port: &str) -> bool {
 fn refuse_instrument(port: &str, robot: Option<&str>) -> Option<String> {
     let robot = robot.filter(|r| serial::is_real(r))?;
     same_port(robot, port).then(|| format!(
-        "{port} is set as your robot board. If it really is the second ESP32, choose the robot's own port in the menu at the top first, or Simulated ESP32 if the robot is not connected."))
+        "{port} is set as your robot board. If it really is the second ESP32, choose the robot's own port in the menu at the top first, or Simulated board if the robot is not connected."))
 }
 
 /// Why `port` cannot be the robot.

@@ -34,7 +34,7 @@ natives! {
     string_starts string_ends string_equals string_compare string_equals_loose string_lower string_upper string_remove string_trim string_replace_char
     string_replace string_add string_add_text string_add_char string_equals_text string_set string_join
     millis micros clock delay delay_us idle handling serial_write serial_available serial_peek serial_read serial_wait
-    pin_mode digital_write digital_read analog_read analog_volts analog_bits analog_write pwm_bits pwm_hz dac_write touch_read pulse_in tone strip machine
+    latch is_output reference pin_mode digital_write digital_read analog_read analog_volts analog_bits analog_write pwm_bits pwm_hz dac_write touch_read pulse_in tone strip machine
     ledc_attach ledc_setup ledc_attach_pin ledc_detach ledc_write ledc_read ledc_tone attach attach_arg detach
     task_start task_delete task_current restart sleep woke bus letter inset paint
     part_next part_done part_span part_volts part_get part_set part_take part_give
@@ -535,6 +535,17 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
                 a[0] = if n == Native::touch_read { 60 } else { 0 };
                 return Ok(Next);
             };
+            // These may count otherwise than pins do.
+            let number = pin as u8;
+            let meant = match n {
+                Native::analog_read => v.hw.board.analog_pin(number),
+                Native::attach if !v.hw.board.chip.is_esp() => v.hw.board.interrupt_pin(number),
+                _ => Some(number),
+            };
+            let Some(pin) = meant.map(usize::from) else {
+                a[0] = 0;
+                return Ok(Next);
+            };
             if !v.handling && v.hw.first_look(pin) {
                 v.held = true;
                 t.wait = Wait::Readings;
@@ -545,7 +556,10 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             match n {
                 Native::digital_read => a[0] = state.read() as u64,
                 Native::analog_volts => a[0] = mv as u64,
-                Native::analog_read => a[0] = (mv * ((1 << v.hw.analog_bits) - 1) / 3300) as u64,
+                Native::analog_read => a[0] = {
+                    let top = (1i64 << v.hw.analog_bits) - 1;
+                    if v.hw.board.chip.is_esp() { mv * top / 3300 } else { (mv * (top + 1) / v.hw.reference.max(1)).min(top) }
+                } as u64,
                 Native::touch_read => a[0] = if mv < 500 && state.sensed { 10 } else { 60 },
                 Native::pulse_in => return pulse(v, t, pin, a),
                 _ => {
@@ -561,11 +575,15 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             v.debt += if n == Native::digital_read { 100 } else { 20_000 };
         }
         Native::detach => {
-            if let Some(pin) = pin {
+            let meant = pin.and_then(|p| if v.hw.board.chip.is_esp() { Some(p) } else { v.hw.board.interrupt_pin(p as u8).map(usize::from) });
+            if let Some(pin) = meant {
                 v.hw.pins[pin].handler = None;
                 v.hw.raised &= !(1 << pin);
             }
         }
+        Native::latch => a[0] = pin.map_or(0, |p| v.hw.pins[p].latch() as u64),
+        Native::is_output => a[0] = pin.map_or(0, |p| v.hw.pins[p].is_output() as u64),
+        Native::reference => v.hw.reference = i64::from(a[0] as i32),
         Native::analog_bits => v.hw.analog_bits = (a[0] as i32).clamp(9, 16),
         Native::pwm_bits => v.hw.pwm_bits = (a[0] as i32).clamp(1, 20),
         Native::pwm_hz => v.hw.pwm_hz = a[0] as i32,
@@ -573,10 +591,24 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             if let Some(pin) = pin {
                 let (bits, hz) = (v.hw.pwm_bits, v.hw.pwm_hz);
                 let top = (1i64 << bits) - 1;
-                let value = (a[1] as i64).clamp(0, top);
+                let value = i64::from(a[1] as i32).clamp(0, top);
+                let board = v.hw.board;
+                if board.dac(pin as u8) && !board.chip.is_esp() {
+                    let (low, high) = board.dac_volts();
+                    v.hw.dac(pin, low + (high - low) * value as f64 / top as f64, now);
+                    v.debt += 1000;
+                    return Ok(Next);
+                }
+                let hz = if board.chip.is_esp() { f64::from(hz) } else { board.pwm_hz(pin as u8).unwrap_or(0.) };
+                if hz == 0. {
+                    v.hw.mode(pin, 3, now);
+                    v.hw.write(pin, value > top / 2, now);
+                    v.debt += 1000;
+                    return Ok(Next);
+                }
                 v.hw.pins[pin].channel = None;
                 // The highest value means always on.
-                v.hw.drive(pin, if value == top { top + 1 } else { value } as u32, f64::from(hz), bits, now);
+                v.hw.drive(pin, if value == top { top + 1 } else { value } as u32, hz, bits, now);
             }
             v.debt += 1000;
         }
@@ -602,6 +634,11 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
             }
             // 1.25 µs for each bit.
             v.debt += 10_000 * i64::from(n);
+        }
+        Native::tone if !v.hw.board.chip.is_esp() => {
+            if let Some(pin) = pin {
+                v.hw.tone_now(pin, p(1), i64::from(p(2)) * 1_000_000, now);
+            }
         }
         Native::tone => {
             if let Some(pin) = pin

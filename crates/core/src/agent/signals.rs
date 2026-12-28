@@ -52,10 +52,10 @@ pub fn capture(s: &mut Session, a: &Value, context: &Context) -> Result<String> 
     }
     let mut points = Vec::new();
     for n in &names {
-        let gpio = n.strip_prefix("GPIO").and_then(|g| g.parse::<u8>().ok());
+        let gpio = n.strip_prefix("GPIO").and_then(|g| g.parse::<u8>().ok()).or_else(|| board.pin_named(n).filter(|_| board.is_arduino()));
         points.push(match gpio {
             Some(g) if board.has_pad(g) => Point::Level(g),
-            Some(g) => bail!("GPIO{g} is not on the pins of {}. board_pins lists them.", board.name),
+            Some(g) => bail!("{} is not on the pins of {}. board_pins lists them.", board.pin(g), board.name),
             None => {
                 let e: End = circuit::find_end(&c, board, n)?;
                 Point::Volts(e)
@@ -234,7 +234,7 @@ pub fn read(s: &mut Session, a: &Value) -> Result<String> {
     decode(k, &a["decode"], from, to, zero)
 }
 
-/// A channel by name. Voltages are read as levels, halfway for 3.3 V.
+/// A channel by name. Voltages are read as levels, halfway for 3.3 V, which does for 5 V too.
 fn line(k: &Kept, d: &Value, role: &str) -> Result<Digital> {
     let name = d[role].as_str().with_context(|| format!("{role} is needed for this protocol."))?;
     let c = &k.channels;

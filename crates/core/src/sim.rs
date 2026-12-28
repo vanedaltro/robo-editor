@@ -14,7 +14,7 @@ mod net_tests;
 #[cfg(test)]
 mod runtime_tests;
 
-use crate::board::{Board, Chip, Led};
+use crate::board::{Board, Chip};
 use crate::capture::Capture;
 use crate::circuit::Circuit;
 use crate::diagnostics::strip_ansi;
@@ -57,7 +57,10 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("EEPROM.h", include_str!("../sim/EEPROM.h")),
     ("Ticker.h", include_str!("../sim/Ticker.h")),
     ("binary.h", include_str!("../sim/binary.h")),
-    ("pgmspace.h", include_str!("../sim/pgmspace.h")),
+    ("pgmspace.h", include_str!("../sim/pgmspace.h")), ("avr/pgmspace.h", "#pragma once\n#include \"../pgmspace.h\"\n"),
+    ("ports.h", include_str!("../sim/ports.h")), ("avr/io.h", ARDUINO), ("avr/interrupt.h", ARDUINO),
+    ("util/delay.h", "#pragma once\n#include <Arduino.h>\n#define _delay_ms(ms) delayMicroseconds((unsigned)((ms) * 1000.0))\n#define _delay_us(us) delayMicroseconds((unsigned)(us))\n"),
+    ("WiFiS3.h", WIFI), ("WiFiSSLClient.h", WIFI),
     ("esp_err.h", include_str!("../sim/esp_err.h")),
     ("esp_idf_version.h", include_str!("../sim/esp_idf_version.h")),
     ("esp_timer.h", include_str!("../sim/esp_timer.h")),
@@ -79,6 +82,8 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("soc/gpio_reg.h", ARDUINO), ("soc/gpio_struct.h", ARDUINO), ("soc/soc.h", ARDUINO), ("rom/ets_sys.h", ARDUINO),
     // Solder's own versions of libraries, which the real ones replace.
     ("libraries/ESP32Servo.h", include_str!("../sim/libraries/ESP32Servo.h")),
+    ("libraries/Servo.h", include_str!("../sim/libraries/Servo.h")),
+    ("libraries/SoftwareSerial.h", include_str!("../sim/libraries/SoftwareSerial.h")),
     ("libraries/Adafruit_GFX.h", include_str!("../sim/libraries/Adafruit_GFX.h")),
     ("libraries/Adafruit_SSD1306.h", include_str!("../sim/libraries/Adafruit_SSD1306.h")),
     ("libraries/Adafruit_Sensor.h", include_str!("../sim/libraries/Adafruit_Sensor.h")),
@@ -152,14 +157,41 @@ pub type Program = PathBuf;
 
 /// What the simulator's headers need to know about the board.
 pub(crate) fn board_flags(board: &Board) -> Vec<String> {
-    let (sda, scl) = board.default_i2c();
-    let ports = if board.chip == Chip::Esp32C3 { 1 } else { 2 };
-    let [sck, miso, mosi, ss] = board.default_spi();
-    let pixel = if let Led::Rgb(gpio) = board.led { gpio as i32 } else { -1 };
-    let mut flags = vec![format!("-DCONFIG_IDF_TARGET_{}=1", board.chip.slug().to_uppercase()), format!("-DCONFIG_IDF_TARGET=\"{}\"", board.chip.slug())];
-    let numbers = [("SDA", sda as i32), ("SCL", scl as i32), ("I2C_PORTS", ports), ("SCK", sck as i32), ("MISO", miso as i32), ("MOSI", mosi as i32), ("SS", ss as i32), ("PIXEL", pixel)];
-    flags.extend(numbers.iter().map(|(name, n)| format!("-DSOLDER_{name}={n}")));
+    let mut flags: Vec<String> = board.defines().iter().map(|(name, value)| format!("-D{name}={value}")).collect();
+    if board.chip.is_esp() {
+        flags.push(format!("-DCONFIG_IDF_TARGET=\"{}\"", board.chip.slug()));
+    }
     flags
+}
+
+pub(crate) const ABSENT: &str = "absent";
+
+/// Solder's headers that this board has no use for.
+fn absent(board: &Board) -> impl Iterator<Item = &'static str> {
+    const EVERYWHERE: &[&str] = &["Arduino.h", "Wire.h", "SPI.h", "binary.h", "pgmspace.h", "avr/pgmspace.h", "Print.h", "Printable.h", "Stream.h", "WString.h", "HardwareSerial.h", "pins_arduino.h", "wiring_private.h", "ports.h", "net.h"];
+    const NET: &[&str] = &["IPAddress.h", "Client.h", "Server.h", "Udp.h", "WiFi.h", "WiFiClient.h", "WiFiServer.h", "WiFiUdp.h", "WiFiS3.h", "WiFiSSLClient.h", "Network.h"];
+    let (esp, avr) = (board.chip.is_esp(), board.is_avr());
+    let (wifi, eeprom) = (board.has_wifi(), !matches!(board.chip, Chip::Sam3x8e | Chip::Samd21));
+    FILES.iter().map(|f| f.0).filter(move |n| n.ends_with(".h") && !n.starts_with("libraries/")).filter(move |n| match *n {
+        "WiFiS3.h" | "WiFiSSLClient.h" => esp || !wifi,
+        "avr/io.h" | "avr/interrupt.h" | "util/delay.h" => !avr,
+        "EEPROM.h" => !eeprom,
+        n if NET.contains(&n) => !wifi,
+        n => !esp && !EVERYWHERE.contains(&n),
+    })
+}
+
+/// Puts an explanation where a sketch looks for a header that its board does not have.
+pub(crate) fn write_absent(dir: &Path, board: &Board) -> Result<()> {
+    let dir = dir.join(ABSENT);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    for name in absent(board) {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap_or(&dir))?;
+        std::fs::write(&path, format!("#error \"{name} is not for the {}. Its libraries do not have it.\"\n", board.name))?;
+    }
+    Ok(())
 }
 
 /// The files that a build looks at, with their paths inside the project.
@@ -176,14 +208,16 @@ fn prepare(project: &Project, compiler: &Path, outside: bool) -> Result<Plan> {
     std::fs::create_dir_all(&dir)?;
     std::fs::write(project.root.join(".solder/.gitignore"), "*\n")?;
     write_files(&dir)?;
+    write_absent(&dir, project.board)?;
     let program = dir.join(if cfg!(windows) { "sketch.exe" } else { "sketch" });
-    let mut args: Vec<String> = ["-std=gnu++17", "-O1", "-g", "-Wall", "-Wno-unused", "-pthread", "-fdiagnostics-color=never",
-        "-DESP32", "-DARDUINO=10819", "-DARDUINO_ARCH_ESP32"].map(Into::into).to_vec();
+    let mut args: Vec<String> = ["-std=gnu++17", "-O1", "-g", "-Wall", "-Wno-unused", "-pthread", "-fdiagnostics-color=never"].map(Into::into).to_vec();
     // Older versions of clang remove `while (true) {}` and run into whatever follows.
     if cfg!(target_os = "macos") || compiler.file_name().is_some_and(|n| n.to_string_lossy().contains("clang")) {
         args.push("-fno-finite-loops".into());
     }
     args.extend(board_flags(project.board));
+    // Before Solder's other headers, so that a sketch learns what its board does not have.
+    args.push(format!("-I.solder/sim/{ABSENT}"));
     let code = code(project);
     let found = libraries::find(project, &code, compiler, &args, FILES, outside)?;
     args.push("-I.solder/sim".into());
@@ -502,7 +536,7 @@ impl Simulation {
         new.set_span(capture.span());
         for p in &points {
             match p {
-                Point::Level(gpio) => new.add_digital(format!("GPIO{gpio}")),
+                Point::Level(gpio) => new.add_digital(circuit.as_ref().map_or_else(|| format!("GPIO{gpio}"), |(_, board)| board.pin(*gpio))),
                 Point::Volts(end) => new.add_analog(name(end).unwrap_or_else(|| "Voltage".into())),
             };
         }
@@ -548,8 +582,8 @@ impl Drop for Guard {
 }
 
 /// The level that a pin reads, by the same thresholds as in the sketch's runtime.
-fn reads_high(volts: f64, before: Option<bool>) -> bool {
-    if volts > 2. { true } else if volts < 1. { false } else { before.unwrap_or(false) }
+fn reads_high(volts: f64, (low, high): (f64, f64), before: Option<bool>) -> bool {
+    if volts > high { true } else if volts < low { false } else { before.unwrap_or(false) }
 }
 
 /// What the sketch does with its pins.
@@ -580,11 +614,11 @@ struct Pins {
 
 impl Pins {
     /// Gives the circuit what was sent to LEDs. Returns what the user should know.
-    fn shine(&mut self, world: &mut dyn Engine) -> Option<String> {
+    fn shine(&mut self, world: &mut dyn Engine, board: &Board) -> Option<String> {
         let mut lost = None;
         for (g, data) in self.lights.drain(..) {
             if !world.light(g, &data) && self.unlit.insert(g) {
-                lost = Some(format!("Solder: the sketch sends colours to GPIO{g}, but no LED strip is there. Add one and wire its DIN to that pin."));
+                lost = Some(format!("Solder: the sketch sends colours to {}, but no LED strip is there. Add one and wire its DIN to that pin.", board.pin(g)));
             }
         }
         lost
@@ -643,7 +677,11 @@ fn ended(child: &mut Child, held: bool) -> std::io::Result<Option<std::process::
 
 #[allow(clippy::too_many_arguments)]
 fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder: &mut Recorder, shared: &Mutex<Shared>, stop: &AtomicBool, tether: Option<&Tether>, woke: Option<(Cause, u64)>, on_event: &Arc<impl Fn(Event) + Send + Sync + 'static>) -> std::io::Result<Exit> {
-    bus.lock().unwrap().restart();
+    let (board, reads) = {
+        let mut bus = bus.lock().unwrap();
+        bus.restart();
+        (bus.board, bus.board.reads())
+    };
     world.set_sleep(Sleep::Awake);
     // The parts have power before the sketch starts, or its first words on the bus go unheard.
     bus.lock().unwrap().follow(&mut world.step(&BTreeMap::new(), TICK.as_secs_f64()).0, TICK.as_secs_f64());
@@ -743,7 +781,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             if std::mem::replace(&mut known, pins.modes) != pins.modes {
                 out += &format!("\x01K {known}\n");
             }
-            if let Some(why) = pins.shine(world) {
+            if let Some(why) = pins.shine(world, board) {
                 on_event(Event::Line(why));
             }
             world.set_sleep(pins.nap.as_ref().map_or(Sleep::Awake, Nap::sleep));
@@ -769,7 +807,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         }
         for (g, v) in sensed.gpio.iter().map(|(g, v)| (*g, *v)).filter(|(g, _)| !waving(*g)) {
             let old = levels.get(&g).copied();
-            let level = reads_high(v, old);
+            let level = reads_high(v, reads, old);
             levels.insert(g, level);
             if old.is_some_and(|old| old != level) {
                 moved.push(g);
@@ -863,7 +901,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             }
             // Shows what the last lines did to the pins, though no time passes: a microsecond.
             let mut pins = shared_pins.lock().unwrap();
-            pins.shine(world);
+            pins.shine(world, board);
             let (mut frame, sensed) = world.step(&pins.held, 1e-6);
             {
                 let mut bus = bus.lock().unwrap();

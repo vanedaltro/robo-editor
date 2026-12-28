@@ -1,5 +1,6 @@
 //! Step debugging: breakpoints in the editor and the session with the board.
 
+use solder_core::board::PinSet;
 use crate::log::Tone;
 use crate::session::{Connection, Next, Task};
 use crate::workspace::{BottomTab, Tab, Workspace};
@@ -123,7 +124,7 @@ pub struct Debugger {
     /// The values whose parts are shown.
     open: Vec<String>,
     /// The GPIOs that stop a simulated sketch when it changes them, a bit for each.
-    pub pins: u64,
+    pub pins: PinSet,
     pub pin_input: Entity<InputState>,
     /// Who waits for the value of an expression.
     asked: Vec<(String, oneshot::Sender<Result<String, String>>)>,
@@ -144,7 +145,7 @@ impl Debugger {
                 this.add_watch(window, cx);
             }
         });
-        let pin_input = cx.new(|cx| InputState::new(window, cx).placeholder("A GPIO, such as 4"));
+        let pin_input = cx.new(|cx| InputState::new(window, cx).placeholder("A pin, such as 4"));
         let submit_pin = cx.subscribe_in(&pin_input, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.add_pins(window, cx);
@@ -857,9 +858,9 @@ impl Workspace {
     }
 
     pub fn add_pins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chip) = self.project.as_ref().map(|p| p.board.chip) else { return };
+        let Some(board) = self.project.as_ref().map(|p| p.board) else { return };
         let input = self.debug.pin_input.clone();
-        match debug::pins(&input.read(cx).value(), chip) {
+        match debug::pins(&input.read(cx).value(), board) {
             Ok(pins) => {
                 input.update(cx, |i, cx| i.set_value("", window, cx));
                 self.set_pins(self.debug.pins | pins, cx);
@@ -868,7 +869,7 @@ impl Workspace {
         }
     }
 
-    pub fn set_pins(&mut self, pins: u64, cx: &mut Context<Self>) {
+    pub fn set_pins(&mut self, pins: PinSet, cx: &mut Context<Self>) {
         self.debug.pins = pins;
         if self.debug.simulated {
             self.debug.send(Command::Pins(pins));

@@ -1,11 +1,16 @@
-// I2C as the ESP32 Arduino core does it. Solder plays the chips on the bus and
+// I2C as the Arduino cores do it. Solder plays the chips on the bus and
 // decides from the circuit which of them hear these pins.
 #pragma once
 #include <vector>
 
 #include "Arduino.h"
 
+#if SOLDER_ESP
 #define I2C_BUFFER_LENGTH 128
+#else
+#define I2C_BUFFER_LENGTH SOLDER_WIRE
+#define BUFFER_LENGTH SOLDER_WIRE
+#endif
 
 // One transaction, in runtime.cpp. Returns what endTransmission returns.
 int solderBus(int sda, int scl, int address, const std::vector<uint8_t> &data, std::vector<uint8_t> &back, size_t want, uint32_t hz);
@@ -14,6 +19,10 @@ class TwoWire : public Stream {
  public:
   explicit TwoWire(int port) : sda(port ? -1 : SDA), scl(port ? -1 : SCL) {}
   bool begin() { return begin(-1, -1); }
+#if !SOLDER_ESP
+ private:
+  // The pins are fixed on this board.
+#endif
   bool begin(int sdaPin, int sclPin, uint32_t hz = 0) {
     // As on the chip, a running bus keeps its pins until end().
     if (started) return true;
@@ -25,8 +34,11 @@ class TwoWire : public Stream {
     pinMode(scl, INPUT_PULLUP);
     return started = true;
   }
+#if !SOLDER_ESP
+ public:
+#endif
   template <class T> bool begin(T) {
-    static_assert(sizeof(T) == 0, "Solder simulates the ESP32 as I2C master only. For a master, use begin() or begin(sda, scl).");
+    static_assert(sizeof(T) == 0, "Solder simulates the board as I2C master only. For a master, use begin() without an address.");
     return false;
   }
   bool setPins(int sdaPin, int sclPin) {
@@ -81,7 +93,7 @@ class TwoWire : public Stream {
     static bool told = false;
     if (room < n && !told) {
       told = true;
-      Serial.printf("Solder: Wire holds %u bytes per transmission, so the rest was lost, as on a real board. Send it in parts.\n", (unsigned)limit);
+      Serial.print("Solder: Wire holds " + String((unsigned)limit) + " bytes per transmission, so the rest was lost, as on a real board. Send it in parts.\n");
     }
     return room;
   }

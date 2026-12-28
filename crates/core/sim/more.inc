@@ -96,15 +96,15 @@ EEPROMClass EEPROM;
 
 // ---- Pulses ----
 
-static uint64_t sending = 0;
-static uint32_t pulseHz[64];
+static PinSet sending = 0;
+static uint32_t pulseHz[PINS];
 bool rmtInit(int pin, rmt_ch_dir_t way, rmt_reserve_memsize_t, uint32_t hz) {
   if (!valid(pin) || way != RMT_TX_MODE || !hz) return false;
   Call c;
-  sending |= 1ull << pin, pulseHz[pin] = hz;
+  sending |= one(pin), pulseHz[pin] = hz;
   return true;
 }
-bool rmtDeinit(int pin) { Call c; if (valid(pin)) sending &= ~(1ull << pin); return true; }
+bool rmtDeinit(int pin) { Call c; if (valid(pin)) sending &= ~one(pin); return true; }
 bool rmtTransmitCompleted(int) { return true; }
 peripheral_bus_type_t perimanGetPinBusType(uint8_t pin) { return valid(pin) && sending >> pin & 1 ? ESP32_BUS_TYPE_RMT_TX : ESP32_BUS_TYPE_INIT; }
 

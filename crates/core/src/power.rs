@@ -36,18 +36,36 @@ pub fn chip(chip: Chip, sleep: Sleep) -> f64 {
         (Chip::Esp32C3, Sleep::Awake) => 0.023,
         (Chip::Esp32C3, Sleep::Light) => 1.3e-4,
         (Chip::Esp32C3, Sleep::Deep) => 5e-6,
+        // Arduino boards. These are rough, and Solder does not know their ways to sleep.
+        (Chip::Atmega328p, Sleep::Awake) => 0.01,
+        (Chip::Atmega2560, Sleep::Awake) => 0.02,
+        (Chip::Ra4m1 | Chip::Samd21, Sleep::Awake) => 0.008,
+        (Chip::Sam3x8e, Sleep::Awake) => 0.07,
+        _ => 1e-5,
     }
 }
 
 /// Amps for the rest of the board, which never sleeps: its regulator, its power light and its USB
 /// chip. People measured 4 to 12 mA on boards like these, so this is a rough number.
 pub fn rest(board: &Board) -> f64 {
-    // Made for batteries: 14 µA with the chip in deep sleep, says its maker.
-    if board.id == "xiao-esp32s3" { 7e-6 } else { 0.006 }
+    match board.id {
+        // Made for batteries: 14 µA with the chip in deep sleep, says its maker.
+        "xiao-esp32s3" => 7e-6,
+        // These have a second chip for USB or WiFi.
+        "arduino-uno" => 0.035,
+        "arduino-mega" => 0.05,
+        "arduino-due" => 0.06,
+        "arduino-uno-r4-wifi" => 0.09,
+        "arduino-uno-r4-minima" | "arduino-zero" => 0.025,
+        "arduino-nano" => 0.01,
+        _ => 0.006,
+    }
 }
 
 /// Volts that the board's own regulator needs above what it gives.
 pub const DROP: f64 = 0.5;
+/// Volts between VIN and the 5V pin.
+pub const VIN_DROP: f64 = 1.5;
 /// Below this the chip resets itself.
 pub const LEAST: f64 = 2.8;
 
@@ -59,6 +77,8 @@ pub enum Feed {
     /// A battery at its 5V pin, or one behind a regulator, a switch or a diode.
     V5,
     V3,
+    /// A battery at VIN, which has a regulator to 5 V.
+    Vin,
 }
 
 pub fn feed(c: &Circuit, nets: &Nets, pads: &Pads, board: &Board) -> Feed {
@@ -94,7 +114,7 @@ pub fn feed(c: &Circuit, nets: &Nets, pads: &Pads, board: &Board) -> Feed {
         }
         false
     };
-    if reaches(pads.v5, pads.v3) { Feed::V5 } else if reaches(pads.v3, pads.v5) { Feed::V3 } else { Feed::Usb }
+    if reaches(pads.vin, pads.v5) { Feed::Vin } else if reaches(pads.v5, pads.v3) { Feed::V5 } else if reaches(pads.v3, pads.v5) { Feed::V3 } else { Feed::Usb }
 }
 
 /// A time that a battery lasts, for people. Longer than two years it loses its charge by itself.

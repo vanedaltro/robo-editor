@@ -3,6 +3,7 @@
 
 #[cfg(target_family = "wasm")]
 use crate::web::serialport;
+use crate::board::{Board, by_id};
 use crate::live::{Pins, Splitter};
 use serialport::SerialPortType;
 use std::io::{ErrorKind, Read, Write};
@@ -40,7 +41,38 @@ pub struct Usb {
     pub product: Option<String>,
 }
 
-/// Connected USB serial ports, likely ESP32 boards first.
+impl Port {
+    /// The board by Arduino that this is. A Nano, and most copies of an Uno, only show the
+    /// USB chip on them, which ESP32 boards use too.
+    pub fn arduino(&self) -> Option<&'static Board> {
+        by_id(match (self.usb.vid, self.usb.pid) {
+            (0x2341, 0x0001 | 0x0043 | 0x006A | 0x0243) | (0x2A03, 0x0043) => "arduino-uno",
+            (0x2341, 0x0010 | 0x0042 | 0x0210 | 0x0242) | (0x2A03, 0x0010 | 0x0042) => "arduino-mega",
+            (0x2341, 0x0069 | 0x0369) => "arduino-uno-r4-minima",
+            (0x2341, 0x006D | 0x1002) => "arduino-uno-r4-wifi",
+            (0x2341, 0x003D | 0x003E) | (0x2A03, 0x003D | 0x003E) => "arduino-due",
+            (0x2341, 0x004D | 0x024D | 0x804D | 0x824D) | (0x2A03, 0x004D | 0x804D) | (0x03EB, 0x2157) => "arduino-zero",
+            (0x2341, 0x0070 | 0x0370) => "arduino-nano-esp32",
+            _ => return None,
+        })
+    }
+
+    /// Whether it is probably a board that Solder works with.
+    pub fn is_board(&self) -> bool {
+        self.likely_esp || self.arduino().is_some()
+    }
+
+    /// What a list of ports says about it.
+    pub fn looks(&self) -> String {
+        match self.arduino() {
+            Some(b) => b.name.into(),
+            None if self.likely_esp => format!("{}, looks like an ESP32 or Arduino board", self.description),
+            None => self.description.clone(),
+        }
+    }
+}
+
+/// Connected USB serial ports, likely boards first.
 pub fn ports() -> Vec<Port> {
     let mut ports: Vec<Port> = serialport::available_ports()
         .unwrap_or_default()
@@ -60,7 +92,12 @@ pub fn ports() -> Vec<Port> {
             _ => None,
         })
         .collect();
-    ports.sort_by_key(|p| (!p.likely_esp, p.name.clone()));
+    for p in &mut ports {
+        if let Some(b) = p.arduino() {
+            p.description = b.name.into();
+        }
+    }
+    ports.sort_by_key(|p| (!p.is_board(), p.name.clone()));
     ports
 }
 
@@ -99,13 +136,15 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn open(port: &str, baud: u32, on_event: impl Fn(Event) + Send + 'static) -> Self {
+    /// `arduino` if the project is for a board that only talks while a program listens, and
+    /// restarts by another line. Those with USB ids by Arduino are known without it.
+    pub fn open(port: &str, baud: u32, arduino: bool, on_event: impl Fn(Event) + Send + 'static) -> Self {
         let (commands, rx) = channel();
         let port = port.to_string();
         let thread = std::thread::spawn(move || {
             if port == SIMULATOR {
                 simulate(rx, on_event);
-            } else if let Err(e) = serve(&port, baud, rx, &on_event) {
+            } else if let Err(e) = serve(&port, baud, arduino || ports().iter().any(|p| p.name == port && p.arduino().is_some()), rx, &on_event) {
                 on_event(Event::Lost(e));
             }
         });
@@ -116,7 +155,8 @@ impl Link {
         let _ = self.commands.send(Command::Send(line.to_string()));
     }
 
-    /// Restarts the board through the bridge's RTS line.
+    /// Restarts the board through the bridge's RTS line, or DTR on an Arduino. Those with a USB
+    /// port of their own only have a button for it.
     pub fn reset(&self) {
         let _ = self.commands.send(Command::Reset);
     }
@@ -141,7 +181,7 @@ impl Drop for Link {
     }
 }
 
-fn serve(name: &str, baud: u32, commands: Receiver<Command>, on_event: &impl Fn(Event)) -> Result<(), String> {
+fn serve(name: &str, baud: u32, arduino: bool, commands: Receiver<Command>, on_event: &impl Fn(Event)) -> Result<(), String> {
     let mut port = serialport::new(name, baud)
         .timeout(Duration::from_millis(20))
         .open()
@@ -151,9 +191,11 @@ fn serve(name: &str, baud: u32, commands: Receiver<Command>, on_event: &impl Fn(
             serialport::ErrorKind::NoDevice => format!("{name} is unplugged or in use by another program."),
             _ => format!("Cannot open {name}: {e}"),
         })?;
-    // On auto-reset circuits, DTR and RTS at the same level leave the board running.
-    let _ = port.write_data_terminal_ready(false);
-    let _ = port.write_request_to_send(false);
+    // On the auto-reset circuits of ESP32 boards, DTR and RTS at the same level leave the board
+    // running. An Arduino with a USB port of its own sends nothing until DTR says that somebody
+    // listens. An Uno, Nano or Mega restarts then, as it does with Arduino's own monitor.
+    let _ = port.write_data_terminal_ready(arduino);
+    let _ = port.write_request_to_send(arduino);
     on_event(Event::Connected);
 
     let mut lines = Received::default();
@@ -164,6 +206,11 @@ fn serve(name: &str, baud: u32, commands: Receiver<Command>, on_event: &impl Fn(
                 Ok(Command::Send(s)) => port
                     .write_all(format!("{s}\n").as_bytes())
                     .map_err(|e| format!("Could not send: {e}"))?,
+                Ok(Command::Reset) if arduino => {
+                    let _ = port.write_data_terminal_ready(false);
+                    std::thread::sleep(Duration::from_millis(100));
+                    let _ = port.write_data_terminal_ready(true);
+                }
                 Ok(Command::Reset) => {
                     let _ = port.write_request_to_send(true);
                     std::thread::sleep(Duration::from_millis(100));
@@ -317,6 +364,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arduino_boards_are_known_by_their_usb_ids() {
+        let port = |vid, pid| Port { name: "a".into(), description: "A port".into(), likely_esp: bridge(vid, pid).is_some(), usb: Usb { vid, pid, ..Usb::default() } };
+        assert_eq!(port(0x2341, 0x0043).looks(), "Arduino Uno");
+        for (vid, pid, id) in [(0x2A03, 0x0043, "arduino-uno"), (0x2341, 0x0042, "arduino-mega"), (0x2341, 0x0069, "arduino-uno-r4-minima"), (0x2341, 0x1002, "arduino-uno-r4-wifi"),
+            (0x2341, 0x003D, "arduino-due"), (0x03EB, 0x2157, "arduino-zero"), (0x2341, 0x0070, "arduino-nano-esp32")] {
+            assert_eq!(port(vid, pid).arduino().map(|b| b.id), Some(id));
+            assert!(port(vid, pid).is_board() && !port(vid, pid).likely_esp);
+        }
+        // The same chip is on copies of the Nano and on ESP32 boards.
+        assert!(port(0x1A86, 0x7523).arduino().is_none() && port(0x1A86, 0x7523).looks().contains("ESP32 or Arduino"));
+        assert!(!port(0x1234, 1).is_board());
+    }
+
+    #[test]
     fn line_buffer_handles_split_and_unterminated_input() {
         let mut out = Vec::new();
         let mut b = LineBuffer::default();
@@ -359,7 +420,7 @@ mod tests {
     #[test]
     fn simulator_link_streams_and_closes() {
         let (tx, rx) = channel();
-        let link = Link::open(SIMULATOR, 115200, move |e| drop(tx.send(e)));
+        let link = Link::open(SIMULATOR, 115200, false, move |e| drop(tx.send(e)));
         assert_eq!(rx.recv().unwrap(), Event::Connected);
         link.send("target=50");
         let seen = rx.iter().take(20).any(|e| matches!(e, Event::Line(l) if l.starts_with("target:50.0")));
@@ -372,7 +433,7 @@ mod tests {
     #[test]
     fn missing_port_reports_why() {
         let (tx, rx) = channel();
-        let _link = Link::open("/dev/does-not-exist", 115200, move |e| drop(tx.send(e)));
+        let _link = Link::open("/dev/does-not-exist", 115200, false, move |e| drop(tx.send(e)));
         assert!(matches!(rx.recv().unwrap(), Event::Lost(m) if m.contains("does-not-exist")));
     }
 }

@@ -45,13 +45,13 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// Edit, check, build, upload and simulate ESP32 projects in the terminal.
+/// Edit, check, build, upload and simulate ESP32 and Arduino projects in the terminal.
 #[derive(Parser)]
 #[command(name = "solder-cli", version, args_conflicts_with_subcommands = true)]
 struct Args {
     /// Project folder to open in the editor
     folder: Option<PathBuf>,
-    /// Serial port, such as /dev/ttyUSB0 or COM3 [default: the first ESP32 found]
+    /// Serial port, such as /dev/ttyUSB0 or COM3 [default: the first board found]
     #[arg(long)]
     port: Option<String>,
     #[command(subcommand)]
@@ -139,7 +139,7 @@ enum Command {
         #[arg(long)]
         restart: bool,
     },
-    /// Run the sketch on a simulated ESP32 wired as in circuit.json
+    /// Run the sketch on a simulated board wired as in circuit.json
     Simulate {
         #[arg(default_value = ".")]
         folder: PathBuf,
@@ -201,7 +201,7 @@ enum Command {
         /// The debug probe, for chips without a built-in one, such as esp-prog
         #[arg(long)]
         probe: Option<String>,
-        /// Debug on a simulated ESP32 wired as in circuit.json, without a board. The circuit stops with the code
+        /// Debug on a simulated board wired as in circuit.json, without a board. The circuit stops with the code
         #[arg(long, conflicts_with = "probe")]
         simulate: bool,
     },
@@ -311,8 +311,8 @@ fn open(folder: PathBuf) -> Result<Project> {
 
 fn find_port(chosen: Option<String>) -> Result<String> {
     chosen
-        .or_else(|| serial::ports().into_iter().find(|p| p.likely_esp).map(|p| p.name))
-        .context("no ESP32 found. Plug one in with a data-capable USB cable, or name its port with --port")
+        .or_else(|| serial::ports().into_iter().find(|p| p.is_board()).map(|p| p.name))
+        .context("no board found. Plug one in with a data-capable USB cable, or name its port with --port")
 }
 
 fn create(path: PathBuf, template: &str, board: &str) -> Result<bool> {
@@ -341,7 +341,7 @@ fn list() {
     println!("\nSerial ports");
     let ports = serial::ports();
     for p in &ports {
-        println!("  {:<22} {}{}", p.name, p.description, if p.likely_esp { "  (looks like an ESP32)" } else { "" });
+        println!("  {:<22} {}", p.name, p.looks());
     }
     if ports.is_empty() {
         println!("  none found");

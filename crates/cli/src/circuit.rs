@@ -1,5 +1,7 @@
 //! Editing circuit.json in the terminal: keys, mouse, undo and the file.
 
+use solder_core::board::Pad;
+use solder_core::circuit::board_pad;
 use crate::app::{App, Connection, Prompt, Tone, View};
 use crate::canvas::{Canvas, HELP, Hit, Spot, Tool, WIRE_NAMES, end_name, ghost, menu, part_title, things_at, wire_ink};
 use crate::view::{self, COPPER, DIM, RED, SILK, severity_color};
@@ -147,11 +149,14 @@ impl App {
     }
 
     /// The project got another board, which may have fewer legs.
-    pub fn retarget_circuit(&mut self, board: &'static solder_core::board::Board) {
+    pub fn retarget_circuit(&mut self, old: &'static solder_core::board::Board, board: &'static solder_core::board::Board) {
+        // The file is still one for the old board.
+        self.project.board = old;
         self.load_circuit();
+        self.project.board = board;
         self.sheet.canvas.update(|c| c.board = board);
         if let Some(c) = &mut self.circuit {
-            c.prune(board);
+            c.change_board(old, board);
             self.save_circuit();
         }
     }
@@ -407,7 +412,7 @@ impl App {
         };
         let name = match c.part(id) {
             Some(p) if p.kind == Kind::Board => {
-                return self.say("The ESP32 board stays in the circuit. To use another one, set the board of the project.", Tone::Hint);
+                return self.say("The board stays in the circuit. To use another one, set the board of the project.", Tone::Hint);
             }
             Some(p) => part_title(p),
             None => "the wire".into(),
@@ -828,7 +833,8 @@ impl App {
                 }
                 let joined = if joined.is_empty() { "not connected".into() } else { format!("joined to {}", joined.join(", ")) };
                 let name = end_name(c, e, board);
-                let live = name.strip_prefix("GPIO").and_then(|n| self.pins.get(&n.parse().ok()?));
+                let pad = c.part(e.part).filter(|p| p.kind == Kind::Board).and_then(|_| board_pad(board, e.terminal));
+                let live = if let Some(Pad::Io(n)) = pad { self.pins.get(&n) } else { None };
                 let live = live.map(|p| format!("now {}, ", crate::live::state(p))).unwrap_or_default();
                 format!("{name}: {live}{joined}")
             }

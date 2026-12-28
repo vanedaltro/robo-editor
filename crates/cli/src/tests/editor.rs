@@ -380,7 +380,7 @@ fn a_new_project_is_made_beside_the_old_one_and_opened() {
 fn port_and_speed_are_chosen_from_lists() {
     let mut b = Bench::new();
     b.command("choose the port");
-    b.answer("simulated esp32");
+    b.answer("simulated board");
     assert_eq!(b.app.port.as_deref(), Some(solder_core::serial::SIMULATED_BOARD));
     b.key(KeySymbol::Function(8));
     assert!(b.screen().contains("needs a real board"));

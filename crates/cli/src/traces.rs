@@ -1,5 +1,7 @@
 //! Signals as text: lanes, measurements and units, for the `scope` command and the Scope panel.
 
+use solder_core::board::Pad;
+use solder_core::circuit::board_pad;
 use solder_core::capture::{Analog, Cell, Channels, Digital, Ns};
 use solder_core::circuit::{Circuit, End, Kind};
 use solder_core::board::Board;
@@ -62,15 +64,15 @@ pub fn parse_rate(text: &str) -> Result<u32, String> {
 pub fn parse_point(text: &str, volts: bool, circuit: &Circuit, board: &Board) -> Result<Point, String> {
     let name = text.trim().to_lowercase();
     let (name, volts) = name.strip_suffix(" volts").map_or((name.as_str(), volts), |n| (n.trim(), true));
-    if let Ok(gpio) = name.strip_prefix("gpio").unwrap_or(name).parse::<u8>() {
-        if !board.chip.has_gpio(gpio) {
-            return Err(format!("{} has no GPIO{gpio}.", board.chip.name()));
+    if let Some(gpio) = board.pin_named(&name.to_uppercase()) {
+        if !board.has_pin(gpio) {
+            return Err(format!("{} has no {}.", if board.is_arduino() { board.name } else { board.chip.name() }, board.pin(gpio)));
         }
         if !volts {
             return Ok(Point::Level(gpio));
         }
-        let end = circuit.board_part().and_then(|p| Some(End { part: p.id, terminal: p.terminal(&format!("GPIO{gpio}"), board)? }));
-        return end.map(Point::Volts).ok_or_else(|| format!("GPIO{gpio} has no pin on this board, so its voltage is unknown."));
+        let end = circuit.board_part().and_then(|p| Some(End { part: p.id, terminal: p.terminal(&board.pin(gpio), board)? }));
+        return end.map(Point::Volts).ok_or_else(|| format!("{} has no pin on this board, so its voltage is unknown.", board.pin(gpio)));
     }
     let ends = circuit.parts.iter().flat_map(|p| (0..p.terminal_count(board)).map(move |terminal| End { part: p.id, terminal }));
     let found: Vec<End> = ends.filter(|e| {
@@ -99,13 +101,14 @@ fn exact_name(c: &Circuit, e: End, board: &Board) -> String {
 
 pub fn point_name(point: Point, circuit: Option<&Circuit>, board: &Board) -> String {
     let (e, c) = match (point, circuit) {
-        (Point::Level(gpio), _) => return format!("GPIO{gpio}"),
+        (Point::Level(gpio), _) => return board.pin(gpio),
         (_, None) => return "?".into(),
         (Point::Volts(e), Some(c)) => (e, c),
     };
     let name = end_name(c, e, board);
     let twins = c.parts.iter().filter(|p| c.part(e.part).is_some_and(|q| q.kind == p.kind)).count();
-    if name.starts_with("GPIO") { format!("{name} volts") } else if twins > 1 { exact_name(c, e, board) } else { name }
+    let pin = c.part(e.part).is_some_and(|p| p.kind == Kind::Board) && matches!(board_pad(board, e.terminal), Some(Pad::Io(_)));
+    if pin { format!("{name} volts") } else if twins > 1 { exact_name(c, e, board) } else { name }
 }
 
 /// One text row, or two if `tall`. `▒` stands for pulses too narrow to draw,

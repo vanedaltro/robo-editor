@@ -93,7 +93,7 @@ impl Project {
             Kind::Hardware
         } else {
             bail!(
-                "{} is not an ESP32 project. Solder looks for platformio.ini, Cargo.toml, an .ino sketch or CMakeLists.txt, and for Verilog or SPICE files.",
+                "{} is not a project that Solder knows. It looks for platformio.ini, Cargo.toml, an .ino sketch or CMakeLists.txt, and for Verilog or SPICE files.",
                 root.display()
             );
         };
@@ -279,7 +279,13 @@ fn detect_board(root: &Path, kind: Kind) -> Option<&'static Board> {
         Kind::EspIdf => by_chip(
             fs::read_to_string(root.join("sdkconfig")).ok()?.lines().find(|l| l.starts_with("CONFIG_IDF_TARGET="))?,
         ),
-        Kind::Arduino | Kind::Hardware => None,
+        // arduino-cli keeps its choice here.
+        Kind::Arduino => {
+            let text = fs::read_to_string(root.join("sketch.yaml")).ok()?;
+            let name = text.lines().find_map(|l| l.trim().strip_prefix("default_fqbn:"))?;
+            Board::by_fqbn(name.trim().trim_matches(['"', '\'']))
+        }
+        Kind::Hardware => None,
     }
 }
 
@@ -296,7 +302,19 @@ fn retarget_ini(ini: &str, board: &Board) -> Result<String> {
         bail!("platformio.ini has {count} board settings, so Solder left it alone. Edit it by hand.");
     }
     let mut out = String::with_capacity(ini.len());
+    // A board of another family needs that family's tools.
+    let moves = |line: &str| {
+        let (k, v) = line.split_once('=')?;
+        let v = v.split(';').next().unwrap_or("").trim();
+        let family = v.split([' ', '@']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
+        let known = board::BOARDS.iter().any(|b| b.pio_platform() == family);
+        (k.trim() == "platform" && known && family != board.pio_platform()).then(|| line.replacen(v, board.pio_platform(), 1))
+    };
     for line in ini.split_inclusive('\n') {
+        if let Some(new) = moves(line) {
+            out.push_str(&new);
+            continue;
+        }
         match ini_board(line) {
             Some(old) if old != board.pio => out.push_str(&line.replacen(old, board.pio, 1)),
             _ => out.push_str(line),
@@ -345,7 +363,16 @@ impl Template {
 
     /// Whether the board has what this needs. The ESP32-CAM has a camera, and few free pins.
     pub fn fits(self, board: &Board) -> bool {
-        if board.has_camera() { matches!(self, Template::Blink | Template::Web | Template::CameraRobot) } else { self != Template::CameraRobot }
+        match self {
+            _ if board.has_camera() => matches!(self, Template::Blink | Template::Web | Template::CameraRobot),
+            Template::CameraRobot => false,
+            Template::Web => board.chip.is_esp(),
+            // esp-hal knows pins by the chip's numbers only.
+            Template::RustBlink => board.chip.is_esp() && !board.is_arduino(),
+            // The picture for the display takes half of the memory of these.
+            Template::Level => board.chip != board::Chip::Atmega328p,
+            _ => true,
+        }
     }
 
     /// The board to begin with when that one does not fit.
@@ -416,8 +443,63 @@ impl Template {
          ("servo", s.servo), ("analog", s.analog), ("trig", s.trig), ("echo", s.echo), ("led", s.led),
          ("sda", s.sda), ("scl", s.scl)]
             .iter()
-            .fold(text.to_string(), |t, (k, v)| t.replace(&format!("{{{{{k}}}}}"), &v.to_string()))
+            .fold(plain(text, b), |t, (k, v)| t.replace(&format!("GPIO{{{{{k}}}}}"), &b.pin(*v)).replace(&format!("{{{{{k}}}}}"), &b.in_code(*v)))
     }
+}
+
+/// A template without what only the ESP32's core has.
+fn plain(text: &str, b: &Board) -> String {
+    // Built from a checkout on Windows, the lines may end in another way.
+    let text = text.replace("\r\n", "\n");
+    if b.chip.is_esp() {
+        return text;
+    }
+    let volts = b.chip.volts();
+    let mut text = text.replace("IRAM_ATTR ", "").replace("<ESP32Servo.h>", "<Servo.h>").replace("  head.setPeriodHertz(50);\n", "")
+        .replace("Wire.begin(SDA_PIN, SCL_PIN)", "Wire.begin()").replace("const int SDA_PIN = {{sda}};\nconst int SCL_PIN = {{scl}};\n", "")
+        .replace("analogReadMilliVolts(SENSOR)", &format!("analogRead(SENSOR) * {:.1} / 1023", volts * 1000.))
+        .replace("Keep it below 3.3 V", &format!("Keep it below {volts} V"));
+    if volts > 4. {
+        text = text.replace(" through a divider (1k over 2k)", "").replace("VCC -> 3V3 ", "VCC -> 5V ").replace(
+            "// The HC-SR04 answers at 5 V. Put a divider (1k over 2k) on ECHO, or use the\n// 3.3 V HC-SR04P. Power the servo", "// Power the servo");
+    }
+    without_printf(&text)
+}
+
+/// Writes each `Serial.printf` as calls of `Serial.print`, which every core has.
+fn without_printf(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let Some(rest) = line.trim_start().strip_prefix("Serial.printf(\"") else {
+            out.push_str(line);
+            continue;
+        };
+        // None of the formats has a quote inside.
+        let (format, rest) = rest.split_once('"').unwrap_or((rest, ")"));
+        let args = crate::source::arguments(rest, 0);
+        let mut args = args.iter().map(|r| &rest[r.clone()]);
+        let mut say = |what: String| out.push_str(&format!("{indent}Serial.{what};\n"));
+        let mut words = format;
+        while let Some((before, after)) = words.split_once('%') {
+            if !before.is_empty() {
+                say(format!("print(\"{before}\")"));
+            }
+            let end = after.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(0);
+            let value = args.next().unwrap_or("0");
+            match after[..end].strip_prefix('.') {
+                Some(digits) => say(format!("print({value}, {digits})")),
+                None => say(format!("print({value})")),
+            }
+            words = &after[end + 1..];
+        }
+        match words.strip_suffix("\\n") {
+            Some("") => say("println()".into()),
+            Some(w) => say(format!("println(\"{w}\")")),
+            None => say(format!("print(\"{words}\")")),
+        }
+    }
+    out
 }
 
 fn blink(b: &Board) -> String {
@@ -425,7 +507,7 @@ fn blink(b: &Board) -> String {
         Led::Plain { gpio, active_low } => {
             let (on, off) = if active_low { ("LOW", "HIGH") } else { ("HIGH", "LOW") };
             (
-                format!("// The LED on the board is on GPIO{gpio}{}.", if active_low { " and lights when the pin is low" } else { "" }),
+                format!("// The LED on the board is on {}{}.", b.pin(gpio), if active_low { " and lights when the pin is low" } else { "" }),
                 gpio,
                 "  pinMode(LED, OUTPUT);\n",
                 format!("digitalWrite(LED, {on});"),
@@ -440,7 +522,7 @@ fn blink(b: &Board) -> String {
             "neopixelWrite(LED, 0, 0, 0);".into(),
         ),
         Led::None => (
-            format!("// Wiring: GPIO{} -> 220 ohm resistor -> LED -> GND", b.suggested.led),
+            format!("// Wiring: {} -> 220 ohm resistor -> LED -> GND", b.pin(b.suggested.led)),
             b.suggested.led,
             "  pinMode(LED, OUTPUT);\n",
             "digitalWrite(LED, HIGH);".into(),
@@ -498,13 +580,14 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
         }
         _ => {
             let libs = match template {
+                Template::Rover if !board.chip.is_esp() => "lib_deps = arduino-libraries/Servo\n",
                 Template::Rover => "lib_deps = madhephaestus/ESP32Servo\n",
                 Template::Level => "lib_deps =\n    adafruit/Adafruit SSD1306\n    adafruit/Adafruit GFX Library\n    adafruit/Adafruit MPU6050\n    adafruit/Adafruit Unified Sensor\n",
                 _ => "",
             };
             let ini = format!(
-                "[env:{}]\nplatform = espressif32\nboard = {}\nframework = arduino\nmonitor_speed = 115200\n{libs}",
-                board.id, board.pio);
+                "[env:{}]\nplatform = {}\nboard = {}\nframework = arduino\nmonitor_speed = 115200\n{libs}",
+                board.id, board.pio_platform(), board.pio);
             files.push(("platformio.ini", retarget_ini(&ini, board)?));
             files.push(("src/main.cpp", source));
             files.push((".gitignore", ".pio/\n".into()));
@@ -553,6 +636,17 @@ mod tests {
                 assert!(!r.uses.is_empty(), "{t:?} uses no pins on {}", b.id);
                 assert!(r.issues.is_empty(), "{t:?} on {}: {:?}", b.id, r.issues);
             }
+        }
+    }
+
+    #[test]
+    fn templates_fit_arduino_boards_with_any_line_ends() {
+        let uno = board::by_id("arduino-uno").unwrap();
+        for text in [include_str!("../templates/rover.cpp"), include_str!("../templates/level.cpp"), include_str!("../templates/motor_pid.cpp")] {
+            let unix = text.replace("\r\n", "\n");
+            let made = plain(&unix.replace('\n', "\r\n"), uno);
+            assert_eq!(made, plain(&unix, uno));
+            assert!(!["setPeriodHertz", "SDA_PIN", "printf", "1k over 2k"].iter().any(|w| made.contains(w)), "{made}");
         }
     }
 

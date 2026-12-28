@@ -819,7 +819,7 @@ impl Workspace {
         let list = |pins: &[u8]| pins.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
         let boards = Button::new("second-board").outline().small().icon(IconName::CircuitBoard).label(board.name).dropdown_caret(true)
             .disabled(s.ready().is_some())
-            .dropdown_menu(move |menu, _, _| BOARDS.iter().filter(|b| !b.has_camera()).fold(menu, |m, b| {
+            .dropdown_menu(move |menu, _, _| BOARDS.iter().filter(|b| b.can_measure()).fold(menu, |m, b| {
                 let weak = weak.clone();
                 m.item(PopupMenuItem::new(b.name).checked(b.id == board.id).on_click(move |_, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
@@ -884,8 +884,9 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_probe_pin(p, cx)))
         }).collect::<Vec<_>>();
         let facts = self.facts.borrow();
-        let mut robot: Vec<(u8, String)> = self.board().left.iter().chain(self.board().right).filter_map(|p| match p {
-            solder_core::board::Pad::Io(g) => Some((*g, facts.report.label(*g).map_or(format!("GPIO{g}"), |n| format!("GPIO{g}, {n}")))),
+        let board = self.board();
+        let mut robot: Vec<(u8, String)> = board.pads().filter_map(|p| match p {
+            solder_core::board::Pad::Io(g) => Some((g, facts.report.label(g).map_or(board.pin(g), |n| format!("{}, {n}", board.pin(g))))),
             _ => None,
         }).collect();
         robot.sort();
@@ -894,7 +895,7 @@ impl Workspace {
             let (p, now, weak, robot) = (*p, s.joined.get(p).copied(), cx.weak_entity(), robot.clone());
             h_flex().justify_between().text_xs().child(format!("GPIO{p} is wired to")).child(
                 Button::new(("joined", p as usize)).outline().xsmall().dropdown_caret(true)
-                    .label(now.map_or("another place".to_string(), |g| format!("robot GPIO{g}")))
+                    .label(now.map_or("another place".to_string(), |g| format!("robot {}", board.pin(g))))
                     .dropdown_menu(move |menu, _, _| {
                         let item = |label: String, to: Option<u8>| {
                             let weak = weak.clone();

@@ -15,16 +15,17 @@ pub struct Fault {
     pub message: String,
 }
 
-/// The nets of the ESP32 board's pads.
+/// The nets of the board's pads.
 pub struct Pads {
     pub gpio: BTreeMap<u8, usize>,
     pub gnd: Option<usize>,
     pub v3: Option<usize>,
     pub v5: Option<usize>,
+    pub vin: Option<usize>,
 }
 
 pub fn pads(c: &Circuit, nets: &Nets, board: &Board) -> Pads {
-    let mut p = Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None };
+    let mut p = Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None, vin: None };
     if let Some(b) = c.board_part() {
         for t in 0..b.terminal_count(board) {
             let net = nets.of(b.id, t);
@@ -33,11 +34,22 @@ pub fn pads(c: &Circuit, nets: &Nets, board: &Board) -> Pads {
                 Some(Pad::Gnd) => p.gnd = Some(net),
                 Some(Pad::V3) => p.v3 = Some(net),
                 Some(Pad::V5) => p.v5 = Some(net),
+                Some(Pad::Vin) => p.vin = Some(net),
                 _ => {}
             }
         }
     }
     p
+}
+
+/// A pin that prints as people call it.
+#[derive(Clone, Copy)]
+struct Name<'a>(u8, &'a Board);
+
+impl std::fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.1.pin(self.0))
+    }
 }
 
 pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
@@ -46,7 +58,10 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
     let mut out: Vec<Fault> = Vec::new();
     let mut say = |part: u32, severity, message: String| out.push(Fault { part, severity, message });
     let net = |p: &Part, name: &str| p.terminal(name, board).map(|t| nets.of(p.id, t)).unwrap_or(usize::MAX);
-    let gpio_on = |n: usize| pads.gpio.iter().find(|(_, x)| **x == n).map(|(g, _)| *g);
+    let gpio_on = |n: usize| pads.gpio.iter().find(|(_, x)| **x == n).map(|(g, _)| Name(*g, board));
+    let (who, logic, most) = (board.brain(), board.chip.volts(), board.chip.pin_milliamps());
+    // Boards of 5 V bear what destroys the others.
+    let (limit, tender) = (format!("{who} pins tolerate {logic} V"), logic < 4.);
     // How many legs share a net, not counting breadboard holes.
     let mut legs: BTreeMap<usize, usize> = BTreeMap::new();
     for p in c.parts.iter().filter(|p| p.kind.columns().is_none()) {
@@ -76,11 +91,12 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
         say(board_id, Error, "A supply pin is shorted to ground.".into());
     }
     if pads.v3.is_some() && pads.v3 == pads.v5 {
-        say(board_id, Error, "3V3 and 5V are joined, which destroys the ESP32.".into());
+        say(board_id, Error, format!("3V3 and 5V are joined, which destroys the {who}."));
     }
     for (g, n) in &pads.gpio {
-        if Some(*n) == pads.v5 {
-            say(board_id, Error, format!("GPIO{g} is wired to 5 V. ESP32 pins tolerate 3.3 V."));
+        let g = Name(*g, board);
+        if Some(*n) == pads.v5 && tender {
+            say(board_id, Error, format!("{g} is wired to 5 V. {limit}."));
         }
     }
 
@@ -109,7 +125,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 } else if let Some(v) = source.filter(|v| !(w.least..=w.most).contains(v)) {
                     say(p.id, if v > w.most { Error } else { Warning }, format!("{up} gets {v} V, and this part takes {range}."));
                 } else if let Some(pin) = gpio_on(plus) {
-                    say(p.id, Warning, format!("GPIO{pin} powers this part, so it only works while that pin is high. Use a supply pin."));
+                    say(p.id, Warning, format!("{pin} powers this part, so it only works while that pin is high. Use a supply pin."));
                 }
                 let Some(bus) = &own.i2c else { continue };
                 let (sda, scl) = (nets.of(p.id, bus.sda), nets.of(p.id, bus.scl));
@@ -124,13 +140,13 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 } else if sda == scl {
                     say(p.id, Error, format!("{data} and {clock} are joined, which blocks the whole I2C bus. Give each its own pin."));
                 } else if let (Some(d), Some(c)) = (gpio_on(sda), gpio_on(scl)) {
-                    if code.i2c.contains(&(c, d)) {
-                        say(p.id, Error, format!("{data} and {clock} are swapped: your code has SDA on GPIO{c} and SCL on GPIO{d}. Swap the two wires."));
-                    } else if let Some((a, b)) = code.i2c.first().filter(|_| !code.i2c.contains(&(d, c))) {
-                        say(p.id, Error, format!("{data} is on GPIO{d} and {clock} on GPIO{c}, but your code starts I2C on GPIO{a} and GPIO{b}."));
+                    if code.i2c.contains(&(c.0, d.0)) {
+                        say(p.id, Error, format!("{data} and {clock} are swapped: your code has SDA on {c} and SCL on {d}. Swap the two wires."));
+                    } else if let Some((a, b)) = code.i2c.first().filter(|_| !code.i2c.contains(&(d.0, c.0))).map(|(a, b)| (Name(*a, board), Name(*b, board))) {
+                        say(p.id, Error, format!("{data} is on {d} and {clock} on {c}, but your code starts I2C on {a} and {b}."));
                     }
-                    if bus.pullup.is_some() && source.is_some_and(|v| v > 3.6) {
-                        say(p.id, Warning, format!("This part pulls {data} and {clock} up to {up}, so with more than 3.3 V there the ESP32's pins get more than they tolerate."));
+                    if tender && bus.pullup.is_some() && source.is_some_and(|v| v > 3.6) {
+                        say(p.id, Warning, format!("This part pulls {data} and {clock} up to {up}, so with more than 3.3 V there the pins of the {who} get more than they tolerate."));
                     }
                 }
                 let at = i2c::address(p, &nets, &pads, board);
@@ -149,14 +165,20 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 if plus == minus {
                     say(p.id, Error, "The battery is short-circuited.".into());
                 }
-                if let Some(g) = gpio_on(plus).filter(|_| p.value > 3.6) {
-                    say(p.id, Error, format!("GPIO{g} is wired to the battery. ESP32 pins tolerate 3.3 V."));
+                if let Some(g) = gpio_on(plus).filter(|_| p.value > logic + 0.3) {
+                    say(p.id, Error, format!("{g} is wired to the battery. {limit}."));
                 }
                 if Some(plus) == pads.v3 && p.value > 3.6 {
-                    say(p.id, Error, format!("{} V on the 3V3 pin destroys the ESP32. Use the 5V pin with 5 V.", p.value));
+                    say(p.id, Error, format!("{} V on the 3V3 pin destroys the {who}. Use the 5V pin with 5 V.", p.value));
                 }
                 if Some(plus) == pads.v5 && p.value > 5.5 {
                     say(p.id, Warning, format!("{} V is more than the 5V pin expects. Use a 5 V regulator.", p.value));
+                }
+                let (least, top) = board.vin();
+                if Some(plus) == pads.vin && p.value > top {
+                    say(p.id, Error, format!("{} V destroys the regulator behind VIN, which takes {top} V at most.", p.value));
+                } else if Some(plus) == pads.vin && p.value < least {
+                    say(p.id, Warning, format!("VIN goes through a regulator that needs {least} V or more, and gets {} V. With 5 V, use the 5V pin.", p.value));
                 }
                 if (wired(plus) || wired(minus)) && pads.gnd.is_some_and(|g| g != minus) {
                     say(p.id, Error, "The battery and the board share no ground. Join the battery's - to GND, or signals have no reference.".into());
@@ -178,7 +200,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 let (a, b) = if p.kind == Kind::DcMotor { (net(p, "+"), net(p, "-")) } else { (net(p, "M+"), net(p, "M-")) };
                 for n in [a, b] {
                     if let Some(g) = gpio_on(n) {
-                        say(p.id, Error, format!("GPIO{g} drives this motor directly. A pin gives 40 mA at most and a motor takes far more. Use a transistor or motor driver."));
+                        say(p.id, Error, format!("{g} drives this motor directly. A pin gives {most} mA at most and a motor takes far more. Use a transistor or motor driver."));
                     }
                 }
                 let switched = c.parts.iter().any(|q| {
@@ -199,7 +221,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
             Kind::Servo => {
                 let (v, g, s) = (net(p, "V+"), net(p, "GND"), net(p, "SIG"));
                 if let Some(pin) = gpio_on(v) {
-                    say(p.id, Error, format!("GPIO{pin} powers this servo. A pin gives 40 mA at most; use 5 V."));
+                    say(p.id, Error, format!("{pin} powers this servo. A pin gives {most} mA at most; use 5 V."));
                 } else if Some(v) == pads.v3 {
                     say(p.id, Warning, "3V3 is too weak for a servo. Use 5V or a separate 5 V supply.".into());
                 }
@@ -213,11 +235,11 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     if let Device::Mosfet { vth, .. } = p.device()
                         && vth > 3.0
                     {
-                        say(p.id, Warning, format!("The {} needs about 10 V on its gate, so 3.3 V from GPIO{g} barely turns it on. Use a logic-level type.",
+                        say(p.id, Warning, format!("The {} needs about 10 V on its gate, so {logic} V from {g} barely turns it on. Use a logic-level type.",
                             p.model().map_or(name, |m| m.name)));
                     }
                     if !has(gate, Kind::Resistor) {
-                        say(p.id, Warning, "The gate floats while the ESP32 boots, so the load may twitch. Add 10 kΩ from gate to source.".into());
+                        say(p.id, Warning, "The gate floats while the board starts, so the load may twitch. Add 10 kΩ from gate to source.".into());
                     }
                 } else if !wired(gate) && (wired(net(p, "D")) || wired(net(p, "S"))) {
                     say(p.id, Warning, "The gate is not connected.".into());
@@ -225,13 +247,13 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
             }
             Kind::Npn | Kind::Pnp => {
                 if let Some(g) = gpio_on(net(p, "B")) {
-                    say(p.id, Error, format!("GPIO{g} drives the base without a resistor, which overloads the pin. Put 1 kΩ in series."));
+                    say(p.id, Error, format!("{g} drives the base without a resistor, which overloads the pin. Put 1 kΩ in series."));
                 }
             }
             Kind::Ultrasonic => {
                 let v5 = pads.v5 == Some(net(p, "VCC")) || fed(net(p, "VCC")) && regulated(net(p, "VCC")).is_none_or(|v| v > 3.6);
-                if let Some(g) = gpio_on(net(p, "ECHO")).filter(|_| v5 && !has(net(p, "ECHO"), Kind::Resistor)) {
-                    say(p.id, Error, format!("ECHO puts 5 V on GPIO{g}, which tolerates 3.3 V. Use a 1 kΩ and 2 kΩ divider."));
+                if let Some(g) = gpio_on(net(p, "ECHO")).filter(|_| tender && v5 && !has(net(p, "ECHO"), Kind::Resistor)) {
+                    say(p.id, Error, format!("ECHO puts 5 V on {g}, which tolerates {logic} V. Use a 1 kΩ and 2 kΩ divider."));
                 }
             }
             Kind::Esc => {
@@ -239,7 +261,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     say(p.id, Warning, "Connect the ESC's signal ground to the board's GND.".into());
                 }
                 if let Some(g) = [net(p, "U"), net(p, "V"), net(p, "W")].into_iter().find_map(gpio_on) {
-                    say(p.id, Error, format!("GPIO{g} is wired to a motor phase and will be destroyed."));
+                    say(p.id, Error, format!("{g} is wired to a motor phase and will be destroyed."));
                 }
             }
             Kind::Brushless => {
@@ -263,7 +285,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                         say(p.id, Warning, format!("{feed} is not on a supply. Wire it to 3V3."));
                     }
                     if let Some(pin) = gpio_on(v) {
-                        say(p.id, Warning, format!("GPIO{pin} powers this part, so it only works while that pin is high. Use 3V3."));
+                        say(p.id, Warning, format!("{pin} powers this part, so it only works while that pin is high. Use 3V3."));
                     }
                     let loose: Vec<&str> = [("SDA", sda), ("SCL", scl)].into_iter().filter(|l| !wired(l.1)).map(|l| l.0).collect();
                     if !loose.is_empty() {
@@ -278,10 +300,10 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 if sda == scl {
                     say(p.id, Error, "SDA and SCL are joined, which blocks the whole I2C bus. Give each its own pin.".into());
                 } else if let (Some(d), Some(c)) = (gpio_on(sda), gpio_on(scl)) {
-                    if code.i2c.contains(&(c, d)) {
-                        say(p.id, Error, format!("SDA and SCL are swapped: your code has SDA on GPIO{c} and SCL on GPIO{d}. Swap the two wires."));
-                    } else if let Some((a, b)) = code.i2c.first().filter(|_| !code.i2c.contains(&(d, c))) {
-                        say(p.id, Error, format!("SDA is on GPIO{d} and SCL on GPIO{c}, but your code starts I2C on GPIO{a} and GPIO{b}."));
+                    if code.i2c.contains(&(c.0, d.0)) {
+                        say(p.id, Error, format!("SDA and SCL are swapped: your code has SDA on {c} and SCL on {d}. Swap the two wires."));
+                    } else if let Some((a, b)) = code.i2c.first().filter(|_| !code.i2c.contains(&(d.0, c.0))).map(|(a, b)| (Name(*a, board), Name(*b, board))) {
+                        say(p.id, Error, format!("SDA is on {d} and SCL on {c}, but your code starts I2C on {a} and {b}."));
                     }
                 }
                 let at = i2c::address(p, &nets, &pads, board);
@@ -299,8 +321,8 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 }
                 if laser {
                     let high = |n: usize| pads.v5 == Some(n) || regulated(n).map_or(has(n, Kind::Battery), |v| v > 3.6);
-                    if high(v) && gpio_on(sda).or(gpio_on(scl)).is_some() {
-                        say(p.id, Warning, "This part pulls SDA and SCL up to VIN, so with 5 V there the ESP32's pins get more than the 3.3 V they tolerate. Wire VIN to 3V3.".into());
+                    if tender && high(v) && gpio_on(sda).or(gpio_on(scl)).is_some() {
+                        say(p.id, Warning, format!("This part pulls SDA and SCL up to VIN, so with 5 V there the pins of the {who} get more than the 3.3 V they tolerate. Wire VIN to 3V3."));
                     }
                     if let Some(leg) = ["XSHUT", "GPIO1"].into_iter().find(|l| high(net(p, l))) {
                         say(p.id, Error, format!("{leg} is wired to 5 V, which destroys this part. It takes 3.3 V there."));
@@ -309,10 +331,10 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                         say(p.id, Error, "XSHUT is on ground, which keeps this part off. Leave it open, or wire it to a GPIO.".into());
                     }
                 }
-                if p.kind == Kind::LcdI2c && gpio_on(sda).or(gpio_on(scl)).is_some()
+                if tender && p.kind == Kind::LcdI2c && gpio_on(sda).or(gpio_on(scl)).is_some()
                     && (pads.v5 == Some(v) || regulated(v).map_or(has(v, Kind::Battery), |v| v > 3.6))
                 {
-                    say(p.id, Warning, "This display pulls SDA and SCL up to VCC, so with 5 V there the ESP32's pins get more than the 3.3 V they tolerate. Put a level shifter for I2C in between, or wire VCC to 3V3 if yours can be read with that.".into());
+                    say(p.id, Warning, format!("This display pulls SDA and SCL up to VCC, so with 5 V there the pins of the {who} get more than the 3.3 V they tolerate. Put a level shifter for I2C in between, or wire VCC to 3V3 if yours can be read with that."));
                 }
                 if p.kind == Kind::MotionSensor && wired(net(p, "INT")) {
                     say(p.id, Warning, "The simulator does not drive INT. Code that waits for it only works on a real board.".into());
@@ -333,13 +355,13 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     say(p.id, Error, "This display's VSS is not joined to the board's GND, so its signals have no reference.".into());
                 }
                 if let Some(pin) = gpio_on(v) {
-                    say(p.id, Warning, format!("GPIO{pin} powers this display, so it only works while that pin is high. Use 5V."));
+                    say(p.id, Warning, format!("{pin} powers this display, so it only works while that pin is high. Use 5V."));
                 } else if Some(v) == pads.v3 || regulated(v).is_some_and(|v| v < 4.) {
                     say(p.id, Warning, "Most of these displays are made for 5 V. At 3.3 V the text is pale or cannot be seen. Wire VDD to 5V: 3.3 V are enough for its signals.".into());
                 }
-                if let Some(pin) = gpio_on(rw) {
-                    say(p.id, Warning, format!("When GPIO{pin} takes RW high, the display puts its own supply on D4 to D7, and ESP32 pins tolerate 3.3 V. Wire RW to GND."));
-                } else if rw == usize::MAX || pads.gnd != Some(rw) && (!wired(rw) || supply(rw)) {
+                if let Some(pin) = gpio_on(rw).filter(|_| tender) {
+                    say(p.id, Warning, format!("When {pin} takes RW high, the display puts its own supply on D4 to D7, and {limit}. Wire RW to GND."));
+                } else if rw == usize::MAX || pads.gnd != Some(rw) && gpio_on(rw).is_none() && (!wired(rw) || supply(rw)) {
                     say(p.id, Error, "RW is not on ground, so this display does not listen and puts its own levels on the data lines. Wire RW to GND.".into());
                 }
                 let loose = |legs: &[&'static str]| legs.iter().copied().filter(|l| !wired(net(p, l))).collect::<Vec<_>>();
@@ -373,11 +395,11 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                         say(p.id, Warning, format!("This regulator needs at least {:.1} V at IN to give {volts} V, and gets {v} V.", volts + drop));
                     }
                 }
-                if let Some(pin) = gpio_on(o).filter(|_| volts > 3.6) {
-                    say(p.id, Error, format!("GPIO{pin} is wired to {volts} V. ESP32 pins tolerate 3.3 V."));
+                if let Some(pin) = gpio_on(o).filter(|_| volts > logic + 0.3) {
+                    say(p.id, Error, format!("{pin} is wired to {volts} V. {limit}."));
                 }
                 if Some(o) == pads.v3 && volts > 3.6 {
-                    say(p.id, Error, format!("{volts} V on the 3V3 pin destroys the ESP32. Use the 5V pin with 5 V."));
+                    say(p.id, Error, format!("{volts} V on the 3V3 pin destroys the {who}. Use the 5V pin with 5 V."));
                 }
                 if Some(o) == pads.v5 && volts > 5.5 {
                     say(p.id, Warning, format!("{volts} V is more than the 5V pin expects. Use a 5 V regulator."));
@@ -398,11 +420,11 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     }
                 }
                 if let Some(pin) = gpio_on(v) {
-                    say(p.id, Error, format!("GPIO{pin} powers this relay. A pin gives 40 mA at most and the coil takes about 70 mA. Use 5V."));
+                    say(p.id, Error, format!("{pin} powers this relay. A pin gives {most} mA at most and the coil takes about 70 mA. Use 5V."));
                 } else if Some(v) == pads.v3 || regulated(v).is_some_and(|v| v < 4.) {
                     say(p.id, Warning, "3.3 V is too little for this relay's 5 V coil. Wire VCC to 5V.".into());
-                } else if let Some(pin) = gpio_on(i).filter(|_| supply(v) && p.device() == Device::Relay { low: true }) {
-                    say(p.id, Warning, format!("On some of these boards, the 3.3 V of GPIO{pin} is too little to switch the relay off, since they compare it with their 5 V. If yours stays on, use one that is on when IN is high."));
+                } else if let Some(pin) = gpio_on(i).filter(|_| tender && supply(v) && p.device() == Device::Relay { low: true }) {
+                    say(p.id, Warning, format!("On some of these boards, the 3.3 V of {pin} is too little to switch the relay off, since they compare it with their 5 V. If yours stays on, use one that is on when IN is high."));
                 }
             }
             Kind::StepperDriver => {
@@ -439,7 +461,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
             Kind::Stepper => {
                 let ends = ["A+", "A-", "B+", "B-"].map(|n| net(p, n));
                 if let Some(g) = ends.iter().find_map(|n| gpio_on(*n)) {
-                    say(p.id, Error, format!("GPIO{g} is wired to this motor and will be destroyed. Use a stepper driver."));
+                    say(p.id, Error, format!("{g} is wired to this motor and will be destroyed. Use a stepper driver."));
                 } else if ends.iter().any(|n| wired(*n)) {
                     let fits = c.parts.iter().filter(|q| q.kind == Kind::StepperDriver)
                         .any(|q| crate::solve::coil_order([12, 13, 11, 10].map(|i| nets.of(q.id, i)), ends).is_some());
@@ -460,7 +482,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 let volts = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == vcc).map(|q| q.value)
                     .or((Some(vcc) == pads.v5).then_some(5.)).or((Some(vcc) == pads.v3).then_some(3.3)).or(regulated(vcc));
                 if let Some(g) = gpio_on(vcc) {
-                    say(p.id, Error, format!("GPIO{g} powers this chip. Wire VCC to 3V3 or 5V."));
+                    say(p.id, Error, format!("{g} powers this chip. Wire VCC to 3V3 or 5V."));
                 } else if !wired(vcc) || !wired(ground) {
                     say(p.id, Error, format!("This {model} has no power. Wire VCC (leg {}) to {} and GND (leg {}) to GND.",
                         chip.supply().1, if chip.ttl { "5V" } else { "3V3" }, chip.supply().0));
@@ -471,11 +493,11 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     Some(v) if v > 7. => say(p.id, Error, format!("{v} V destroys the {model}. It takes {} V at most.", chip.most())),
                     Some(v) if v > chip.most() => say(p.id, Warning, format!("{v} V is more than the {model} is made for. It takes {} V at most.", chip.most())),
                     Some(v) if chip.ttl && v < 4.5 => say(p.id, Warning, format!("The {model} needs 5 V at VCC. At {v} V nothing is promised.")),
-                    Some(v) if !chip.ttl && v * 0.7 > 3.3 + 1e-6 => {
+                    Some(v) if !chip.ttl && v * 0.7 > logic + 1e-6 => {
                         let weak: Vec<String> = chip.inputs().into_iter().filter(|l| gpio_on(leg(*l)).is_some()).map(called).collect();
                         if !weak.is_empty() {
                             say(p.id, Warning, format!(
-                                "At {v} V this {model} wants {:.1} V for a high level, and the ESP32 gives 3.3 V to {}. It may work on some days only. Power it from 3V3, or use a 74HCT or 74AHCT chip.",
+                                "At {v} V this {model} wants {:.1} V for a high level, and the {who} gives {logic} V to {}. It may work on some days only. Power it from 3V3, or use a 74HCT or 74AHCT chip.",
                                 v * 0.7, weak.join(", ")));
                         }
                     }
@@ -507,8 +529,8 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     let n = leg(l);
                     if Some(n) == pads.gnd || supply(n) {
                         say(p.id, Error, format!("Output {} is wired straight to a supply or to ground, which destroys it.", called(l)));
-                    } else if let (Some(g), Some(v)) = (gpio_on(n), volts.filter(|v| *v > 3.6)) {
-                        say(p.id, Error, format!("Output {} puts {v} V on GPIO{g}. ESP32 pins tolerate 3.3 V. Power the chip from 3V3, or put a voltage divider in between.", called(l)));
+                    } else if let (Some(g), Some(v)) = (gpio_on(n), volts.filter(|v| *v > logic + 0.3)) {
+                        say(p.id, Error, format!("Output {} puts {v} V on {g}. {limit}. Power the chip from 3V3, or put a voltage divider in between.", called(l)));
                     }
                 }
             }
@@ -524,7 +546,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 let volts = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == vcc).map(|q| q.value)
                     .or((Some(vcc) == pads.v5).then_some(5.)).or((Some(vcc) == pads.v3).then_some(3.3)).or(regulated(vcc));
                 if let Some(g) = gpio_on(vcc) {
-                    say(p.id, Error, format!("GPIO{g} powers this chip. Wire VCC to 3V3 or 5V."));
+                    say(p.id, Error, format!("{g} powers this chip. Wire VCC to 3V3 or 5V."));
                 } else if !wired(vcc) || !wired(ground) {
                     say(p.id, Error, format!("This {model} has no power. Wire VCC (leg {}) to {} and GND (leg {}) to GND.",
                         chip.supply().1, if chip.least > 3.3 { "5V" } else { "3V3 or 5V" }, chip.supply().0));
@@ -543,8 +565,8 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     let out = leg(u[2]);
                     if supply(out) || Some(out) == pads.gnd {
                         say(p.id, Error, format!("Output {} is wired straight to a supply or to ground, which destroys it.", called(u[2])));
-                    } else if p.kind != Kind::Comparator && let (Some(g), Some(v)) = (gpio_on(out), volts.map(|v| v - chip.top).filter(|v| *v > 3.65)) {
-                        say(p.id, Error, format!("Output {} can put {v:.1} V on GPIO{g}. ESP32 pins tolerate 3.3 V. Power the chip from 3V3, or put a voltage divider in between.", called(u[2])));
+                    } else if p.kind != Kind::Comparator && let (Some(g), Some(v)) = (gpio_on(out), volts.map(|v| v - chip.top).filter(|v| *v > logic + 0.35)) {
+                        say(p.id, Error, format!("Output {} can put {v:.1} V on {g}. {limit}. Power the chip from 3V3, or put a voltage divider in between.", called(u[2])));
                     }
                 }
             }
@@ -552,7 +574,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 let (v, g) = (net(p, "VCC"), net(p, "GND"));
                 let inputs = ["IN1", "IN2", "IN3", "IN4"].map(|n| net(p, n));
                 if let Some(pin) = gpio_on(v) {
-                    say(p.id, Error, format!("GPIO{pin} powers this motor. A pin gives 40 mA at most and the motor takes up to 200 mA. Use 5V."));
+                    say(p.id, Error, format!("{pin} powers this motor. A pin gives {most} mA at most and the motor takes up to 200 mA. Use 5V."));
                 } else if Some(v) == pads.v3 {
                     say(p.id, Warning, "3V3 is too weak for this motor. Use 5V or a separate 5 V supply.".into());
                 }
@@ -583,14 +605,14 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                     say(p.id, Error, "This strip's GND is not joined to the board's GND, so the signal at DIN has no reference.".into());
                 }
                 if let Some(pin) = gpio_on(o) {
-                    say(p.id, Error, format!("GPIO{pin} is wired to DOUT, where the colours leave the strip. Wire it to DIN."));
+                    say(p.id, Error, format!("{pin} is wired to DOUT, where the colours leave the strip. Wire it to DIN."));
                 } else if !wired(i) {
                     say(p.id, Error, "DIN is not connected, so this strip gets no colours.".into());
                 }
                 let most = p.value * 0.06;
                 let volts = c.parts.iter().find(|q| q.kind == Kind::Battery && net(q, "+") == v).map(|q| q.value).or(regulated(v));
                 if let Some(pin) = gpio_on(v) {
-                    say(p.id, Error, format!("GPIO{pin} powers these LEDs. A pin gives 40 mA at most, as much as one of them can take. Use 5V."));
+                    say(p.id, Error, format!("{pin} powers these LEDs. A pin gives {most} mA at most, as much as one of them can take. Use 5V."));
                 } else if Some(v) == pads.v3 || volts.is_some_and(|v| v < 3.5) {
                     say(p.id, Error, "3.3 V is too little for these LEDs. Wire 5V to the 5V pin or a 5 V supply.".into());
                 } else if let Some(v) = volts.filter(|v| *v > 5.5) {
@@ -614,19 +636,22 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 if let Some(pin) = gpio_on(v) {
                     let amps = if p.kind == Kind::LineSensor { "about 20 mA" } else { "100 mA" };
                     say(p.id, if p.kind == Kind::LineSensor { Warning } else { Error },
-                        format!("GPIO{pin} powers this part, which takes {amps}. A pin gives 40 mA at most; use 3V3."));
+                        format!("{pin} powers this part, which takes {amps}. A pin gives {most} mA at most; use 3V3."));
                 }
                 // Its outputs reach as high as its supply.
                 let high = pads.v5 == Some(v) || regulated(v).map_or(has(v, Kind::Battery), |v| v > 3.6);
                 let direct = outputs.iter().find_map(|o| gpio_on(net(p, o)).filter(|_| !has(net(p, o), Kind::Resistor)).map(|g| (o, g)));
-                if let Some((o, pin)) = direct.filter(|_| high) {
-                    say(p.id, Error, format!("Output {o} puts up to 5 V on GPIO{pin}, which tolerates 3.3 V. Power this part from 3V3."));
+                if let Some((o, pin)) = direct.filter(|_| high && tender) {
+                    say(p.id, Error, format!("Output {o} puts up to 5 V on {pin}, which tolerates {logic} V. Power this part from 3V3."));
                 }
             }
             _ => {}
         }
         if let Some(legs) = spi::legs(p.kind) {
             let (v, g) = (net(p, "VCC"), net(p, "GND"));
+            if !tender && gpio_on(net(p, legs.sck)).or(gpio_on(net(p, legs.mosi))).is_some() {
+                say(p.id, Warning, format!("This part is made for signals of 3.3 V, and the {who} gives {logic} V. Put a level shifter in between, or a resistor of 10 kΩ in each line."));
+            }
             let mut lines = vec![(legs.sck, net(p, legs.sck)), (legs.mosi, net(p, legs.mosi))];
             for (line, n) in &lines {
                 if Some(*n) == pads.gnd || supply(*n) {
@@ -644,7 +669,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 } else if pads.gnd != Some(g) {
                     say(p.id, Error, "This part's GND is not joined to the board's GND, so the two cannot talk.".into());
                 } else if let Some(pin) = gpio_on(v) {
-                    say(p.id, Error, format!("GPIO{pin} powers this part. A pin gives 40 mA at most; use 3V3."));
+                    say(p.id, Error, format!("{pin} powers this part. A pin gives {most} mA at most; use 3V3."));
                 } else if !supply(v) {
                     say(p.id, Warning, "VCC is not on a supply. Wire it to 3V3.".into());
                 }
@@ -667,9 +692,10 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
         used.sort();
         used.dedup();
         for g in &used {
+            let name = Name(*g, board);
             if Some(*g) != onboard && pads.gpio.get(g).is_some_and(|n| !wired(*n)) {
                 let label = code.label(*g).unwrap_or_default();
-                say(board_id, Warning, format!("Your code uses GPIO{g} ({label}), but nothing is wired to it."));
+                say(board_id, Warning, format!("Your code uses {name} ({label}), but nothing is wired to it."));
             }
         }
         // A library may start the usual bus by itself, for the parts on it.
@@ -683,7 +709,7 @@ pub fn check(c: &Circuit, board: &Board, code: &pins::Report) -> Vec<Fault> {
                 continue;
             }
             if !used.is_empty() && wired(*n) && !used.contains(g) && !code.listed.contains(g) {
-                say(board_id, Warning, format!("GPIO{g} is wired, but your code never uses it."));
+                say(board_id, Warning, format!("{} is wired, but your code never uses it.", Name(*g, board)));
             }
         }
     }

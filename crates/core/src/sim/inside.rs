@@ -176,7 +176,7 @@ impl Runner {
             }
             crate::strip::keep(&mut self.pins.lights, gpio, data);
         }
-        if let Some(why) = self.pins.shine(&mut *self.world) {
+        if let Some(why) = self.pins.shine(&mut *self.world, self.board) {
             self.say(Event::Line(why));
         }
         self.world.set_sleep(step.sleep);
@@ -204,7 +204,7 @@ impl Runner {
             }
         }
         for (g, v) in sensed.gpio.iter().filter(|(g, _)| !sensed.waves.iter().any(|w| w.gpio == **g)) {
-            let level = reads_high(*v, self.levels.get(g).copied());
+            let level = reads_high(*v, self.board.reads(), self.levels.get(g).copied());
             let turned = self.levels.insert(*g, level).is_some_and(|old| old != level);
             // The level of an output is the sketch's doing, and that of an encoder is worked out in `record`.
             let ours = matches!(self.pins.held.get(g), Some(Pin::Drive { .. })) || sensed.encoders.iter().any(|e| [e.0, e.1].contains(g));
