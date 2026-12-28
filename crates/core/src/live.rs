@@ -1,6 +1,7 @@
 //! The state of a board's pins right now, whatever measures it: the simulator,
 //! a second ESP32, or a helper inside the sketch of the board itself.
 
+use crate::board::Board;
 use crate::engine::Frame;
 use crate::probe::{Capture, Samples};
 use crate::source;
@@ -11,6 +12,8 @@ use std::sync::LazyLock;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pin {
     pub high: bool,
+    /// Its voltage is one that an input may read either way.
+    pub between: bool,
     /// Known only where the voltage was measured or simulated.
     pub volts: Option<f64>,
     /// Duty 0 to 1, and hertz.
@@ -24,14 +27,16 @@ pub struct Pin {
 /// GPIO number to state. Pins that nobody measures are left out.
 pub type Pins = BTreeMap<u8, Pin>;
 
-/// Where an ESP32 input surely reads high.
-const HIGH: f64 = 2.475;
+/// Below and above these volts an ESP32 input surely reads low and high.
+const SURE: (f64, f64) = (0.825, 2.475);
 
-pub fn from_simulation(frame: &Frame) -> Pins {
+pub fn from_simulation(frame: &Frame, board: &Board) -> Pins {
+    let (low, high) = board.sure();
+    let between = |v: f64| v > low && v < high;
     frame.gpio.iter().map(|(gpio, v)| (*gpio, match frame.pins.get(gpio) {
         // Volts are averaged over the PWM period, so they do not tell the level.
-        Some(a) => Pin { high: a.high, volts: Some(*v), pwm: a.pwm, driven: Some(a.driven), moved: a.moved },
-        None => Pin { high: *v >= HIGH, volts: Some(*v), ..Pin::default() },
+        Some(a) => Pin { high: a.high, between: !a.high && a.pwm.is_none() && between(*v), volts: Some(*v), pwm: a.pwm, driven: Some(a.driven), moved: a.moved },
+        None => Pin { high: *v >= high, between: between(*v), volts: Some(*v), ..Pin::default() },
     })).collect()
 }
 
@@ -44,7 +49,7 @@ pub fn from_probe(capture: &Capture) -> Pins {
         }).collect(),
         Samples::Analog(a) => a.channels.iter().filter_map(|c| {
             let v = *c.volts.last()?;
-            Some((c.pin, Pin { high: v >= HIGH, volts: Some(v), ..Pin::default() }))
+            Some((c.pin, Pin { high: v >= SURE.1, between: v > SURE.0 && v < SURE.1, volts: Some(v), ..Pin::default() }))
         }).collect(),
     }
 }

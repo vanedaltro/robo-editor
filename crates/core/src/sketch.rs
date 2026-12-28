@@ -27,7 +27,7 @@ mod text;
 mod types;
 mod vm;
 
-use crate::board::{Board, Chip, Led};
+use crate::board::Board;
 use crate::engine::{Pin, Sensed};
 use crate::i2c::Bus;
 use lex::Pos;
@@ -121,6 +121,11 @@ const LIBRARY: &[(&str, &str)] = &[
     ("binary.h", include_str!("../sim/binary.h")),
     ("esp_sleep.h", include_str!("../sim/esp_sleep.h")),
     ("ESP32Servo.h", include_str!("sketch/lib/ESP32Servo.h")),
+    ("Servo.h", include_str!("../sim/libraries/Servo.h")),
+    ("SoftwareSerial.h", include_str!("../sim/libraries/SoftwareSerial.h")),
+    ("ports.h", include_str!("../sim/ports.h")),
+    ("pgmspace.h", "#pragma once\n"),
+    ("avr/pgmspace.h", "#pragma once\n"),
     ("SPI.h", include_str!("sketch/lib/SPI.h")),
     ("Wire.h", include_str!("sketch/lib/Wire.h")),
     ("Adafruit_Sensor.h", include_str!("sketch/lib/Adafruit_Sensor.h")),
@@ -139,17 +144,7 @@ const LIBRARY: &[(&str, &str)] = &[
 ];
 
 fn defines(board: &Board) -> String {
-    let (sda, scl) = board.default_i2c();
-    let (chip, ports) = match board.chip {
-        Chip::Esp32 => ("ESP32", 2),
-        Chip::Esp32S3 => ("ESP32S3", 2),
-        Chip::Esp32C3 => ("ESP32C3", 1),
-    };
-    let led = if let Led::Plain { gpio, .. } = board.led { gpio } else { 2 };
-    format!(
-        "SOLDER_QUICK 1\nESP32 1\nARDUINO 10819\nARDUINO_ARCH_ESP32 1\nCONFIG_IDF_TARGET_{chip} 1\nLED_BUILTIN {led}\n\
-         SOLDER_SDA {sda}\nSOLDER_SCL {scl}\nSOLDER_I2C_PORTS {ports}\n"
-    )
+    std::iter::once("SOLDER_QUICK 1\n".to_string()).chain(board.defines().iter().map(|(name, value)| format!("{name} {value}\n"))).collect()
 }
 
 fn compile(sources: &[(String, String)], board: &Board) -> Result<code::Program, Vec<Problem>> {
@@ -219,7 +214,9 @@ fn compile_with(sources: &[(String, String)], defines: &str, library: &[(String,
 impl Vm {
     /// Checks and compiles a sketch, given as file names with their contents.
     pub fn new(sources: &[(String, String)], board: &'static Board) -> Result<Vm, Vec<Problem>> {
-        Ok(Vm { machine: vm::Machine::new(compile(sources, board)?) })
+        let mut machine = vm::Machine::new(compile(sources, board)?);
+        machine.hw.set_board(board);
+        Ok(Vm { machine })
     }
 
     /// Runs the sketch for `dt` simulated seconds, usually 0.01. `sensed` is what the

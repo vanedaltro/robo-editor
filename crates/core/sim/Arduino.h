@@ -1,6 +1,25 @@
-// Arduino-ESP32 API for running a sketch on a computer, joined to Solder's
+// The Arduino API for running a sketch on a computer, joined to Solder's
 // circuit simulator over stdin and stdout. Libraries also include it from C.
+//
+// Solder sets the SOLDER_ macros for the board, see `defines` in board.rs. What only the
+// ESP32 has is hidden from the sketches of other boards, but not from runtime.cpp.
 #pragma once
+#ifndef SOLDER_ESP
+#define SOLDER_ESP 1
+#define SOLDER_AVR 0
+#define SOLDER_ANALOGS 0
+#define SOLDER_MV 3300
+#define SOLDER_LOW_MV 1000
+#define SOLDER_HIGH_MV 2000
+#define SOLDER_ADC_BITS 12
+#endif
+#if SOLDER_ESP || defined(SOLDER_INSIDE)
+#define SOLDER_WHOLE 1
+#endif
+#if SOLDER_ESP
+// The numbers of the pins end below this. Each has a bit in some sets.
+#define SOLDER_PINS 64
+#endif
 #ifdef __cplusplus
 #include <algorithm>
 #include <cctype>
@@ -23,7 +42,9 @@
 #include <stdlib.h>
 #include <string.h>
 #endif
+#if SOLDER_WHOLE
 #include "esp_idf_version.h"
+#endif
 #include "binary.h"
 #include "pgmspace.h"
 
@@ -48,8 +69,12 @@ inline uint16_t makeWord(uint8_t h, uint8_t l) { return h << 8 | l; }
 #define INPUT 0x01
 #define OUTPUT 0x03
 #define INPUT_PULLUP 0x05
+#if SOLDER_WHOLE || !SOLDER_AVR
 #define INPUT_PULLDOWN 0x09
+#endif
+#if SOLDER_WHOLE
 #define OUTPUT_OPEN_DRAIN 0x13
+#endif
 #define RISING 1
 #define FALLING 2
 #define CHANGE 3
@@ -65,6 +90,7 @@ inline uint16_t makeWord(uint8_t h, uint8_t l) { return h << 8 | l; }
 #define LSBFIRST 0
 #define MSBFIRST 1
 #define SERIAL_8N1 0x800001c
+#if SOLDER_WHOLE
 #define IRAM_ATTR
 #define DRAM_ATTR
 // Variables that survive deep sleep lie together, so that Solder can keep them.
@@ -82,7 +108,10 @@ inline uint16_t makeWord(uint8_t h, uint8_t l) { return h << 8 | l; }
 #define EXT_RAM_ATTR
 #define ICACHE_RAM_ATTR
 #define ICACHE_FLASH_ATTR
+#endif
+#ifndef F_CPU
 #define F_CPU 240000000L
+#endif
 #define clockCyclesPerMicrosecond() (F_CPU / 1000000L)
 #ifndef LED_BUILTIN
 #define LED_BUILTIN 2
@@ -107,6 +136,7 @@ static const uint8_t SDA = SOLDER_SDA, SCL = SOLDER_SCL;
 #endif
 static const uint8_t SCK = SOLDER_SCK, MISO = SOLDER_MISO, MOSI = SOLDER_MOSI, SS = SOLDER_SS;
 
+#if SOLDER_WHOLE
 typedef enum {
   GPIO_NUM_NC = -1, GPIO_NUM_0 = 0, GPIO_NUM_1 = 1, GPIO_NUM_2 = 2, GPIO_NUM_3 = 3, GPIO_NUM_4 = 4,
   GPIO_NUM_5 = 5, GPIO_NUM_6 = 6, GPIO_NUM_7 = 7, GPIO_NUM_8 = 8, GPIO_NUM_9 = 9,
@@ -140,6 +170,7 @@ typedef int esp_err_t;
 #define heap_caps_calloc(n, size, kind) calloc(n, size)
 #define heap_caps_free(p) free(p)
 
+#endif
 #define constrain(x, lo, hi) ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
 #define sq(x) ((x) * (x))
 #define radians(d) ((d) * DEG_TO_RAD)
@@ -165,28 +196,42 @@ void pinMode(int pin, int mode);
 void digitalWrite(int pin, int value);
 int digitalRead(int pin);
 int analogRead(int pin);
+#if SOLDER_WHOLE
 uint32_t analogReadMilliVolts(int pin);
+#endif
 void delay(unsigned long ms);
 void delayMicroseconds(unsigned us);
 unsigned long millis(void);
 unsigned long micros(void);
+#if SOLDER_WHOLE
 int64_t esp_timer_get_time(void);
+#endif
 void yield(void);
+#if SOLDER_WHOLE
 uint32_t esp_random(void);
+#endif
 
 // Libraries read and write whole ports to be quick. The pins of the circuit are in
 // `solderIn`. What a library writes to a `solderPort` takes effect at the next call.
-extern volatile uint32_t solderIn[2];
+extern volatile uint32_t solderIn[3];
 volatile uint32_t *solderPort(int port);
 #define NOT_A_PIN -1
 #define NOT_A_PORT -1
 #define NOT_AN_INTERRUPT -1
-#define digitalPinToPort(pin) ((pin) > 31 ? 1 : 0)
+#define digitalPinToPort(pin) ((pin) >> 5)
 #define digitalPinToBitMask(pin) ((uint32_t)1 << ((pin) & 31))
 #define portInputRegister(port) (&solderIn[port])
 #define portOutputRegister(port) solderPort(port)
+#if SOLDER_ESP
 #define digitalPinIsValid(pin) ((pin) >= 0 && (pin) < 49)
+#else
+#define digitalPinIsValid(pin) ((pin) >= 0 && (pin) < SOLDER_PINS)
+#endif
+// What the sketch last wrote to a pin, also to an input.
+int solderLatch(int pin);
+int solderIsOutput(int pin);
 
+#if SOLDER_WHOLE
 // FreeRTOS: tasks take turns, switching whenever one waits, or after a millisecond.
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
@@ -290,6 +335,7 @@ static inline BaseType_t xTimerReset(TimerHandle_t t, TickType_t ticks) { return
 static inline BaseType_t xTimerStartFromISR(TimerHandle_t t, BaseType_t *woken) { return (void)woken, xTimerStart(t, 0); }
 static inline BaseType_t xTimerResetFromISR(TimerHandle_t t, BaseType_t *woken) { return (void)woken, xTimerStart(t, 0); }
 static inline BaseType_t xTimerStopFromISR(TimerHandle_t t, BaseType_t *woken) { return (void)woken, xTimerStop(t, 0); }
+#endif
 #ifdef __cplusplus
 }
 
@@ -441,6 +487,8 @@ class Print {
   size_t print(const Printable &p) { return p.printTo(*this); }
   size_t print(const String &s) { return write(s.c_str(), s.length()); }
   size_t print(char c) { return write((uint8_t)c); }
+  // For what turns into a byte, such as `EEPROM[0]` or the register of a port.
+  size_t print(uint8_t v, int base = 10) { return write(solderNumber(v, base, true).c_str()); }
   // With capitals, unlike String(v, HEX).
   template <class T, class = Whole<T>> size_t print(T v, int base = 10) { return write(solderNumber(v, base, true).c_str()); }
   size_t print(double v, int digits = 2) { return print(String(v, digits)); }
@@ -450,6 +498,7 @@ class Print {
   template <class T, class = typename std::enable_if<std::is_arithmetic<T>::value || std::is_enum<T>::value>::type>
   size_t println(T v) { size_t n = print(v); return n + println(); }
   template <class... A> size_t println(const A &...a) { size_t n = print(a...); return n + println(); }
+#if SOLDER_WHOLE
   size_t printf(const char *format, ...) __attribute__((format(printf, 2, 3))) {
     va_list args, again;
     va_start(args, format);
@@ -462,6 +511,7 @@ class Print {
     return write((const uint8_t *)out.data(), out.size() - 1);
   }
 
+#endif
  protected:
   void setWriteError(int e = 1) { error = e; }
 
@@ -513,24 +563,43 @@ class HardwareSerial : public Stream {
   int port;
 };
 extern HardwareSerial Serial, Serial1, Serial2;
+#if !SOLDER_ESP
+extern HardwareSerial Serial3;
+// The second USB port of the Due and the Zero. Solder's serial monitor shows both.
+#define SerialUSB Serial
+#endif
 
+#if SOLDER_WHOLE
 // The computer's clock is right already, so only the zone and the summer time count.
 void configTime(long offset, int summer, const char *server, const char * = nullptr, const char * = nullptr);
 void configTzTime(const char *zone, const char *server, const char * = nullptr, const char * = nullptr);
 bool getLocalTime(struct tm *to, uint32_t ms = 5000);
+#endif
+#if SOLDER_WHOLE || !SOLDER_AVR
 void analogReadResolution(int bits);
+#endif
+#if SOLDER_WHOLE
 inline void analogSetAttenuation(int) {}
+#endif
 void analogWrite(int pin, int value);
+#if SOLDER_WHOLE || !SOLDER_AVR
 void analogWriteResolution(int bits);
+#endif
+#if SOLDER_WHOLE
 void analogWriteFrequency(int hz);
 void dacWrite(int pin, int value);
 int touchRead(int pin);
+#endif
 unsigned long pulseIn(int pin, int state, unsigned long timeout = 1000000);
+inline unsigned long pulseInLong(int pin, int state, unsigned long timeout = 1000000) { return pulseIn(pin, state, timeout); }
 void tone(int pin, unsigned hz, unsigned long ms = 0);
 void noTone(int pin);
+#if SOLDER_WHOLE
 void neopixelWrite(int pin, int r, int g, int b);
+#endif
 // Sends bytes to a chain of addressable LEDs.
 void solderShow(int pin, const uint8_t *data, int n);
+#if SOLDER_WHOLE
 inline void rgbLedWrite(int pin, int r, int g, int b) { neopixelWrite(pin, r, g, b); }
 
 // Core 3 addresses PWM by pin, core 2 by channel. Both work here.
@@ -547,6 +616,11 @@ inline uint32_t ledcWriteNote(int pinOrChannel, note_t note, uint8_t octave) {
   return note < NOTE_MAX && octave <= 8 ? ledcWriteTone(pinOrChannel, (uint32_t)(440 * pow(2, octave - 4 + (note - NOTE_A) / 12.))) : 0;
 }
 inline bool ledcAttachChannel(int pin, uint32_t hz, int bits, int) { return ledcAttach(pin, hz, bits); }
+
+#endif
+// PWM on any pin, for libraries that make it with a timer.
+void solderPwm(int pin, uint32_t hz, int bits);
+void solderDuty(int pin, uint32_t duty);
 
 inline void shiftOut(int data, int clock, int order, int value) {
   for (int i = 0; i < 8; i++) {
@@ -570,11 +644,19 @@ long random(long max);
 long random(long min, long max);
 void randomSeed(unsigned long seed);
 
+#if SOLDER_AVR
+// Interrupts have numbers of their own on these chips. -1 is none.
+int digitalPinToInterrupt(int pin);
+#else
 #define digitalPinToInterrupt(p) (p)
+#endif
 void attachInterrupt(int pin, std::function<void()> handler, int mode);
+#if SOLDER_WHOLE
 inline void attachInterruptArg(int pin, void (*handler)(void *), void *arg, int mode) { attachInterrupt(pin, [=] { handler(arg); }, mode); }
+#endif
 void detachInterrupt(int pin);
 
+#if SOLDER_WHOLE
 // Hardware timers, in the forms of core 3 and core 2.
 typedef struct hw_timer_s hw_timer_t;
 hw_timer_t *timerBegin(uint32_t hz);
@@ -600,12 +682,14 @@ void timerAlarmEnable(hw_timer_t *);
 void timerAlarmDisable(hw_timer_t *);
 bool timerAlarmEnabled(hw_timer_t *);
 
+#endif
 // For what is missing in the simulator: using it is a mistake that names the reason.
 #define SOLDER_NOT_SIMULATED(name, why) \
   template <class... A> int name(A...) { static_assert(sizeof...(A) > 99, why); return 0; }
 SOLDER_NOT_SIMULATED(solderPortMode, "Solder does not simulate the registers that set up pins. Use pinMode().")
 #define portModeRegister(port) ((volatile uint32_t *)solderPortMode(port))
 
+#if SOLDER_WHOLE
 // The registers of the pins, as in `GPIO.out_w1ts = 1 << 5`.
 class SolderRegister {
  public:
@@ -657,9 +741,82 @@ extern EspClass ESP;
 
 inline bool psramFound() { return false; }
 
+#endif
 void setup();
 void loop();
+#if SOLDER_WHOLE
 #include "esp_sleep.h"
 #endif
+#endif
 
+#if SOLDER_WHOLE
 #include "esp32-hal-rmt.h"
+#endif
+
+#if SOLDER_ANALOGS
+#ifdef __cplusplus
+constexpr uint8_t A0 = SOLDER_A0, A1 = SOLDER_A0 + 1, A2 = SOLDER_A0 + 2, A3 = SOLDER_A0 + 3, A4 = SOLDER_A0 + 4, A5 = SOLDER_A0 + 5;
+#if SOLDER_ANALOGS > 6
+constexpr uint8_t A6 = SOLDER_A0 + 6, A7 = SOLDER_A0 + 7;
+#endif
+#if SOLDER_ANALOGS > 8
+constexpr uint8_t A8 = SOLDER_A0 + 8, A9 = SOLDER_A0 + 9, A10 = SOLDER_A0 + 10, A11 = SOLDER_A0 + 11;
+#endif
+#if SOLDER_ANALOGS > 12
+constexpr uint8_t A12 = SOLDER_A0 + 12, A13 = SOLDER_A0 + 13, A14 = SOLDER_A0 + 14, A15 = SOLDER_A0 + 15;
+#endif
+#endif
+#endif
+#if defined(ARDUINO_SAM_DUE)
+#define DAC0 66
+#define DAC1 67
+#elif defined(ARDUINO_ARCH_RENESAS)
+#define DAC 14
+#elif defined(ARDUINO_ARCH_SAMD)
+#define DAC0 14
+#endif
+#if defined(ARDUINO_ARCH_RENESAS) || defined(ARDUINO_NANO_ESP32)
+#define D0 0
+#define D1 1
+#define D2 2
+#define D3 3
+#define D4 4
+#define D5 5
+#define D6 6
+#define D7 7
+#define D8 8
+#define D9 9
+#define D10 10
+#define D11 11
+#define D12 12
+#define D13 13
+#endif
+
+#if !SOLDER_ESP
+// The voltage that analogRead() answers its highest number for, here in millivolts.
+#ifdef __cplusplus
+extern "C"
+#endif
+void analogReference(int millivolts);
+#define NUM_DIGITAL_PINS SOLDER_PINS
+#define NUM_ANALOG_INPUTS SOLDER_ANALOGS
+#if SOLDER_AVR
+#define DEFAULT SOLDER_MV
+#define INTERNAL 1100
+#define INTERNAL1V1 1100
+#define INTERNAL2V56 2560
+#define EXTERNAL 0
+#define _BV(b) (1 << (b))
+#define cli() noInterrupts()
+#define sei() interrupts()
+#ifdef __cplusplus
+#include "ports.h"
+#endif
+#else
+#define AR_DEFAULT SOLDER_MV
+#define AR_EXTERNAL 0
+#if defined(ARDUINO_ARCH_RENESAS)
+#define AR_INTERNAL 1500
+#endif
+#endif
+#endif

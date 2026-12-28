@@ -1,4 +1,4 @@
-// SPI as the ESP32 Arduino core does it. Solder plays the parts on the bus and decides
+// SPI as the Arduino cores do it. Solder plays the parts on the bus and decides
 // from the circuit which of them hear these pins.
 #pragma once
 #include <vector>
@@ -78,12 +78,18 @@ class SPIClass {
   void setClockDivider(uint32_t hz) { setFrequency(hz); }
   uint32_t getClockDivider() { return bus.hz; }
   void beginTransaction(SPISettings s) {
+#if SOLDER_ESP
     // One task at a time, as on the chip.
     if (!lock) lock = xSemaphoreCreateMutex();
     xSemaphoreTake(lock, portMAX_DELAY);
+#endif
     setFrequency(s._clock), setBitOrder(s._bitOrder), setDataMode(s._dataMode);
   }
+#if SOLDER_ESP
   void endTransaction() { if (lock) xSemaphoreGive(lock); }
+#else
+  void endTransaction() {}
+#endif
   void usingInterrupt(int) {}
 
   uint8_t transfer(uint8_t v) { return exchange(v, 1); }
@@ -122,7 +128,9 @@ class SPIClass {
   int8_t ss = -1;
   bool started = false, chosen = false;
   SolderSpi bus{-1, -1, -1, 0, false, 1000000};
+#if SOLDER_ESP
   SemaphoreHandle_t lock = nullptr;
+#endif
 
   void move(const uint8_t *out, uint8_t *in, size_t n) {
     if (!started || !n) return;

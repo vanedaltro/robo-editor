@@ -341,7 +341,7 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>, simulate: 
                     stops_due += 1;
                     session.send(Command::Open(open.clone()));
                 }
-                Typed::Pins(list) => match debug::pins(&list, project.board.chip) {
+                Typed::Pins(list) => match debug::pins(&list, project.board) {
                     Ok(_) if simulation.is_none() => println!("Only a simulated sketch can stop when a pin changes."),
                     Ok(pins) => session.send(Command::Pins(pins)),
                     Err(why) => println!("{why}"),

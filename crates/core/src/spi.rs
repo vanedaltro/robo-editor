@@ -173,7 +173,7 @@ pub struct Bus {
 
 impl Bus {
     pub fn new(circuit: &Circuit, board: &'static Board) -> Self {
-        let none = Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None };
+        let none = Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None, vin: None };
         let mut bus = Self { board, nets: None, pads: none, modules: Vec::new(), volts: BTreeMap::new(), levels: BTreeMap::new() };
         bus.set_circuit(circuit);
         bus

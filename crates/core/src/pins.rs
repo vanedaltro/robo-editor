@@ -109,10 +109,10 @@ macro_rules! re {
         static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).unwrap());
     };
 }
-re!(DEFINE, r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+\(?(?:GPIO_NUM_)?(\d+)\)?[ \t]*\r?$");
-re!(CONSTANT, r"\b(?:const|constexpr|static|int|u?int8_t|u?int16_t|u?int32_t|byte|short|gpio_num_t)\b[^;(){}=\n]*?\b(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
+re!(DEFINE, r"(?m)^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+\(?(?:GPIO_NUM_)?(\d+|A\d+|D\d+|DAC\d|LED_BUILTIN|SDA|SCL|SCK|MISO|MOSI|SS)\)?[ \t]*\r?$");
+re!(CONSTANT, r"\b(?:const|constexpr|static|int|u?int8_t|u?int16_t|u?int32_t|byte|short|gpio_num_t)\b[^;(){}=\n]*?\b(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+|A\d+|D\d+|DAC\d|LED_BUILTIN|SDA|SCL|SCK|MISO|MOSI|SS)\s*[;,]");
 // The rest of `const int LEFT = 34, RIGHT = 35;`.
-re!(ALSO, r"^\s*(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+)\s*[;,]");
+re!(ALSO, r"^\s*(\w+)\s*=\s*(?:GPIO_NUM_)?(\d+|A\d+|D\d+|DAC\d|LED_BUILTIN|SDA|SCL|SCK|MISO|MOSI|SS)\s*[;,]");
 re!(CALL, r"(?:\b(\w+)\s*(?:\.|->)\s*)?\b(pinMode|digitalWrite|digitalRead|analogWrite|analogRead|analogReadMilliVolts|dacWrite|touchRead|ledcAttach|ledcAttachPin|ledcWriteTone|tone|pulseIn|digitalPinToInterrupt|neopixelWrite|rgbLedWrite|shiftOut|shiftIn|gpio_set_direction|gpio_set_level|gpio_get_level|attach|begin|setPins)\s*\(");
 re!(RUST_GPIO, r"\bGPIO(\d+)\b");
 // Starting I2C on the board's own pins, directly or through a library.
@@ -139,6 +139,33 @@ re!(WIRELESS, r"\b(?:WiFi|esp_now_\w+|esp_wifi_\w+|esp_radio|esp_wifi)\b|<(?:WiF
 /// What the ESP32-CAM connects to its camera.
 const CAMERA_PINS: [u8; 15] = [0, 5, 18, 19, 21, 22, 23, 25, 26, 27, 32, 34, 35, 36, 39];
 
+/// The pin that code means by a number or by one of the names that Arduino gives its boards.
+fn number(text: &str, board: &Board) -> Option<u8> {
+    if text.starts_with(|c: char| c.is_ascii_digit()) {
+        return text.parse().ok();
+    }
+    // On other boards these depend on the core, except for the bus that `analyze` looks after.
+    if !board.is_arduino() {
+        return None;
+    }
+    let (sda, scl) = board.default_i2c();
+    let [sck, miso, mosi, ss] = board.default_spi();
+    match text {
+        "LED_BUILTIN" => match board.led {
+            crate::board::Led::Plain { gpio, .. } => Some(gpio),
+            _ => None,
+        },
+        "SDA" => Some(sda),
+        "SCL" => Some(scl),
+        "SCK" => Some(sck),
+        "MISO" => Some(miso),
+        "MOSI" => Some(mosi),
+        "SS" => Some(ss),
+        _ if text.starts_with(['A', 'D']) => board.pin_named(text),
+        _ => None,
+    }
+}
+
 pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
     let masked: Vec<(&Path, &str, String)> =
         files.iter().map(|(p, s)| (p.as_path(), s.as_str(), mask(s))).collect();
@@ -148,7 +175,7 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
     for (_, _, m) in &masked {
         let mut names = HashMap::new();
         for c in DEFINE.captures_iter(m).chain(CONSTANT.captures_iter(m)) {
-            if let Ok(n) = c[2].parse::<u8>() {
+            if let Some(n) = number(&c[2], board) {
                 names.insert(c[1].to_string(), n);
                 global.entry(c[1].to_string()).or_insert(n);
             }
@@ -158,7 +185,7 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             while m[..at].ends_with(',')
                 && let Some(c) = ALSO.captures(&m[at..])
             {
-                if let Ok(n) = c[2].parse::<u8>() {
+                if let Some(n) = number(&c[2], board) {
                     names.insert(c[1].to_string(), n);
                     global.entry(c[1].to_string()).or_insert(n);
                 }
@@ -173,6 +200,8 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
 
     let mut report = Report::default();
     let mut i2c = Vec::new();
+    // Pins with an interrupt where the chip has none.
+    let mut barred: Vec<u8> = Vec::new();
     // Buses with pins in the code, even where the scanner cannot tell which.
     let mut given: HashSet<String> = HashSet::new();
     for ((path, src, m), names) in masked.iter().zip(&local) {
@@ -209,15 +238,25 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
             if let Some(o) = i2c_object.filter(|_| matches!(func, "begin" | "setPins") && args.len() >= 2) {
                 given.insert(o.to_string());
             }
-            for (i, role) in roles(object, func, &args, m, i2c_object.is_some()) {
+            for (i, mut role) in roles(object, func, &args, m, i2c_object.is_some()) {
+                // A timer switches the pin, so it needs no PWM.
+                if func == "tone" && !board.chip.is_esp() {
+                    role = Role::Output;
+                }
+                // Here a small number is the number of the analog input.
+                let input = |n: u8| if role == Role::Analog && !board.chip.is_esp() && n < board.analog().1 { n + board.analog().0 } else { n };
                 let Some(range) = args.get(i) else { continue };
                 let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
-                if let Ok(n) = text.parse::<u8>() {
+                if let Some(n) = number(text, board) {
+                    let n = input(n);
                     add(range.clone(), n, None, role);
                     bus.push(n);
+                    barred.extend((func == "digitalPinToInterrupt" && !board.interrupt(n)).then_some(n));
                 } else if let Some(n) = names.get(text).or_else(|| global.get(text)) {
-                    add(range.clone(), *n, Some(text.to_string()), role);
-                    bus.push(*n);
+                    let n = input(*n);
+                    add(range.clone(), n, Some(text.to_string()), role);
+                    bus.push(n);
+                    barred.extend((func == "digitalPinToInterrupt" && !board.interrupt(n)).then_some(n));
                 } else if role == Role::I2c && matches!(text, "SDA" | "SCL") {
                     // The Arduino core defines these for every board.
                     let (sda, scl) = board.default_i2c();
@@ -241,7 +280,7 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
         for range in after(&STEPPER, 4).into_iter().chain(after(&NEOPIXEL, 1)).chain(fast).chain(texts) {
             let text = m[range.clone()].trim_start_matches("GPIO_NUM_");
             let named = names.get(text).or_else(|| global.get(text)).copied();
-            let Some(gpio) = text.parse().ok().or(named) else { continue };
+            let Some(gpio) = number(text, board).or(named) else { continue };
             let ((line, start), (_, end)) = (index.position(range.start), index.position(range.end));
             let name = named.map(|_| text.to_string());
             report.uses.push(PinUse { gpio, name, role: Role::Output, span: Span { path: path.to_path_buf(), line, start, end } });
@@ -271,6 +310,15 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
     report.listed = masked.iter().flat_map(|(_, _, m)| ARRAY.captures_iter(m).flat_map(|c| numbers(&c[1])).collect::<Vec<_>>()).collect();
     report.i2c = i2c;
     report.issues = lint(&report.uses, report.wireless, files.iter().any(|f| f.1.contains("esp_camera.h")), board);
+    for u in &report.uses {
+        if barred.contains(&u.gpio) && !report.issues.iter().any(|i| i.gpio == u.gpio && i.message.contains("attachInterrupt")) {
+            let able: Vec<String> = board.pads().filter_map(|p| match p { crate::board::Pad::Io(n) if board.interrupt(n) => Some(board.pin(n)), _ => None }).collect();
+            let message = format!("{} has no interrupt on the {}, so attachInterrupt does nothing. {}", board.pin(u.gpio), board.name,
+                if able.len() > 6 { "Use another pin.".into() } else { format!("Use {}.", able.join(", ")) });
+            report.issues.push(Issue { gpio: u.gpio, severity: Severity::Error, message, span: u.span.clone() });
+        }
+    }
+    report.issues.sort_by_key(|i| (i.severity, i.gpio));
     report
 }
 
@@ -373,6 +421,7 @@ fn lint(uses: &[PinUse], wireless: bool, camera: bool, board: &Board) -> Vec<Iss
 
     for (gpio, uses) in &by_pin {
         let gpio = *gpio;
+        let name = board.pin(gpio);
         let mut report = |u: &PinUse, severity, message: String| {
             // One pin is often touched on many lines; say each thing once.
             if !issues.iter().any(|i| i.gpio == gpio && i.message == message) {
@@ -381,42 +430,51 @@ fn lint(uses: &[PinUse], wireless: bool, camera: bool, board: &Board) -> Vec<Iss
         };
         let first = uses[0];
 
-        if !chip.has_gpio(gpio) {
-            report(first, Severity::Error, format!("GPIO{gpio} does not exist on the {}.", chip.name()));
+        if !board.has_pin(gpio) {
+            report(first, Severity::Error, format!("{name} does not exist on the {}.", if board.is_arduino() { board.name } else { chip.name() }));
             continue;
         }
-        if chip.flash(gpio) {
+        if board.flash(gpio) {
             report(first, Severity::Error, format!(
-                "GPIO{gpio} is wired to the module's flash chip. Using it crashes the board."));
+                "{name} is wired to the module's flash chip. Using it crashes the board."));
             continue;
         }
         for u in uses {
-            if chip.input_only(gpio) && (u.role.drives() || u.role == Role::I2c) {
+            if board.input_only(gpio) && (u.role.drives() || u.role == Role::I2c) {
                 report(u, Severity::Error, format!(
-                    "GPIO{gpio} is input-only, so it cannot drive anything. Move this to another pin."));
+                    "{name} is input-only, so it cannot drive anything. Move this to another pin."));
             }
-            if chip.input_only(gpio) && u.role == Role::InputPull {
+            if board.input_only(gpio) && u.role == Role::InputPull {
                 report(u, Severity::Error, format!(
-                    "GPIO{gpio} has no internal pull resistor. Add an external one or use another pin."));
+                    "{name} has no internal pull resistor. Add an external one or use another pin."));
             }
-            match (u.role, chip.adc(gpio)) {
+            if chip.is_avr() && board.input_only(gpio) && u.role == Role::Input {
+                report(u, Severity::Error, format!("{name} only works with analogRead. Move this to another pin."));
+            }
+            if u.role == Role::Pwm && !chip.is_esp() && !board.pwm(gpio) && !board.dac(gpio) && !board.input_only(gpio) {
+                let able: Vec<String> = board.pads().filter_map(|p| match p { crate::board::Pad::Io(n) if board.pwm(n) => Some(n), _ => None })
+                    .collect::<std::collections::BTreeSet<_>>().into_iter().map(|n| board.pin(n)).collect();
+                report(u, Severity::Warning, format!("{name} has no PWM, so analogWrite only switches it on or off. Use {}.", able.join(", ")));
+            }
+            match (u.role, board.adc(gpio)) {
                 (Role::Analog, None) => report(u, Severity::Error, format!(
-                    "GPIO{gpio} has no ADC, so analogRead will not work. {}", adc_hint(chip))),
+                    "{name} has no ADC, so analogRead will not work. {}", adc_hint(board))),
                 (Role::Analog, Some((2, _))) if chip == Chip::Esp32C3 => report(u, Severity::Warning, format!(
-                    "GPIO{gpio} is on ADC2, which is unreliable on the ESP32-C3. {}", adc_hint(chip))),
+                    "{name} is on ADC2, which is unreliable on the ESP32-C3. {}", adc_hint(board))),
                 (Role::Analog, Some((2, _))) if wireless => report(u, Severity::Error, format!(
-                    "GPIO{gpio} is on ADC2, which WiFi takes over. Readings fail while WiFi is on. {}",
-                    adc_hint(chip))),
+                    "{name} is on ADC2, which WiFi takes over. Readings fail while WiFi is on. {}",
+                    adc_hint(board))),
                 _ => {}
             }
-            if u.role == Role::Dac && !chip.dac(gpio) {
+            if u.role == Role::Dac && !board.dac(gpio) {
                 report(u, Severity::Error, match chip {
-                    Chip::Esp32 => format!("GPIO{gpio} has no DAC. Use GPIO25 or GPIO26."),
+                    Chip::Esp32 => format!("{name} has no DAC. Use GPIO25 or GPIO26."),
+                    _ if !chip.is_esp() => "dacWrite is only for the ESP32.".into(),
                     _ => format!("The {} has no DAC. Use PWM with a low-pass filter.", chip.name()),
                 });
             }
-            if u.role == Role::Touch && !chip.touch(gpio) {
-                report(u, Severity::Error, format!("GPIO{gpio} is not touch-capable."));
+            if u.role == Role::Touch && !board.touch(gpio) {
+                report(u, Severity::Error, format!("{name} is not touch-capable."));
             }
         }
 
@@ -425,21 +483,25 @@ fn lint(uses: &[PinUse], wireless: bool, camera: bool, board: &Board) -> Vec<Iss
             crate::board::Led::Plain { gpio: g, .. } | crate::board::Led::Rgb(g) => g == gpio,
             crate::board::Led::None => false,
         };
-        if let Some(why) = chip.strapping(gpio).filter(|_| !onboard_led) {
-            report(first, Severity::Warning, format!("GPIO{gpio} is a strapping pin: {why}."));
+        if let Some(why) = board.strapping(gpio).filter(|_| !onboard_led) {
+            report(first, Severity::Warning, format!("{name} is a strapping pin: {why}."));
         }
         if board.has_camera() && CAMERA_PINS.contains(&gpio) && camera {
-            report(first, Severity::Error, format!("GPIO{gpio} belongs to the camera of this board. Use GPIO13 or GPIO14, or GPIO2, 12 or 15 with care."));
+            report(first, Severity::Error, format!("{name} belongs to the camera of this board. Use GPIO13 or GPIO14, or GPIO2, 12 or 15 with care."));
         }
-        let (tx, rx) = chip.uart0();
-        if (gpio == tx || gpio == rx) && uses.iter().any(|u| u.role != Role::Uart) {
-            report(first, Severity::Warning, format!(
-                "GPIO{gpio} carries the UART0 {} signal, which prints the boot log and can block uploads.",
-                if gpio == tx { "TX" } else { "RX" }));
+        let (tx, rx) = board.uart(gpio);
+        if (tx || rx) && uses.iter().any(|u| u.role != Role::Uart) {
+            let line = if tx { "TX" } else { "RX" };
+            report(first, Severity::Warning, if board.is_arduino() {
+                format!("{name} is the serial line to the computer ({line}). It moves with every Serial.print, and what is wired to it can block uploads.")
+            } else {
+                format!("{name} carries the UART0 {line} signal, which prints the boot log and can block uploads.")
+            });
         }
-        if chip.usb().is_some_and(|(a, b)| gpio == a || gpio == b) {
+        let usb = board.usb(gpio);
+        if usb.0 || usb.1 {
             report(first, Severity::Warning, format!(
-                "GPIO{gpio} is a USB data line. Using it disconnects the board's native USB port."));
+                "{name} is a USB data line. Using it disconnects the board's native USB port."));
         }
 
         let mut names: Vec<(&str, &PinUse)> = Vec::new();
@@ -455,18 +517,20 @@ fn lint(uses: &[PinUse], wireless: bool, camera: bool, board: &Board) -> Vec<Iss
         if let [(a, _), (b, second), ..] = names[..]
             && !is_rust
         {
-            report(second, Severity::Error, format!("{a} and {b} are both assigned to GPIO{gpio}."));
+            report(second, Severity::Error, format!("{a} and {b} are both assigned to {name}."));
         }
     }
     issues.sort_by_key(|i| (i.severity, i.gpio));
     issues
 }
 
-fn adc_hint(chip: Chip) -> &'static str {
-    match chip {
-        Chip::Esp32 => "Use GPIO32-39.",
-        Chip::Esp32S3 => "Use GPIO1-10.",
-        Chip::Esp32C3 => "Use GPIO0-4.",
+fn adc_hint(board: &Board) -> String {
+    let (first, count) = board.analog();
+    match board.chip {
+        _ if count > 0 => format!("Use {} to {}.", board.pin(first), board.pin(first + count - 1)),
+        Chip::Esp32 => "Use GPIO32-39.".into(),
+        Chip::Esp32S3 => "Use GPIO1-10.".into(),
+        _ => "Use GPIO0-4.".into(),
     }
 }
 

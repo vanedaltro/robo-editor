@@ -373,6 +373,7 @@ impl Workspace {
         if self.tabs.iter().any(|t| t.dirty && t.path == ini) {
             return self.notify_error("Save platformio.ini before switching boards.", window, cx);
         }
+        let old = p.board;
         if let Err(e) = p.set_board(board) {
             return self.notify_error(e, window, cx);
         }
@@ -386,7 +387,8 @@ impl Workspace {
         if self.circuit_changed_on_disk() {
             self.adopt_circuit(window, cx);
         }
-        self.bench.circuit.prune(board);
+        self.bench.circuit.change_board(old, board);
+        self.bench.fit.set(true);
         self.save_circuit(window, cx);
         self.sync_from_disk(window, cx);
         self.start_language(window, cx);

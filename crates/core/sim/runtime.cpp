@@ -87,6 +87,8 @@
 #include <mach-o/ldsyms.h>
 #endif
 
+// Arduino.h shows this file everything, whatever the board.
+#define SOLDER_INSIDE 1
 #include "Arduino.h"
 #include "EEPROM.h"
 #include "Preferences.h"
@@ -133,8 +135,19 @@ struct PinState {
   int read() const { return driven() ? latch : level; }
 };
 }
-static PinState pins[64];
-static int analogBits = 12, pwmBits = 8, pwmHz = 1000;
+// Places for more pins than any board has, and sets of them with a bit for each.
+static const int PINS = 96;
+typedef unsigned __int128 PinSet;
+static inline PinSet one(int pin) { return (PinSet)1 << pin; }
+static inline int lowest(PinSet s) { return (uint64_t)s ? __builtin_ctzll((uint64_t)s) : 64 + __builtin_ctzll((uint64_t)(s >> 64)); }
+static PinSet hex(const char *&at) {
+  PinSet s = 0;
+  while (*at == ' ') at++;
+  for (; isxdigit(*at); at++) s = s << 4 | (*at <= '9' ? *at - '0' : (*at | 32) - 'a' + 10);
+  return s;
+}
+static PinState pins[PINS];
+static int analogBits = SOLDER_ADC_BITS, pwmBits = 8, pwmHz = 1000;
 static struct { double hz = 5000; int bits = 8; uint32_t duty = 0; bool used = false; } channels[16];
 
 namespace {
@@ -182,11 +195,14 @@ static int64_t lastReport = 0, written = 0;
 // The M lines sent, and those that the readings since the last K and T line know.
 static unsigned modes = 0, known = 0, settled = 0;
 // Pins with an interrupt, those whose handler still has to run, and those with an echo.
-static uint64_t handlers = 0, raised = 0, echoing = 0;
+static PinSet handlers = 0, raised = 0, echoing = 0;
 static bool handling = false;
 static thread_local bool inHandler = false;
 
 HardwareSerial Serial(0), Serial1(1), Serial2(2);
+#if !SOLDER_ESP
+HardwareSerial Serial3(3);
+#endif
 EspClass ESP;
 WiFiClass WiFi;
 bool solderOnline() { return WiFi.isConnected(); }
@@ -196,7 +212,7 @@ SPIClass SPI(SOLDER_SPI);
 // Where Preferences are kept.
 static std::string flashFile;
 
-static bool valid(int pin) { return pin >= 0 && pin < 64; }
+static bool valid(int pin) { return pin >= 0 && pin < PINS; }
 
 // From spi.inc and timers.inc, which come after everything they use.
 static bool portsUsed = false;
@@ -246,14 +262,14 @@ std::atomic<int> solderHalted{0};
 // The pins that a debugger wants to stop at when the sketch writes something else to them, a
 // bit for each. It has a breakpoint in this function, and reads which pin it was.
 extern "C" {
-volatile uint64_t solderWatched = 0;
+volatile uint64_t solderWatched[2] = {0, 0};
 volatile int solderPin = -1, solderLevel = 0;
 __attribute__((noinline)) void solderPinWatched() { __asm__ volatile(""); }
 }
-static std::atomic<int> lastWritten[64];
+static std::atomic<int> lastWritten[PINS];
 // Without the lock, because the program can stand here for long.
 static void tellPin(int pin, int value) {
-  if (pin < 0 || pin > 63 || lastWritten[pin].exchange(value) == value || !(solderWatched >> pin & 1)) return;
+  if (!valid(pin) || lastWritten[pin].exchange(value) == value || !(solderWatched[pin >> 6] >> (pin & 63) & 1)) return;
   solderPin = pin, solderLevel = value;
   solderPinWatched();
 }
@@ -290,7 +306,7 @@ static void beep() {
 // When the sketch has used up most of the last step, for `beep`.
 static std::atomic<int64_t> hungry{INT64_MAX};
 // Names a thread for the debugger. Threads of this file all have the same.
-#define INTERNAL "solder-runtime"
+#define OWN_THREAD "solder-runtime"
 static void name(const char *text) {
 #if defined(__APPLE__)
   if (debugged) pthread_setname_np(text);
@@ -440,10 +456,10 @@ struct Change {
   Signal to;
 };
 }
-static uint64_t watched = 0, chipPins = 0;
+static PinSet watched = 0, chipPins = 0;
 static unsigned watchNumber = 0;
 // `before` holds the states ahead of the first change, `latest` those after the last.
-static Signal before[64], latest[64];
+static Signal before[PINS], latest[PINS];
 static std::deque<Change> changes;
 static int64_t changesFrom = 0, noted = 0;
 static bool fresh = false;
@@ -474,15 +490,17 @@ static inline void note(int pin, int64_t at) {
 
 static void reportChanges(int64_t now);
 static void watch(const char *order) {
-  unsigned long long mask = 0, chips = 0;
-  unsigned number = 0;
-  if (sscanf(order, "%u %llx %llx", &number, &mask, &chips) < 2) return;
+  char *end;
+  unsigned number = strtoul(order, &end, 10);
+  if (end == order) return;
+  const char *at = end;
+  PinSet mask = hex(at), chips = hex(at);
   // Motors count on the edges until now.
   reportChanges(rough());
   watchNumber = number, watched = mask, chipPins = chips, fresh = true;
   changes.clear();
   changesFrom = noted = std::max(noted, rough());
-  for (int i = 0; i < 64; i++) before[i] = latest[i] = signal(pins[i]);
+  for (int i = 0; i < PINS; i++) before[i] = latest[i] = signal(pins[i]);
 }
 
 // Like "%.*f", which takes a lock on some systems. A task that was stopped while it held
@@ -515,7 +533,7 @@ static void reportChanges(int64_t now) {
     out += b, last = at;
   };
   if (fresh)
-    for (int i = 0; i < 64; i++)
+    for (int i = 0; i < PINS; i++)
       if (watched >> i & 1) add(changesFrom, i, before[i]);
   for (auto &c : changes) add(c.at, c.pin, c.to), before[c.pin] = c.to;
   out += "\n";
@@ -628,7 +646,7 @@ static void report(int64_t now, bool force = false) {
   if (!force && us - lastReport < 2000 && text.size() < 16384) return;
   lastReport = us;
   gather(now);
-  for (int i = 0; i < 64; i++) {
+  for (int i = 0; i < PINS; i++) {
     PinState &p = pins[i];
     if (!p.dirty) continue;
     p.dirty = false;
@@ -676,7 +694,7 @@ static void handle(std::shared_ptr<std::function<void()>> handler, int64_t at) {
   overdue = 0;
 }
 static void interrupt(int pin, int64_t at) {
-  raised &= ~(1ull << pin);
+  raised &= ~one(pin);
   handle(pins[pin].handler, at);
 }
 // The circuit changes a pin.
@@ -686,7 +704,7 @@ static void edge(int pin, int level, int64_t at) {
   p.level = level;
   note(pin, at);
   if (!p.handler || p.output() || !(p.edge == CHANGE || (p.edge == RISING) == (level != 0))) return;
-  if (critical) raised |= 1ull << pin;
+  if (critical) raised |= one(pin);
   else interrupt(pin, at);
 }
 
@@ -725,8 +743,8 @@ static void turn(int64_t until) {
     int64_t at = until + 1;
     for (auto &it : encoders)
       if (it.second.left() && (int64_t)(it.second.next * 1000) < at) first = &it.second, a = it.first, at = it.second.next * 1000;
-    for (uint64_t left = echoing; left; left &= left - 1) {
-      int pin = __builtin_ctzll(left);
+    for (PinSet left = echoing; left; left &= left - 1) {
+      int pin = lowest(left);
       const PinState &p = pins[pin];
       int64_t next = p.echoAt + (p.stage == 2 ? p.pulse : 0);
       if (p.stage && next < at) sonar = pin, at = next;
@@ -743,7 +761,7 @@ static void turn(int64_t until) {
     } else if (sonar >= 0) {
       PinState &p = pins[sonar];
       p.stage = p.stage == 1 ? 2 : 0;
-      if (!p.stage && !p.echo) echoing &= ~(1ull << sonar);
+      if (!p.stage && !p.echo) echoing &= ~one(sonar);
       edge(sonar, p.stage == 2, at);
     } else if (first) {
       Encoder &e = *first;
@@ -780,7 +798,7 @@ static void showShifter(const Shifter &s, int64_t at) {
   if (p.level == level) return;
   p.level = level;
   note(s.data, at);
-  if (p.handler && !p.output() && (p.edge == CHANGE || (p.edge == RISING) == (level != 0))) raised |= 1ull << s.data;
+  if (p.handler && !p.output() && (p.edge == CHANGE || (p.edge == RISING) == (level != 0))) raised |= one(s.data);
 }
 static void setShifter(Shifter s, int64_t at) {
   auto old = std::find_if(shifters.begin(), shifters.end(), [&](const Shifter &o) { return o.data == s.data; });
@@ -824,7 +842,7 @@ static void receive(const std::string &line) {
     p.sensed = true;
     waves.erase(a);
     // Schmitt trigger: between the thresholds the old level stands.
-    if (!p.driven() && !p.pwm && !p.echo && !p.shifted && (n > 2000 || n < 1000)) flips.push_back({a, n > 2000});
+    if (!p.driven() && !p.pwm && !p.echo && !p.shifted && (n > SOLDER_HIGH_MV || n < SOLDER_LOW_MV)) flips.push_back({a, n > SOLDER_HIGH_MV});
   } else if (sscanf(line.c_str() + 1, "K %u", &count) == 1) {
     known = count;
   } else if (sscanf(line.c_str() + 1, "E %d %d %d", &a, &b, &n) == 3 && valid(a) && valid(b)) {
@@ -849,8 +867,8 @@ static void receive(const std::string &line) {
   } else if (sscanf(line.c_str() + 1, "P %d %d %d", &a, &n, &b) == 3 && valid(a)) {
     PinState &p = pins[a];
     p.echo = n, p.trigger = b;
-    if (n) echoing |= 1ull << a;
-    else if (!p.stage) echoing &= ~(1ull << a);
+    if (n) echoing |= one(a);
+    else if (!p.stage) echoing &= ~one(a);
   } else if (sscanf(line.c_str() + 1, "Q %d %d %d %d %255s", &a, &b, &n, &m, word) == 5 && valid(a)) {
     setShifter({a, b, n, m, word, word}, rough());
   } else if (line[1] == 'V') {
@@ -1104,7 +1122,7 @@ static void hardware() {
   uint64_t last = 0;
   int64_t since = 0;
   bool noticed = false;
-  name(INTERNAL);
+  name(OWN_THREAD);
   for (;;) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (debugged && rough() >= hungry) hungry = INT64_MAX, beep();
@@ -1207,9 +1225,12 @@ void solderCritical(int depth) {
 void noInterrupts() { solderCritical(1); }
 void interrupts() { solderCritical(0); }
 
-void pinMode(int pin, int mode) {
-  Call c;
+static void setMode(int pin, int mode) {
   PinState &p = pins[valid(pin) ? pin : 0];
+#if SOLDER_AVR
+  // One bit of the port is the level of an output and the pull-up of an input.
+  if (valid(pin) && (mode & 0x03) != 0x03) p.latch = (mode & 0x04) != 0, showLatch(pin, p.latch);
+#endif
   if (valid(pin) && (p.mode != mode || p.pwm || p.dac >= 0)) {
     int64_t at = stamp();
     bool before = p.driven();
@@ -1232,8 +1253,14 @@ void pinMode(int pin, int mode) {
     spiSetUp(pin);
     note(pin, at);
   }
+}
+void pinMode(int pin, int mode) {
+  Call c;
+  setMode(pin, mode);
   pump();
 }
+int solderLatch(int pin) { return valid(pin) && pins[pin].latch; }
+int solderIsOutput(int pin) { return valid(pin) && pins[pin].output(); }
 
 // The first look at an input waits until the circuit has seen how it is set up, or a
 // button held at the start would not count. A chip needs no time for that, so the
@@ -1252,7 +1279,7 @@ static void look(int pin) {
   }
   omit(std::max<int64_t>(0, rough() - before));
   // Not an edge, so no interrupt.
-  if (!p.echo && !p.shifted && !p.driven() && (p.mv > 2000 || p.mv < 1000)) p.level = p.mv > 2000;
+  if (!p.echo && !p.shifted && !p.driven() && (p.mv > SOLDER_HIGH_MV || p.mv < SOLDER_LOW_MV)) p.level = p.mv > SOLDER_HIGH_MV;
   showLevel(pin, p.read());
 }
 
@@ -1265,6 +1292,10 @@ static void writeLatch(int pin, int value, int64_t now) {
   // As on the chip, an input keeps what is written for when it becomes an output.
   if (!p.output()) {
     p.latch = latch;
+#if !SOLDER_ESP && SOLDER_PULLS
+    // On this chip it switches the pull-up.
+    setMode(pin, latch ? INPUT_PULLUP : INPUT);
+#endif
   } else if (latch != p.latch || p.pwm || p.dac >= 0) {
     settle(p, at / 1000);
     p.latch = latch, p.pwm = false, p.dac = -1;
@@ -1276,8 +1307,8 @@ static void writeLatch(int pin, int value, int64_t now) {
     if (latch) p.rose = at;
     // A short pulse makes the distance sensors on this pin measure.
     else if (echoing && at - p.rose > 2000 && at - p.rose < 5000000)
-      for (uint64_t left = echoing; left; left &= left - 1) {
-        PinState &e = pins[__builtin_ctzll(left)];
+      for (PinSet left = echoing; left; left &= left - 1) {
+        PinState &e = pins[lowest(left)];
         if (e.trigger == pin && e.echo && !e.stage) e.stage = 1, e.echoAt = at + 400000, e.pulse = e.echo * 1000;
       }
   }
@@ -1316,10 +1347,31 @@ static int millivolts(int pin) {
     double part = double(now - p[i - 1].first) / std::max<int64_t>(1, p[i].first - p[i - 1].first);
     mv = p[i - 1].second + (p[i].second - p[i - 1].second) * constrain(part, 0.0, 1.0);
   }
-  return constrain(mv, 0, 3300);
+  return constrain(mv, 0, SOLDER_MV);
 }
 uint32_t analogReadMilliVolts(int pin) { Call c; return millivolts(pin); }
+#if SOLDER_ESP
 int analogRead(int pin) { Call c; return millivolts(pin) * ((1 << analogBits) - 1) / 3300; }
+#else
+static int reference = SOLDER_MV;
+int analogRead(int pin) {
+  Call c;
+  // 0 stands for A0.
+  if (pin < SOLDER_A0) pin += SOLDER_A0;
+  if (pin < SOLDER_A0 || pin >= SOLDER_A0 + SOLDER_ANALOGS) return 0;
+  int64_t steps = 1 << analogBits;
+  return std::min(steps - 1, millivolts(pin) * steps / reference);
+}
+void analogReference(int millivolts) {
+  if (millivolts > 0) {
+    reference = millivolts;
+    return;
+  }
+  static bool told = false;
+  if (!told) Serial.print("Solder: the AREF pin is not simulated, so analogRead() measures against the supply.\n");
+  told = true, reference = SOLDER_MV;
+}
+#endif
 void analogReadResolution(int bits) { analogBits = constrain(bits, 9, 16); }
 int touchRead(int pin) { Call c; return millivolts(pin) < 500 && valid(pin) && pins[pin].sensed ? 10 : 60; }
 
@@ -1336,7 +1388,7 @@ static void follow(int ch) {
   auto &c = channels[ch];
   c.used = true;
   int64_t at = stamp();
-  for (int i = 0; i < 64; i++)
+  for (int i = 0; i < PINS; i++)
     if (pins[i].channel == ch) drive(i, c.duty, c.hz, c.bits, at);
   pump();
 }
@@ -1356,19 +1408,19 @@ void ledcAttachPin(int pin, int ch) {
 // Once a sketch has set up a channel, its number means the channel and not a pin.
 static bool isChannel(int target) { return target >= 0 && target < 16 && channels[target].used; }
 bool ledcWrite(int target, uint32_t duty) {
-  uint64_t on = 0;
+  PinSet on = 0;
   {
     Call c;
     if (isChannel(target)) {
       channels[target].duty = duty, follow(target);
-      for (int i = 0; i < 64; i++)
-        if (pins[i].channel == target) on |= 1ull << i;
+      for (int i = 0; i < PINS; i++)
+        if (pins[i].channel == target) on |= one(i);
     } else {
-      if (valid(target)) drive(target, duty, pins[target].hz, pins[target].bits, stamp()), on = 1ull << target;
+      if (valid(target)) drive(target, duty, pins[target].hz, pins[target].bits, stamp()), on = one(target);
       pump();
     }
   }
-  for (; on; on &= on - 1) tellPin(__builtin_ctzll(on), duty);
+  for (; on; on &= on - 1) tellPin(lowest(on), duty);
   return true;
 }
 uint32_t ledcRead(int target) {
@@ -1388,10 +1440,18 @@ uint32_t ledcWriteTone(int target, uint32_t hz) {
   }
   return hz;
 }
+void solderPwm(int pin, uint32_t hz, int bits) { ledcAttach(pin, hz, bits); }
+void solderDuty(int pin, uint32_t duty) { ledcWrite(pin, duty); }
 void ledcDetachPin(int pin) {
   Call c;
   if (valid(pin)) pins[pin].channel = -1, drive(pin, 0, pins[pin].hz, pins[pin].bits, stamp());
   pump();
+}
+static void setVolts(int pin, double volts) {
+  PinState &p = pins[pin];
+  p.pwm = p.dirty = false, p.dac = volts;
+  note(pin, stamp());
+  sendf("V %d %s", pin, Fixed(p.dac, 3).text);
 }
 void analogWrite(int pin, int value) {
   {
@@ -1400,7 +1460,21 @@ void analogWrite(int pin, int value) {
     int top = (1 << pwmBits) - 1;
     value = constrain(value, 0, top);
     pins[pin].channel = -1;
+#if SOLDER_ESP
     drive(pin, value == top ? top + 1 : value, pwmHz, pwmBits, stamp());
+#else
+    static const int pwm[] = {SOLDER_PWM}, dacs[] = {SOLDER_DACS};
+    int hz = pin < SOLDER_PINS ? pwm[pin] : 0;
+    if (std::find(std::begin(dacs), std::end(dacs), pin) != std::end(dacs)) {
+      setVolts(pin, (SOLDER_DAC_LOW + (double)(SOLDER_DAC_HIGH - SOLDER_DAC_LOW) * value / top) / 1000);
+    } else if (hz) {
+      drive(pin, value == top ? top + 1 : value, hz, pwmBits, stamp());
+    } else {
+      // Without a timer the pin only switches, in the middle.
+      setMode(pin, OUTPUT);
+      writeLatch(pin, value > top / 2, nanos());
+    }
+#endif
     pump();
   }
   tellPin(pin, value);
@@ -1410,15 +1484,24 @@ void analogWriteFrequency(int hz) { pwmHz = hz; }
 void dacWrite(int pin, int value) {
   Call c;
   if (!valid(pin)) return;
-  PinState &p = pins[pin];
-  p.pwm = p.dirty = false, p.dac = constrain(value, 0, 255) * 3.3 / 255;
-  note(pin, stamp());
-  sendf("V %d %s", pin, Fixed(p.dac, 3).text);
+  setVolts(pin, constrain(value, 0, 255) * 3.3 / 255);
   pump();
 }
 void tone(int pin, unsigned hz, unsigned long ms) {
   Call c;
+#if SOLDER_ESP
   if (valid(pin)) tones.push_back({pin, hz, (int64_t)ms * 1000000, stamp()});
+#else
+  // Here a new tone takes the place of the one before, and while a pin plays, others cannot.
+  static int sounding = -1;
+  pump();
+  bool busy = sounding >= 0 && pins[sounding].pwm && pins[sounding].duty;
+  if (valid(pin) && !(busy && sounding != pin) && (hz || sounding == pin)) {
+    tones.clear();
+    playing.length = 0, sounding = pin, toneEnd = stamp();
+    tones.push_back({pin, hz, (int64_t)ms * 1000000, toneEnd});
+  }
+#endif
   pump();
 }
 void noTone(int pin) { tone(pin, 0, 0); }
@@ -1467,7 +1550,7 @@ int solderBus(int sda, int scl, int address, const std::vector<uint8_t> &data, s
   for (uint8_t b : data) snprintf(byte, sizeof byte, "%02x", b), request += byte;
   // Parts on the bus may hang on a pin that changed since the last report, such as one that
   // switches them off.
-  for (int i = 0; i < 64; i++)
+  for (int i = 0; i < PINS; i++)
     if (pins[i].dirty && !pins[i].pwm) sendf("Y %d %d", i, pins[i].released() ? -1 : pins[i].output() ? pins[i].latch : -1);
   std::string answer = ask('I', request);
   int result = 5, used = 0;
@@ -1515,19 +1598,35 @@ uint32_t esp_random() { return dice(); }
 long random(long lo, long hi) { return hi <= lo ? lo : lo + (long)(dice() % (unsigned long)(hi - lo)); }
 long random(long hi) { return random(0, hi); }
 
+#if SOLDER_ESP
+static int interruptPin(int number) { return number; }
+#else
+static const int interruptPins[] = {SOLDER_INTERRUPTS};
+#if SOLDER_AVR
+static int interruptPin(int number) { return number >= 0 && number < (int)std::size(interruptPins) ? interruptPins[number] : -1; }
+int digitalPinToInterrupt(int pin) {
+  auto at = std::find(std::begin(interruptPins), std::end(interruptPins), pin);
+  return at == std::end(interruptPins) ? NOT_AN_INTERRUPT : at - std::begin(interruptPins);
+}
+#else
+static int interruptPin(int number) { return std::find(std::begin(interruptPins), std::end(interruptPins), number) == std::end(interruptPins) ? -1 : number; }
+#endif
+#endif
 void attachInterrupt(int pin, std::function<void()> handler, int mode) {
   Call c;
+  pin = interruptPin(pin);
   if (!valid(pin)) return;
   look(pin);
   pump();
   pins[pin].handler = std::make_shared<std::function<void()>>(std::move(handler)), pins[pin].edge = mode;
-  handlers |= 1ull << pin, raised &= ~(1ull << pin);
+  handlers |= one(pin), raised &= ~one(pin);
 }
 void detachInterrupt(int pin) {
   Call c;
+  pin = interruptPin(pin);
   if (!valid(pin)) return;
   pins[pin].handler = nullptr;
-  handlers &= ~(1ull << pin), raised &= ~(1ull << pin);
+  handlers &= ~one(pin), raised &= ~one(pin);
 }
 
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *title, uint32_t, void *arg, UBaseType_t, TaskHandle_t *h, BaseType_t) {
@@ -1818,7 +1917,7 @@ int main(int, char **argv) {
   if (const char *order = getenv("SOLDER_WATCH")) watch(order);
   chip.unlock();
   std::thread([] {
-    name(INTERNAL);
+    name(OWN_THREAD);
     beep();
     std::string line;
     for (int c; (c = getchar()) != EOF;) {
@@ -1875,7 +1974,7 @@ int main(int, char **argv) {
   encoders.clear();
   waves.clear();
   // Pins that a global variable has set up with an interrupt.
-  for (int i = 0; i < 64; i++)
+  for (int i = 0; i < PINS; i++)
     if (handlers >> i & 1) look(i);
   for (size_t i = 0; i < numbers().size(); i++) sendf("J %zu %s", i, numbers()[i].first);
   sendf("B");

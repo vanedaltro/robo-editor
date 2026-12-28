@@ -32,7 +32,7 @@ pub trait Engine: Send {
     /// Advances by `dt` seconds with the sketch's pins held as given.
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed);
     /// The pins, as bits, of which this engine needs every edge, as stepper motors do.
-    fn listens(&self) -> u64 {
+    fn listens(&self) -> crate::board::PinSet {
         0
     }
     /// What those pins did over the last `dt` seconds of the sketch: the seconds, the pin and

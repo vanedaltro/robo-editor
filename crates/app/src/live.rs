@@ -202,6 +202,10 @@ fn sketch(project: &Project) -> Result<PathBuf, &'static str> {
     if !matches!(project.kind, Kind::PlatformIo | Kind::Arduino) {
         return Err("The live pins helper is written for Arduino sketches. For this project, use the simulation or a second ESP32.");
     }
+    // It reads the registers of an ESP32, whose pins have the numbers of the chip.
+    if !project.board.chip.is_esp() || project.board.is_arduino() {
+        return Err("The live pins helper is written for ESP32 boards whose pins go by GPIO numbers. For this board, use the simulation or a second ESP32.");
+    }
     let main = project.main_file().filter(|p| p.extension().is_some_and(|e| e == "cpp" || e == "ino"));
     main.ok_or("There is no main.cpp or .ino file to add the helper to.")
 }

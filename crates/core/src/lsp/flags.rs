@@ -60,6 +60,7 @@ pub fn prepare(project: &Project, open: &BTreeMap<PathBuf, String>, major: Optio
             bail!(note.unwrap_or("Build the project once. ESP-IDF then lists the headers that completion needs.".into()));
         }
         sim::write_files(&dir)?;
+        sim::write_absent(&dir, project.board)?;
     }
     let sources: Vec<(PathBuf, String)> = project.sources().into_iter()
         .map(|(p, text)| { let text = open.get(&p).cloned().unwrap_or(text); (p, text) })
@@ -112,10 +113,9 @@ fn text(path: &Path) -> String {
 fn simulator_args(project: &Project, dir: &Path, c: bool) -> Vec<String> {
     let compiler = if c { find(&["cc", "gcc", "clang"], &[]) } else { find(&["c++", "g++", "clang++"], &[]) };
     let mut args = vec![compiler.map_or(if c { "clang" } else { "clang++" }.into(), |p| text(&p))];
-    args.extend([if c { "-std=gnu17" } else { "-std=gnu++17" }, "-Wall", "-Wno-unused",
-        "-DESP32", "-DARDUINO=10819", "-DARDUINO_ARCH_ESP32"].map(Into::into));
+    args.extend([if c { "-std=gnu17" } else { "-std=gnu++17" }, "-Wall", "-Wno-unused"].map(Into::into));
     args.extend(sim::board_flags(project.board));
-    args.push(format!("-I{}", text(dir)));
+    args.extend([format!("-I{}", text(&dir.join(sim::ABSENT))), format!("-I{}", text(dir))]);
     let mut folders = vec![project.root.join("include"), project.root.join("src")];
     for lib in std::fs::read_dir(project.root.join("lib")).into_iter().flatten().flatten() {
         folders.extend([lib.path(), lib.path().join("src"), lib.path().join("include")]);

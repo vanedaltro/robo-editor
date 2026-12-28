@@ -292,7 +292,7 @@ fn user_folder() -> Option<PathBuf> {
 const OF_THE_CORE: &[&str] = &["FS.h", "SD.h", "SD_MMC.h", "SPIFFS.h", "LittleFS.h", "FFat.h", "BluetoothSerial.h", "HTTPClient.h", "HTTPUpdate.h", "WiFiClient.h",
     "WiFiClientSecure.h", "NetworkClient.h", "WiFiUdp.h", "WiFiMulti.h", "WiFiServer.h", "Update.h", "ArduinoOTA.h", "ESPmDNS.h", "DNSServer.h", "Client.h", "Server.h", "Udp.h",
     "IPAddress.h", "USB.h", "ESP_I2S.h", "I2S.h", "Ethernet.h", "ETH.h"];
-const OF_THE_CORE_BEGIN: &[&str] = &["BLE", "USBHID", "driver/", "esp_", "esp32", "soc/", "hal/", "rom/", "nvs", "lwip/", "mbedtls/", "esp32/"];
+const OF_THE_CORE_BEGIN: &[&str] = &["avr/", "util/", "BLE", "USBHID", "driver/", "esp_", "esp32", "soc/", "hal/", "rom/", "nvs", "lwip/", "mbedtls/", "esp32/"];
 
 fn standard(name: &str) -> bool {
     const C: &[&str] = &["assert.h", "ctype.h", "errno.h", "fenv.h", "float.h", "inttypes.h", "iso646.h", "limits.h", "locale.h", "malloc.h", "math.h",
@@ -450,7 +450,7 @@ pub fn find(project: &Project, sketch: &[(PathBuf, String)], compiler: &Path, fl
     }
     for name in &missing {
         out.notes.push(if of_the_core(name) {
-            format!("{name} belongs to the ESP32's own libraries, and Solder does not simulate it.")
+            format!("{name} belongs to the {}'s own libraries, and Solder does not simulate it.", project.board.brain())
         } else if project.kind != Kind::PlatformIo && !outside {
             format!("No library in the project has {name}. Assistants cannot use the Arduino libraries folder, so the user has to simulate this sketch in Solder.")
         } else if project.kind == Kind::PlatformIo {

@@ -21,6 +21,9 @@ pub fn allowed(chip: Chip, sda: u8, scl: u8) -> Result<(), String> {
     if sda == scl {
         return Err("SDA and SCL are two different pins.".into());
     }
+    if !chip.is_esp() {
+        return Err(format!("Solder can look for I2C parts on the ESP32, ESP32-S3 and ESP32-C3, not on the {}.", chip.name()));
+    }
     let (tx, rx) = chip.uart0();
     for gpio in [sda, scl] {
         let why = if !chip.has_gpio(gpio) {
@@ -45,7 +48,7 @@ pub fn allowed(chip: Chip, sda: u8, scl: u8) -> Result<(), String> {
 
 /// The I2C pins of `board` if it has this chip, or else the chip's usual ones.
 pub fn default_pins(chip: Chip, board: Option<&Board>) -> Result<(u8, u8), String> {
-    let board = board.filter(|b| b.chip == chip).or_else(|| BOARDS.iter().find(|b| b.chip == chip));
+    let board = board.filter(|b| b.chip == chip && !b.is_arduino()).or_else(|| BOARDS.iter().find(|b| b.chip == chip));
     let (sda, scl) = board.expect("every chip has a board").default_i2c();
     allowed(chip, sda, scl).map(|()| (sda, scl)).map_err(|e| {
         format!("The usual I2C pins of the {} are {sda} and {scl}. {e} Name the pins your parts are on.", chip.name())
@@ -76,6 +79,8 @@ fn image(chip: Chip) -> &'static [u8] {
         Chip::Esp32 => include_bytes!("../../identify/esp32.bin"),
         Chip::Esp32S3 => include_bytes!("../../identify/esp32s3.bin"),
         Chip::Esp32C3 => include_bytes!("../../identify/esp32c3.bin"),
+        // `find_i2c` turns them away.
+        _ => &[],
     }
 }
 
@@ -250,7 +255,7 @@ mod tests {
             assert!(image.windows(mark.len()).any(|w| w == mark.as_bytes()), "run identify/build.sh for the {}", chip.name());
             assert_eq!(image[0], 0xE9);
             // Chip id in the header, then only segments in RAM: flash is mapped elsewhere.
-            assert_eq!(image[12], match chip { Chip::Esp32 => 0, Chip::Esp32S3 => 9, Chip::Esp32C3 => 5 });
+            assert_eq!(image[12], match chip { Chip::Esp32 => 0, Chip::Esp32S3 => 9, _ => 5 });
             let mut at = 24;
             for _ in 0..image[1] {
                 let word = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());

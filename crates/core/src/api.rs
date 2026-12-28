@@ -1,5 +1,7 @@
-//! Reference for the Arduino-ESP32 functions hobby projects use most, shown in
+//! Reference for the Arduino functions hobby projects use most, shown in
 //! completion and hover.
+
+use crate::board::Board;
 
 pub struct Item {
     pub name: &'static str,
@@ -15,6 +17,53 @@ impl Item {
     }
 }
 
+/// Functions that only the libraries for the ESP32 have.
+const ESP_ONLY: &[&str] = &["analogReadMilliVolts", "dacWrite", "touchRead", "neopixelWrite", "Serial.printf", "configTime", "getLocalTime"];
+
+impl Item {
+    /// Whether the libraries for this board have it.
+    pub fn is_for(&self, board: &Board) -> bool {
+        let esp = ["ledc", "esp_", "xTask", "vTask"].iter().any(|p| self.name.starts_with(p)) || ESP_ONLY.contains(&self.name);
+        match self.name {
+            "analogReference" => !board.chip.is_esp(),
+            "analogReadResolution" => !board.is_avr(),
+            "WiFi.begin" => board.has_wifi(),
+            _ => board.chip.is_esp() || !esp,
+        }
+    }
+
+    /// What there is to know about it on this board.
+    pub fn about(&self, board: &Board) -> String {
+        if board.chip.is_esp() {
+            return self.doc.into();
+        }
+        let (volts, avr) = (board.chip.volts(), board.is_avr());
+        match self.name {
+            "pinMode" if avr => "Sets a pin to `INPUT`, `OUTPUT` or `INPUT_PULLUP`.".into(),
+            "digitalWrite" => format!("Drives an output `HIGH` ({volts} V) or `LOW`. A pin of this board gives at most {} mA.", board.chip.pin_milliamps()),
+            "digitalRead" if volts > 4. => "Reads `HIGH` or `LOW`. A part that works with 3.3 V is read as well, but may not stand the 5 V of an output.".into(),
+            "analogRead" => format!("Reads 0-1023 for 0-{volts} V.{}", if avr { "" } else { " `analogReadResolution` gives finer steps." }),
+            "analogWrite" => "PWM with a duty cycle of 0-255, on the pins marked `~`. Suits motors and LEDs.".into(),
+            "attachInterrupt" => "Calls `handler` on an edge. Give it `digitalPinToInterrupt(pin)`, keep the handler short, and share data through `volatile` variables. Not every pin can do it.".into(),
+            "delay" => "Waits. Nothing else in the program runs meanwhile, so for control loops compare `millis()` instead.".into(),
+            "delayMicroseconds" => "Waits this many microseconds. Nothing else in the program runs meanwhile.".into(),
+            "Wire.begin" => "Starts I2C on the pins SDA and SCL. They need pull-up resistors, which most breakout boards include.".into(),
+            "WiFi.begin" => "Joins a 2.4 GHz network. Include `WiFiS3.h` for it.".into(),
+            _ => self.doc.into(),
+        }
+    }
+
+    /// How it is declared for this board.
+    pub fn declared(&self, board: &Board) -> &'static str {
+        match self.name {
+            "Wire.begin" if !board.chip.is_esp() => "void Wire.begin()",
+            "analogRead" if !board.chip.is_esp() => "int analogRead(uint8_t pin)",
+            "WiFi.begin" if !board.chip.is_esp() => "int WiFi.begin(const char *ssid, const char *password)",
+            _ => self.signature,
+        }
+    }
+}
+
 macro_rules! items {
     ($($name:literal, $sig:literal, $doc:literal;)*) => {
         &[$(Item { name: $name, signature: $sig, doc: $doc }),*]
@@ -26,6 +75,8 @@ pub static ITEMS: &[Item] = items![
     "digitalWrite", "void digitalWrite(uint8_t pin, uint8_t value)", "Drives an output `HIGH` (3.3 V) or `LOW`. Keep each pin under about 20 mA.";
     "digitalRead", "int digitalRead(uint8_t pin)", "Reads `HIGH` or `LOW`. Inputs tolerate 3.3 V, not 5 V.";
     "analogRead", "uint16_t analogRead(uint8_t pin)", "Reads 0-4095. The scale is not linear near 0 and 3.3 V; `analogReadMilliVolts` is calibrated.";
+    "analogReadResolution", "void analogReadResolution(int bits)", "How many bits `analogRead` returns. 12 bits mean 0-4095.";
+    "analogReference", "void analogReference(uint8_t mode)", "What `analogRead` compares with: `DEFAULT` is the supply of the board. Never put volts on AREF with `DEFAULT`.";
     "analogReadMilliVolts", "uint32_t analogReadMilliVolts(uint8_t pin)", "Reads a calibrated voltage in millivolts.";
     "analogWrite", "void analogWrite(uint8_t pin, int value)", "PWM with a duty cycle of 0-255. Suits motors and LEDs.";
     "ledcAttach", "bool ledcAttach(uint8_t pin, uint32_t freq, uint8_t resolution)", "Sets PWM frequency and resolution on a pin. Needs Arduino-ESP32 core 3. 20 kHz keeps motors from whining.";
@@ -61,9 +112,14 @@ pub static ITEMS: &[Item] = items![
     "vTaskDelayUntil", "void vTaskDelayUntil(TickType_t *lastWake, TickType_t period)", "Sleeps until a fixed period has passed, which gives control loops a steady rate.";
 ];
 
+/// What the libraries for this board have.
+pub fn items(board: &Board) -> impl Iterator<Item = &'static self::Item> {
+    ITEMS.iter().filter(move |i| i.is_for(board))
+}
+
 /// Looks up `pinMode` or `Serial.begin`.
-pub fn lookup(name: &str) -> Option<&'static Item> {
-    ITEMS.iter().find(|i| i.name == name)
+pub fn lookup(name: &str, board: &Board) -> Option<&'static self::Item> {
+    items(board).find(|i| i.name == name)
 }
 
 #[cfg(test)]
@@ -72,11 +128,26 @@ mod tests {
 
     #[test]
     fn items_are_unique_and_insert_a_call() {
-        assert_eq!(lookup("millis").unwrap().insert(), "millis()");
-        assert_eq!(lookup("pinMode").unwrap().insert(), "pinMode(");
+        let esp = &crate::board::BOARDS[0];
+        assert_eq!(lookup("millis", esp).unwrap().insert(), "millis()");
+        assert_eq!(lookup("pinMode", esp).unwrap().insert(), "pinMode(");
         for i in ITEMS {
             assert!(i.signature.contains(i.name), "{}", i.name);
-            assert!(std::ptr::eq(lookup(i.name).unwrap(), i), "{} is duplicated", i.name);
+            assert_eq!(ITEMS.iter().filter(|x| x.name == i.name).count(), 1, "{} is duplicated", i.name);
         }
+    }
+
+    #[test]
+    fn each_board_has_its_own_functions() {
+        let about = |name: &str, id: &str| {
+            let b = crate::board::by_id(id).unwrap();
+            lookup(name, b).map(|i| i.about(b))
+        };
+        assert!(about("ledcAttach", "arduino-uno").is_none() && about("ledcAttach", "arduino-nano-esp32").is_some());
+        assert!(about("analogRead", "arduino-uno").unwrap().contains("0-1023 for 0-5 V"));
+        assert!(about("analogRead", "arduino-due").unwrap().contains("0-1023 for 0-3.3 V"));
+        assert!(about("analogRead", "esp32-c3-supermini").unwrap().contains("0-4095"));
+        assert!(about("WiFi.begin", "arduino-uno-r4-minima").is_none() && about("WiFi.begin", "arduino-uno-r4-wifi").unwrap().contains("WiFiS3.h"));
+        assert!(about("analogReference", "arduino-mega").is_some() && about("analogReadResolution", "arduino-mega").is_none());
     }
 }

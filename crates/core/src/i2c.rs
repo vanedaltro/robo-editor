@@ -115,7 +115,7 @@ pub fn address(p: &Part, nets: &Nets, pads: &Pads, board: &Board) -> Option<u8> 
 
 impl Bus {
     pub fn new(circuit: &Circuit, board: &'static Board) -> Self {
-        let none = Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None };
+        let none = Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None, vin: None };
         let mut bus = Self { board, pads: none, modules: Vec::new(), gpio: BTreeMap::new(), driven: BTreeMap::new(), since: Instant::now(), clock: (0., 0., Instant::now()), asked: 0., camera: false, place: None };
         bus.set_circuit(circuit);
         bus

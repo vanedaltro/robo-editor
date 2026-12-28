@@ -190,6 +190,12 @@ fn prepare(
             "Solder does not know how to debug the {chip}. Add a line such as debug_tool = esp-prog to [{section}] in platformio.ini to choose a probe.")),
     };
 
+    // The debugger speaks of the chip's pins, and the program of the board's.
+    let mut report = report.clone();
+    if project.board.is_arduino() {
+        report.uses.iter_mut().for_each(|u| u.gpio = project.board.on_chip(u.gpio).unwrap_or(u.gpio));
+    }
+    let report = &report;
     let mut notes = notes(chip.ok(), &tool, report);
     if config.get(&section, "build_flags").is_some_and(|f| f.contains("ARDUINO_USB_MODE=0")) && tool == BUILTIN {
         notes.push("Warning: ARDUINO_USB_MODE=0 in build_flags hands the USB connector to the program, which cuts off the chip's own debugger. Remove it while you debug.".into());
@@ -245,6 +251,7 @@ fn jtag_pins(chip: Chip, tool: &str) -> Vec<(u8, &'static str)> {
         (_, BUILTIN) => chip.usb().map(|(dm, dp)| vec![(dm, "USB D-"), (dp, "USB D+")]).unwrap_or_default(),
         (Chip::Esp32S3, _) => vec![(39, "TCK"), (40, "TDO"), (41, "TDI"), (42, "TMS")],
         (Chip::Esp32C3, _) => vec![(4, "TMS"), (5, "TDI"), (6, "TCK"), (7, "TDO")],
+        _ => Vec::new(),
     }
 }
 
@@ -253,6 +260,7 @@ pub fn hardware_breakpoints(chip: Chip) -> usize {
     match chip {
         Chip::Esp32 | Chip::Esp32S3 => 2,
         Chip::Esp32C3 => 8,
+        _ => 0,
     }
 }
 

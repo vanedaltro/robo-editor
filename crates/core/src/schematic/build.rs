@@ -103,11 +103,16 @@ fn bare(pin: &str) -> &str {
 fn pad(name: &str, board: &Board) -> Option<String> {
     let n = name.trim_start_matches('+').to_uppercase();
     let number = n.strip_prefix("GPIO").or_else(|| n.strip_prefix("IO")).filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+    let vin = if board.is_arduino() { "VIN" } else { "5V" };
     let pad = match n.as_str() {
         "0" | "GND" => "GND".to_string(),
         "3V3" | "3.3V" | "3V3V" | "3V" => "3V3".into(),
-        "5V" | "VIN" | "VBUS" | "VUSB" => "5V".into(),
-        "EN" => "EN".into(),
+        "5V" | "VBUS" | "VUSB" => "5V".into(),
+        "VIN" => vin.into(),
+        "EN" | "RESET" => if board.is_arduino() { "RESET".into() } else { "EN".into() },
+        // An own rule for the names on Arduino boards: a mere number would be a net like any other.
+        _ if board.is_arduino() && number.is_none() => board.pin(board.pin_named(&n).filter(|_| !n.starts_with(|c: char| c.is_ascii_digit()))?),
+        _ if board.is_arduino() => board.pin(number?.parse().ok()?),
         _ => format!("GPIO{}", number?),
     };
     Part::new(Kind::Board).terminal(&pad, board).map(|_| pad)
@@ -296,7 +301,7 @@ fn pair(reals: &mut Vec<Real>, board: &Board) {
 fn boxed(f: &Flat, own: &str, board: &Board) -> Found {
     let key = |t: &str| word(&t.replace(" (", " ").replace([')', ','], "")).to_lowercase();
     let own = own.rsplit_once("_v").filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(own, |o| o.0).to_lowercase();
-    if own == key(board.name) || own.starts_with("esp32") {
+    if own == key(board.name) || own.starts_with("esp32") || own.starts_with("arduino") {
         let pads: Vec<(String, String)> = f.pins.iter().filter_map(|(pin, net)| Some((pad(bare(pin), board)?, net.clone()))).collect();
         if !pads.is_empty() {
             return Found::Board(pads);
@@ -538,8 +543,7 @@ fn beside(c: &Circuit, name: &str, board: &Board, used: &mut HashSet<usize>) -> 
     let b = c.board_part()?;
     let t = (0..b.terminal_count(board)).filter(|t| b.terminal_name(*t, board) == name).find(|t| !used.contains(t))?;
     used.insert(t);
-    let (x, y) = b.position(t, board);
-    c.end_at(x, y + if t < board.right.len() { -1 } else { 1 }, board)
+    c.at_pad(b, t, board)
 }
 
 /// Puts a schematic on breadboards, with the ESP32 of the project on its own.

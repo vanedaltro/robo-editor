@@ -55,7 +55,7 @@ impl Workspace {
         let Some(m) = self.rewind.tape.at(at) else { return };
         let (place, trail, now) = (m.frame.place.clone(), self.rewind.tape.trail(at), Instant::now());
         self.live.hold(false, now);
-        self.live.take(Origin::Simulation, live::from_simulation(&m.frame), now);
+        self.live.take(Origin::Simulation, live::from_simulation(&m.frame, self.board()), now);
         // Pins of the past do not fade.
         if time.is_some() || self.debug.holds_simulation() {
             self.live.hold(true, now);

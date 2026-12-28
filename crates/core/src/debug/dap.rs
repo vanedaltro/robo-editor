@@ -140,7 +140,9 @@ pub(super) struct Worker {
     /// Values whose parts are shown.
     open: Vec<String>,
     /// The pins that stop the program when they change.
-    pins: u64,
+    pins: crate::board::PinSet,
+    /// The program may still watch pins above 63.
+    far: bool,
     snapshot: Snapshot,
     /// The whole call stack, of which the snapshot shows a part, and the adapter's number for
     /// each frame.
@@ -162,7 +164,7 @@ impl Worker {
             plan: plan.clone(), inputs, rx, hurry, tether, on_event, real, adapter: None, number: 0, sequence: 0, queue: VecDeque::new(),
             attaching: None, attached: None, initialized: false, greeted: false, running: false, quiet: false, asked: false, stopped: None,
             goal: None, aim: None, stopping: false, leaving: false, gone: false, over: false, trouble: None, wanted, sources: Vec::new(), placed: HashMap::new(),
-            known: HashMap::new(), watches, open: Vec::new(), pins: 0, snapshot: Snapshot::default(), all: Vec::new(), frames: Vec::new(), fallen: false,
+            known: HashMap::new(), watches, open: Vec::new(), pins: 0, far: false, snapshot: Snapshot::default(), all: Vec::new(), frames: Vec::new(), fallen: false,
         }
     }
 
@@ -551,9 +553,16 @@ impl Worker {
     /// Tells the stopped program which pins matter.
     fn tell_pins(&mut self) {
         let frame = self.frames.first().copied();
-        let set = format!("*(unsigned long long *)&solderWatched = {}ull", self.pins);
-        if let Err(e) = self.call("evaluate", json!({"expression": set, "context": "watch", "frameId": frame})) {
-            self.emit(Event::Error(e));
+        let (low, high) = (self.pins as u64, (self.pins >> 64) as u64);
+        let mut sets = vec![format!("*(unsigned long long *)&solderWatched = {low}ull")];
+        if high != 0 || self.far {
+            sets.push(format!("*((unsigned long long *)&solderWatched + 1) = {high}ull"));
+        }
+        self.far = high != 0;
+        for set in sets {
+            if let Err(e) = self.call("evaluate", json!({"expression": set, "context": "watch", "frameId": frame})) {
+                self.emit(Event::Error(e));
+            }
         }
     }
 

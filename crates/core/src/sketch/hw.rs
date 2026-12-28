@@ -3,6 +3,7 @@
 //!
 //! All times are in nanoseconds since the start.
 
+use crate::board::{BOARDS, Board, PINS, PinSet};
 use crate::engine::{Pin, Sensed};
 use crate::logic::Answer;
 use std::collections::{BTreeMap, VecDeque};
@@ -55,6 +56,12 @@ impl PinState {
     }
     pub fn read(&self) -> bool {
         if self.driven() { self.latch } else { self.level }
+    }
+    pub fn is_output(&self) -> bool {
+        self.output()
+    }
+    pub fn latch(&self) -> bool {
+        self.latch
     }
     pub fn show(&self) -> Pin {
         if self.pwm {
@@ -154,6 +161,8 @@ pub struct Hardware {
     pub pins: Vec<PinState>,
     pub channels: Vec<Channel>,
     pub analog_bits: i32,
+    /// Millivolts that `analogRead` answers its highest number for.
+    pub reference: i64,
     pub pwm_bits: i32,
     pub pwm_hz: i32,
     encoders: Vec<Encoder>,
@@ -164,8 +173,11 @@ pub struct Hardware {
     /// The pin that plays until then, if the tone has an end.
     playing: Option<u8>,
     tone_end: i64,
+    /// The pin of the last tone.
+    sounding: Option<u8>,
     /// Pins whose handler has to run.
-    pub raised: u64,
+    pub raised: PinSet,
+    pub board: &'static Board,
     /// When something happens next by itself.
     pub next: i64,
     from: i64,
@@ -177,7 +189,7 @@ pub struct Hardware {
 }
 
 pub fn valid(pin: i64) -> Option<usize> {
-    usize::try_from(pin).ok().filter(|p| *p < 64)
+    usize::try_from(pin).ok().filter(|p| *p < PINS as usize)
 }
 
 impl Hardware {
@@ -187,9 +199,13 @@ impl Hardware {
             moved: 0, handler: None, edge: 0, shown: None,
         };
         Self {
-            pins: vec![pin; 64], channels: vec![Channel { hz: 5000., bits: 8, ..Channel::default() }; 16], analog_bits: 12, pwm_bits: 8, pwm_hz: 1000, encoders: Vec::new(),
-            echoes: Vec::new(), waves: Vec::new(), shifters: Vec::new(), tones: VecDeque::new(), playing: None, tone_end: 0, raised: 0, next: i64::MAX, from: 0, to: 0, changes: Vec::new(), pixels: Vec::new(), machines: Vec::new(),
+            board: &BOARDS[0], pins: vec![pin; PINS as usize], channels: vec![Channel { hz: 5000., bits: 8, ..Channel::default() }; 16], analog_bits: 12, reference: 3300, pwm_bits: 8, pwm_hz: 1000, encoders: Vec::new(),
+            echoes: Vec::new(), waves: Vec::new(), shifters: Vec::new(), tones: VecDeque::new(), playing: None, tone_end: 0, sounding: None, raised: 0, next: i64::MAX, from: 0, to: 0, changes: Vec::new(), pixels: Vec::new(), machines: Vec::new(),
         }
+    }
+
+    pub fn set_board(&mut self, board: &'static Board) {
+        (self.board, self.analog_bits, self.reference) = (board, board.chip.analog_bits() as i32, (board.chip.volts() * 1000.) as i64);
     }
 
     /// The pins as the sketch has set them up.
@@ -199,6 +215,7 @@ impl Hardware {
     /// The board restarts: all pins let go, and the circuit stays.
     pub fn reset(&mut self, now: i64) {
         let old = std::mem::replace(self, Self::new());
+        self.set_board(old.board);
         (self.from, self.to, self.changes, self.pixels, self.encoders) = (old.from, old.to, old.changes, old.pixels, old.encoders);
         (self.echoes, self.shifters) = (old.echoes, old.shifters);
         for (i, (p, o)) in self.pins.iter_mut().zip(old.pins).enumerate() {
@@ -249,12 +266,13 @@ impl Hardware {
             let held = p.driven() || p.pwm || self.echoes.iter().any(|e| e.pin == *pin) || self.encoders.iter().any(|e| e.a == *pin || e.b == *pin)
                 || sensed.answers.iter().any(|a| a.data == *pin) || sensed.waves.iter().any(|w| w.gpio == *pin);
             // Schmitt trigger: between the thresholds the old level stands.
-            if !held && !(1000..=2000).contains(&mv) {
-                self.edge(*pin, mv > 2000, from);
+            let (low, high) = self.board.reads();
+            if !held && !(low..=high).contains(&(f64::from(mv) / 1000.)) {
+                self.edge(*pin, f64::from(mv) > high * 1000., from);
             }
         }
         for (a, b, n) in &sensed.encoders {
-            if *a > 63 || *b > 63 {
+            if *a >= PINS || *b >= PINS {
                 continue;
             }
             let i = self.encoders.iter().position(|e| (e.a, e.b) == (*a, *b)).unwrap_or_else(|| {
@@ -266,7 +284,7 @@ impl Hardware {
         }
         self.encoders.iter_mut().for_each(Encoder::follow);
         for (pin, trigger, us) in &sensed.echoes {
-            if *pin > 63 {
+            if *pin >= PINS {
                 continue;
             }
             let length = i64::from(*us) * 1000;
@@ -282,7 +300,7 @@ impl Hardware {
             }
         }
         let at = |share: f64| from + (share * (to - from) as f64) as i64;
-        self.waves = sensed.waves.iter().filter(|w| w.gpio < 64).map(|w| Played {
+        self.waves = sensed.waves.iter().filter(|w| w.gpio < PINS).map(|w| Played {
             pin: w.gpio,
             points: w.points.iter().map(|(t, v)| (at(*t), (v * 1000.).round() as i32)).collect(),
             edges: w.edges.iter().map(|(t, high)| (at(*t), *high)).collect(),
@@ -353,7 +371,7 @@ impl Hardware {
             }
             None => i64::from(self.pins[pin].mv),
         };
-        mv.clamp(0, 3300)
+        mv.clamp(0, (self.board.chip.volts() * 1000.) as i64)
     }
 
     fn high(&self, pin: Option<u8>) -> bool {
@@ -374,7 +392,7 @@ impl Hardware {
     }
     fn show_shifters(&mut self, at: i64) {
         let levels: Vec<(u8, bool)> = self.shifters.iter().map(|s| (s.answer.data, s.taken.as_bytes().get(s.out.min(s.taken.len() - 1)) == Some(&b'1'))).collect();
-        for (pin, level) in levels.into_iter().filter(|l| l.0 < 64) {
+        for (pin, level) in levels.into_iter().filter(|l| l.0 < PINS) {
             self.edge(pin, level, at);
         }
     }
@@ -401,12 +419,16 @@ impl Hardware {
     }
 
     pub fn mode(&mut self, pin: usize, mode: i32, now: i64) {
+        let avr = self.board.is_avr();
         let p = &mut self.pins[pin];
         if p.mode == mode && !p.pwm && p.dac.is_none() {
             return;
         }
         let before = p.driven();
         p.unread = p.mode == 0 && mode & 3 != 3;
+        if avr && mode & 3 != 3 {
+            p.latch = mode & 4 != 0;
+        }
         (p.mode, p.pwm, p.dac) = (mode, false, None);
         if !p.driven() {
             p.fresh = true;
@@ -434,6 +456,10 @@ impl Hardware {
         // As on the chip, an input keeps what is written for when it becomes an output.
         if !p.output() {
             p.latch = high;
+            // On some chips this switches the pull-up.
+            if self.board.write_pulls() {
+                self.mode(pin, if high { 0x05 } else { 1 }, now);
+            }
             return;
         }
         if p.latch == high && !p.pwm && p.dac.is_none() {
@@ -475,7 +501,7 @@ impl Hardware {
     pub fn follow(&mut self, channel: usize, now: i64) {
         self.channels[channel].used = true;
         let c = self.channels[channel].clone();
-        for pin in 0..64 {
+        for pin in 0..self.pins.len() {
             if self.pins[pin].channel == Some(channel) {
                 self.drive(pin, c.duty, c.hz, c.bits, now);
             }
@@ -492,6 +518,20 @@ impl Hardware {
         self.plan();
         self.serve(now);
         true
+    }
+    /// As on other chips than the ESP32: a new tone takes the place of the one before, and
+    /// while a pin plays, the others cannot.
+    pub fn tone_now(&mut self, pin: usize, hz: u32, length: i64, now: i64) {
+        self.serve(now);
+        let sounds = |p: &PinState| p.pwm && p.duty > 0;
+        if self.sounding.is_some_and(|s| s as usize != pin && sounds(&self.pins[s as usize])) || (hz == 0 && self.sounding != Some(pin as u8)) {
+            return;
+        }
+        self.tones.clear();
+        (self.playing, self.tone_end, self.sounding) = (None, now, Some(pin as u8));
+        self.tones.push_back(Tone { pin: pin as u8, hz, length, at: now });
+        self.plan();
+        self.serve(now);
     }
     fn silence(&mut self, pin: u8, at: i64) {
         let p = &self.pins[pin as usize];

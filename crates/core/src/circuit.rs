@@ -1,7 +1,7 @@
 //! Breadboard circuits: parts on a 0.1 inch grid, joined by wires and breadboard strips.
 
 use crate::analog;
-use crate::board::{Board, Led, Pad};
+use crate::board::{Board, Led, Pad, Shape};
 use crate::logic::{Chip, Function};
 use crate::own::{Own, Shelf};
 use crate::project::Template;
@@ -457,7 +457,8 @@ pub struct Circuit {
 
 /// Height between the two pin rows, in grid units.
 pub fn board_width(board: &Board) -> i32 {
-    if board.left.len() <= 8 { 6 } else { 9 }
+    // As far apart as the sockets of an Uno.
+    if let Shape::Plug(width) = board.shape { width } else { 19 }
 }
 
 impl Part {
@@ -518,7 +519,7 @@ impl Part {
     pub fn terminal_count(&self, board: &Board) -> usize {
         match (self.kind, self.kind.columns()) {
             (_, Some(cols)) => cols as usize * HOLE_ROWS.len(),
-            (Kind::Board, _) => board.left.len() + board.right.len(),
+            (Kind::Board, _) => board.pads().count(),
             _ => self.kind.spec().terminals.len(),
         }
     }
@@ -529,8 +530,13 @@ impl Part {
         }
         if self.kind == Kind::Board {
             // The pinout turned a quarter: its right column becomes the top row.
-            let n = board.right.len();
-            return if t < n { (t as i32, 0) } else { ((t - n) as i32, board_width(board)) };
+            let (n, m) = (board.right.len(), board.left.len());
+            return match t {
+                t if t < n => (t as i32, 0),
+                // Both rows of an Arduino board end at the same edge.
+                t if t < n + m => ((t - n + if board.is_shield() { n - m } else { 0 }) as i32, board_width(board)),
+                t => ((n + 1 + (t - n - m) % 2) as i32, ((t - n - m) / 2) as i32),
+            };
         }
         self.kind.spec().terminals.get(t).map_or((0, 0), |t| (t.1, t.2))
     }
@@ -552,13 +558,7 @@ impl Part {
             return format!("{row}{}", t / HOLE_ROWS.len() + 1);
         }
         if self.kind == Kind::Board {
-            return match board_pad(board, t) {
-                Some(Pad::Io(n)) => format!("GPIO{n}"),
-                Some(Pad::V3) => "3V3".into(),
-                Some(Pad::V5) => "5V".into(),
-                Some(Pad::Gnd) => "GND".into(),
-                _ => "EN".into(),
-            };
+            return board_pad(board, t).map_or(String::new(), |p| board.pad_name(p));
         }
         self.leg(t).into()
     }
@@ -582,6 +582,7 @@ impl Part {
     /// Outline after rotation: left, top, right, bottom, in grid units.
     pub fn bounds(&self, board: &Board) -> (f32, f32, f32, f32) {
         let (l, t, r, b) = match self.kind {
+            Kind::Board if board.is_shield() => (-3.2, -1.2, board.right.len() as f32 + if board.tail.is_empty() { 0.8 } else { 3.7 }, board_width(board) as f32 + 1.2),
             Kind::Board => (-1.2, -0.7, board.left.len() as f32 + 0.2, board_width(board) as f32 + 0.7),
             _ => self.body(),
         };
@@ -598,7 +599,7 @@ impl Part {
 }
 
 pub fn board_pad(board: &Board, t: usize) -> Option<Pad> {
-    board.right.iter().chain(board.left).nth(t).copied()
+    board.pads().nth(t)
 }
 
 /// Which terminals are electrically joined.
@@ -621,7 +622,11 @@ impl Circuit {
     pub fn new(board: &Board) -> Self {
         let mut c = Self::default();
         c.add(Kind::Breadboard, 0, 0);
-        c.add(Kind::Board, 1, if board_width(board) == 9 { 4 } else { 6 });
+        match board.shape {
+            Shape::Plug(9) => c.add(Kind::Board, 1, 4),
+            Shape::Plug(_) => c.add(Kind::Board, 1, 6),
+            Shape::Shield => c.add(Kind::Board, 3, -22),
+        };
         c
     }
 
@@ -683,6 +688,40 @@ impl Circuit {
         let parts = &self.parts;
         let ok = |e: &End| parts.iter().any(|p| p.id == e.part && e.terminal < p.terminal_count(board));
         self.wires.retain(|w| ok(&w.a) && ok(&w.b));
+    }
+
+    /// Puts another board in the place of the old one. Wires on its pads go to the pads with the
+    /// same names, or away. Those in the breadboard stay in their holes.
+    pub fn change_board(&mut self, old: &Board, new: &Board) {
+        let Some((ix, id)) = self.parts.iter().enumerate().find(|(_, p)| p.kind == Kind::Board).map(|(ix, p)| (ix, p.id)) else { return };
+        let pads: Vec<Pad> = new.pads().collect();
+        let mut used = Vec::new();
+        let mut moved = |e: &mut End| {
+            if e.part != id {
+                return true;
+            }
+            let Some(pad) = board_pad(old, e.terminal) else { return false };
+            // Several pads are GND. Two wires on two of them stay apart while there are enough.
+            let same = |free: bool| (0..pads.len()).find(|t| pads[*t] == pad && !(free && used.contains(t)));
+            let there = Some(e.terminal).filter(|t| pads.get(*t) == Some(&pad));
+            let Some(to) = there.or_else(|| same(true)).or_else(|| same(false)) else { return false };
+            used.push(to);
+            e.terminal = to;
+            true
+        };
+        self.wires.retain_mut(|w| moved(&mut w.a) && moved(&mut w.b));
+        if old.is_shield() != new.is_shield() {
+            let bench = self.parts.iter().find(|p| p.kind.columns().is_some()).map(|p| (p.x, p.y));
+            let top = self.parts.iter().filter(|p| p.id != id).map(|p| p.bounds(new).1).fold(f32::MAX, f32::min);
+            let board = &mut self.parts[ix];
+            board.turns = 0;
+            (board.x, board.y) = match (new.shape, bench) {
+                (Shape::Shield, at) if top < f32::MAX => (at.map_or(board.x, |b| b.0 + 3), (top - 2.2).floor() as i32 - board_width(new)),
+                (Shape::Plug(width), Some((x, y))) => (x + 1, y + if width == 9 { 4 } else { 6 }),
+                _ => (board.x, board.y),
+            };
+        }
+        self.prune(new);
     }
 
     fn next_id(&self) -> u32 {
@@ -792,7 +831,8 @@ impl Circuit {
             let mut first: HashMap<String, usize> = HashMap::new();
             for t in 0..b.terminal_count(board) {
                 let i = index[&End { part: b.id, terminal: t }];
-                joins.push((i, *first.entry(b.terminal_name(t, board)).or_insert(i)));
+                let name = b.terminal_name(t, board);
+                joins.push((i, *first.entry(if name == "IOREF" { board.rail().into() } else { name }).or_insert(i)));
             }
         }
         for p in self.parts.iter().filter(|p| p.kind == Kind::MotorDriver) {
@@ -833,10 +873,18 @@ impl Circuit {
         legs.min_by_key(|(p, _)| p.kind != Kind::Board).map(|(p, terminal)| End { part: p.id, terminal })
     }
 
-    /// The hole beside a board pad that stays free, so a wire can go there.
+    /// The hole beside a board pad that stays free, so a wire can go there. Boards that lie
+    /// beside the breadboard have sockets of their own.
     fn beside(&self, name: &str, board: &Board) -> Option<End> {
         let b = self.board_part()?;
         let t = b.terminal(name, board)?;
+        self.at_pad(b, t, board)
+    }
+
+    pub fn at_pad(&self, b: &Part, t: usize, board: &Board) -> Option<End> {
+        if board.is_shield() {
+            return Some(End { part: b.id, terminal: t });
+        }
         let (x, y) = b.position(t, board);
         let out = if t < board.right.len() { -1 } else { 1 };
         self.end_at(x, y + out, board)
@@ -846,7 +894,10 @@ impl Circuit {
     pub fn starter(template: Template, board: &Board) -> Self {
         let mut c = Self::new(board);
         let s = board.suggested;
-        let g = |n: u8| format!("GPIO{n}");
+        let g = |n: u8| board.pin(n);
+        // Chips that talk to the board take the volts of its logic.
+        let rail = board.rail();
+        let tolerant = rail == "5V";
         let (red, black, yellow, blue, green, orange, violet) = (0, 1, 2, 3, 4, 5, 6);
         // (part, terminal) to board pad.
         let pad = |c: &mut Self, part: u32, term: &str, pad: &str, color| {
@@ -879,11 +930,11 @@ impl Circuit {
                 let motor = c.add(Kind::EncoderMotor, 51, 8);
                 let bat = c.add(Kind::Battery, 40, 17);
                 for (t, p, color) in [("PWMA", g(s.pwm), yellow), ("AIN1", g(s.dir_a), blue), ("AIN2", g(s.dir_b), green),
-                    ("STBY", "3V3".into(), red), ("VCC", "3V3".into(), red)] {
+                    ("STBY", rail.into(), red), ("VCC", rail.into(), red)] {
                     pad(&mut c, d, t, &p, color);
                 }
                 pad(&mut c, d, "GND", "GND", black);
-                for (t, p, color) in [("A", g(s.enc_a), orange), ("B", g(s.enc_b), violet), ("VCC", "3V3".into(), red),
+                for (t, p, color) in [("A", g(s.enc_a), orange), ("B", g(s.enc_b), violet), ("VCC", rail.into(), red),
                     ("GND", "GND".into(), black)] {
                     pad(&mut c, motor, t, &p, color);
                 }
@@ -898,8 +949,8 @@ impl Circuit {
                 let (left, right) = (c.add(Kind::DcMotor, 50, 8), c.add(Kind::DcMotor, 58, 8));
                 let bat = c.add(Kind::Battery, 40, 17);
                 c.part_mut(bat).unwrap().value = 5.0;
-                for (t, p, color) in [("PWMA", g(s.pwm), yellow), ("PWMB", g(s.servo), orange), ("AIN1", "3V3".into(), red), ("BIN1", "3V3".into(), red),
-                    ("AIN2", "GND".into(), black), ("BIN2", "GND".into(), black), ("STBY", "3V3".into(), red), ("VCC", "3V3".into(), red), ("GND", "GND".into(), black)] {
+                for (t, p, color) in [("PWMA", g(s.pwm), yellow), ("PWMB", g(s.servo), orange), ("AIN1", rail.into(), red), ("BIN1", rail.into(), red),
+                    ("AIN2", "GND".into(), black), ("BIN2", "GND".into(), black), ("STBY", rail.into(), red), ("VCC", rail.into(), red), ("GND", "GND".into(), black)] {
                     pad(&mut c, d, t, &p, color);
                 }
                 for (motor, a, b) in [(left, "AO1", "AO2"), (right, "BO1", "BO2")] {
@@ -915,17 +966,21 @@ impl Circuit {
                 // Middle, left and right, in the order in which a robot gets them.
                 for (x, y, pin) in [(8, 30, s.dir_b), (1, 30, s.dir_a), (15, 30, s.enc_a)] {
                     let eye = c.add(Kind::LineSensor, x, y);
-                    for (t, p, color) in [("VCC", "3V3".into(), red), ("GND", "GND".into(), black), ("DO", g(pin), violet)] {
+                    for (t, p, color) in [("VCC", rail.into(), red), ("GND", "GND".into(), black), ("DO", g(pin), violet)] {
                         pad(&mut c, eye, t, &p, color);
                     }
                 }
                 let sonar = c.add(Kind::Ultrasonic, 52, 19);
-                let (r1, r2) = (c.add(Kind::Resistor, 48, 24), c.add(Kind::Resistor, 54, 24));
-                c.part_mut(r1).unwrap().value = 1000.;
-                c.part_mut(r2).unwrap().value = 2000.;
                 join(&mut c, (bat, "+"), (sonar, "VCC"), red);
                 join(&mut c, (bat, "-"), (sonar, "GND"), black);
                 pad(&mut c, sonar, "TRIG", &g(s.trig), blue);
+                if tolerant {
+                    pad(&mut c, sonar, "ECHO", &g(s.enc_b), green);
+                    return c;
+                }
+                let (r1, r2) = (c.add(Kind::Resistor, 48, 24), c.add(Kind::Resistor, 54, 24));
+                c.part_mut(r1).unwrap().value = 1000.;
+                c.part_mut(r2).unwrap().value = 2000.;
                 join(&mut c, (sonar, "ECHO"), (r1, "1"), green);
                 join(&mut c, (r1, "2"), (r2, "1"), green);
                 pad(&mut c, r1, "2", &g(s.enc_b), green);
@@ -936,9 +991,6 @@ impl Circuit {
                 let sonar = c.add(Kind::Ultrasonic, 52, 8);
                 let bat = c.add(Kind::Battery, 42, 16);
                 c.part_mut(bat).unwrap().value = 5.0;
-                let (r1, r2) = (c.add(Kind::Resistor, 48, 12), c.add(Kind::Resistor, 54, 12));
-                c.part_mut(r1).unwrap().value = 1000.;
-                c.part_mut(r2).unwrap().value = 2000.;
                 pad(&mut c, servo, "SIG", &g(s.servo), yellow);
                 pad(&mut c, servo, "GND", "GND", black);
                 join(&mut c, (bat, "+"), (servo, "V+"), red);
@@ -946,7 +998,14 @@ impl Circuit {
                 join(&mut c, (bat, "+"), (sonar, "VCC"), red);
                 join(&mut c, (bat, "-"), (sonar, "GND"), black);
                 pad(&mut c, sonar, "TRIG", &g(s.trig), blue);
+                if tolerant {
+                    pad(&mut c, sonar, "ECHO", &g(s.echo), green);
+                    return c;
+                }
                 // The divider brings the 5 V echo down to 3.3 V.
+                let (r1, r2) = (c.add(Kind::Resistor, 48, 12), c.add(Kind::Resistor, 54, 12));
+                c.part_mut(r1).unwrap().value = 1000.;
+                c.part_mut(r2).unwrap().value = 2000.;
                 join(&mut c, (sonar, "ECHO"), (r1, "1"), green);
                 join(&mut c, (r1, "2"), (r2, "1"), green);
                 pad(&mut c, r1, "2", &g(s.echo), green);
@@ -956,14 +1015,15 @@ impl Circuit {
                 let p = c.add(Kind::Potentiometer, 36, 8);
                 pad(&mut c, p, "1", "GND", black);
                 pad(&mut c, p, "W", &g(s.analog), yellow);
-                pad(&mut c, p, "2", "3V3", red);
+                pad(&mut c, p, "2", rail, red);
             }
             Template::Level => {
+                let above = if board.is_shield() { 30 } else { -3 };
                 // Above the breadboard, where neither wires nor the sensor's sliders cover the display.
-                let oled = c.add(Kind::Oled, 4, -3);
-                let motion = c.add(Kind::MotionSensor, 14, -3);
+                let oled = c.add(Kind::Oled, 4, above);
+                let motion = c.add(Kind::MotionSensor, 14, above);
                 for part in [oled, motion] {
-                    for (t, p, color) in [("VCC", "3V3".into(), red), ("GND", "GND".into(), black), ("SDA", g(s.sda), blue),
+                    for (t, p, color) in [("VCC", rail.into(), red), ("GND", "GND".into(), black), ("SDA", g(s.sda), blue),
                         ("SCL", g(s.scl), yellow)] {
                         pad(&mut c, part, t, &p, color);
                     }
@@ -978,6 +1038,37 @@ impl Circuit {
 mod tests {
     use super::*;
     use crate::board::BOARDS;
+
+    #[test]
+    fn another_board_takes_its_place_with_its_wires() {
+        let of = |id| crate::board::by_id(id).unwrap();
+        let (uno, mega, nano, devkit) = (of("arduino-uno"), of("arduino-mega"), of("arduino-nano"), &BOARDS[0]);
+        let mut c = Circuit::new(uno);
+        let led = c.add(Kind::Led, 40, 5);
+        let id = c.board_part().unwrap().id;
+        let end = |c: &Circuit, name: &str, b: &Board| End { part: id, terminal: c.part(id).unwrap().terminal(name, b).unwrap() };
+        for (pad, leg) in [("D13", 0), ("GND", 1)] {
+            let a = end(&c, pad, uno);
+            assert!(c.connect(a, End { part: led, terminal: leg }, 0));
+        }
+        let names = |c: &Circuit, b: &Board| c.wires.iter().map(|w| c.part(id).unwrap().terminal_name(if w.a.part == id { w.a } else { w.b }.terminal, b)).collect::<Vec<_>>();
+        let apart = |c: &Circuit, b: &Board| {
+            let (x, y) = (c.part(id).unwrap().bounds(b), c.parts[0].bounds(b));
+            x.3 < y.1
+        };
+        assert!(apart(&c, uno));
+        c.change_board(uno, mega);
+        assert!(names(&c, mega) == ["D13", "GND"] && apart(&c, mega));
+        c.change_board(mega, nano);
+        assert_eq!(names(&c, nano), ["D13", "GND"]);
+        assert_eq!(c.part(id).unwrap().position(0, nano), Circuit::new(nano).board_part().unwrap().position(0, nano), "in the breadboard");
+        c.change_board(nano, devkit);
+        assert_eq!(names(&c, devkit), ["GPIO13", "GND"], "the code still says 13");
+        c.change_board(devkit, uno);
+        assert!(names(&c, uno) == ["D13", "GND"] && apart(&c, uno));
+        c.change_board(uno, of("xiao-esp32s3"));
+        assert_eq!(names(&c, of("xiao-esp32s3")), ["GND"], "it has no 13");
+    }
 
     #[test]
     fn strips_join_and_the_gap_separates() {
@@ -1019,7 +1110,9 @@ mod tests {
             for t in 0..p.terminal_count(b) {
                 let name = p.terminal_name(t, b);
                 let old = seen.entry(n.of(p.id, t)).or_insert(name.clone());
-                assert_eq!(*old, name, "{} shorts pads", b.id);
+                // IOREF is a second name for the rail that the chip runs on.
+                let rail = |n: &str| if n == "IOREF" { b.rail().to_string() } else { n.to_string() };
+                assert_eq!(rail(old), rail(&name), "{} shorts pads", b.id);
             }
         }
     }

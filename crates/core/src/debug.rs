@@ -13,6 +13,7 @@ pub mod simulated;
 pub use marks::Rule;
 pub use plan::{BUILTIN, PROBES, Plan, Probe, Unavailable, hardware_breakpoints, plan, plan_with, remember_probe};
 
+use crate::board::PinSet;
 use crate::diagnostics::strip_ansi;
 use crate::sim::Tether;
 use crate::sim::tether::Program;
@@ -53,7 +54,7 @@ pub enum Command {
     Open(Vec<String>),
     /// Stops when the sketch writes something else to one of these GPIOs, a bit for each.
     /// Only for simulated sketches.
-    Pins(u64),
+    Pins(PinSet),
     Pause,
     /// To the next line, running calls without stopping in them.
     StepOver,
@@ -1128,20 +1129,20 @@ pub fn expression_at(text: &str, at: usize) -> Option<String> {
     (!WORDS.contains(&found)).then(|| found.into())
 }
 
-/// The GPIOs in a text such as `4, GPIO18`, a bit for each.
-pub fn pins(text: &str, chip: crate::board::Chip) -> Result<u64, String> {
+/// The pins in a text such as `4, GPIO18` or `D4, A0`.
+pub fn pins(text: &str, board: &crate::board::Board) -> Result<PinSet, String> {
     let mut out = 0;
     for word in text.split([',', ' ']).filter(|w| !w.is_empty()) {
         let upper = word.to_ascii_uppercase();
-        let pin = upper.strip_prefix("GPIO").or(upper.strip_prefix("IO")).unwrap_or(&upper).parse().ok().filter(|p| chip.has_gpio(*p));
-        out |= 1 << pin.ok_or_else(|| format!("{word} is not a GPIO of this board. Write its number, such as 4."))?;
+        let pin = board.pin_named(&upper).or_else(|| board.pin_named(upper.strip_prefix("IO")?)).filter(|p| board.has_pin(*p));
+        out |= 1 << pin.ok_or_else(|| format!("{word} is not a {} of this board. Write its number, such as 4.", if board.is_arduino() { "pin" } else { "GPIO" }))?;
     }
     Ok(out)
 }
 
 /// The GPIOs of such bits.
-pub fn pin_list(pins: u64) -> Vec<u8> {
-    (0..64).filter(|p| pins >> p & 1 == 1).collect()
+pub fn pin_list(pins: PinSet) -> Vec<u8> {
+    (0..crate::board::PINS).filter(|p| pins >> p & 1 == 1).collect()
 }
 
 /// Where a breakpoint on row `line` goes when the text from (`start`, `column`)
@@ -1159,8 +1160,8 @@ pub fn moved(line: u32, start: u32, column: u32, old_end: u32, new_end: u32) -> 
 
 #[cfg(test)]
 mod beside_tests {
+    use crate::board::BOARDS;
     use super::{beside, expression_at, pin_list, pins};
-    use crate::board::Chip;
 
     #[test]
     fn the_variable_below_the_pointer() {
@@ -1177,10 +1178,10 @@ mod beside_tests {
 
     #[test]
     fn pins_are_read_from_text() {
-        assert_eq!(pin_list(pins("4, GPIO18 io2", Chip::Esp32).unwrap()), [2, 4, 18]);
-        assert_eq!(pins("", Chip::Esp32), Ok(0));
+        assert_eq!(pin_list(pins("4, GPIO18 io2", &BOARDS[0]).unwrap()), [2, 4, 18]);
+        assert_eq!(pins("", &BOARDS[0]), Ok(0));
         for wrong in ["99", "20", "led", "-1"] {
-            assert!(pins(wrong, Chip::Esp32).is_err(), "{wrong}");
+            assert!(pins(wrong, &BOARDS[0]).is_err(), "{wrong}");
         }
     }
 

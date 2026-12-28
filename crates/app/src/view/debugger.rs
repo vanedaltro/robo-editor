@@ -234,7 +234,7 @@ impl Workspace {
             .when(if self.debug.active() { self.debug.simulated } else { self.debugs_simulation() }, |d| {
                 d.child(title("Stop when the sketch changes a pin"))
                     .child(h_flex().px_3().gap_1().flex_wrap().children(solder_core::debug::pin_list(self.debug.pins).into_iter().map(|p| {
-                        Button::new(("watched-pin", p as usize)).outline().xsmall().label(format!("GPIO{p}")).icon(IconName::X).tooltip("Remove")
+                        Button::new(("watched-pin", p as usize)).outline().xsmall().label(self.board().pin(p)).icon(IconName::X).tooltip("Remove")
                             .on_click(cx.listener(move |this, _, _, cx| this.set_pins(this.debug.pins & !(1 << p), cx)))
                     })))
                     .child(div().px_3().py_1().child(Input::new(&self.debug.pin_input).small()))

@@ -6,6 +6,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [Tuning and plotting](#tuning-and-plotting)
 - [In the terminal](#in-the-terminal)
 - [The simulator](#the-simulator)
+- [Arduino boards](#arduino-boards)
 - [Scope and logic analyser](#scope-and-logic-analyser)
 - [Live pins](#live-pins)
 - [What is on this board](#what-is-on-this-board)
@@ -30,12 +31,12 @@ Solder opens existing projects and runs their own build tool:
 | Project | Recognised by | Needs |
 | --- | --- | --- |
 | PlatformIO | `platformio.ini` | `pio` |
-| Arduino sketch | `*.ino` | `arduino-cli` with the `esp32:esp32` core |
+| Arduino sketch | `*.ino` | `arduino-cli` with the core of your board, such as `esp32:esp32` or `arduino:avr` |
 | ESP-IDF | `CMakeLists.txt` | `idf.py` on the PATH |
 | Rust | `Cargo.toml` | `cargo`, `espflash`, and `espup` for chips other than the C3 |
 | Circuit files | Verilog or SPICE files and none of the above | Nothing. There is nothing to build |
 
-You do not need a terminal to get started. If PlatformIO is not on the computer when you press **Build**, **Upload** or **Debug**, Solder offers to install it into its own folder, `~/.platformio/penv`, and then goes on with what you asked for. It needs Python 3 or uv. The first build also downloads the ESP32 compiler, which is a few GB.
+You do not need a terminal to get started. If PlatformIO is not on the computer when you press **Build**, **Upload** or **Debug**, Solder offers to install it into its own folder, `~/.platformio/penv`, and then goes on with what you asked for. It needs Python 3 or uv. The first build also downloads the compiler for your board. The one for the ESP32 is a few GB.
 
 ## Tuning and plotting
 
@@ -172,7 +173,7 @@ The desktop app asks before it closes, or opens another project, during an uploa
 
 ![A simulated circuit with a MOSFET, motors, a servo and an LED](desktop.png)
 
-Your Arduino C++ is compiled for your computer against Solder's own version of the ESP32 Arduino functions, and runs in real time. It is your real code, but not an emulated chip. A circuit solver works out voltages and currents every 10 ms, including PWM and motor inductance.
+Your Arduino C++ is compiled for your computer against Solder's own version of the Arduino functions of your board, and runs in real time. It is your real code, but not an emulated chip. A circuit solver works out voltages and currents every 10 ms, including PWM and motor inductance.
 
 It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on macOS.
 
@@ -189,6 +190,39 @@ It needs a C++ compiler: `clang` or `g++`, or the Xcode command line tools on ma
 - When your computer is busy, the simulation runs slower than real time. The sketch's clock slows down with it, so motor speeds stay right.
 - ESP-IDF projects cannot be simulated.
 - You can stop a simulated sketch at a line and step through it: see [Debugging in the simulator](#debugging-in-the-simulator).
+
+### Arduino boards
+
+Solder knows eight boards by Arduino, with their pins, their sockets and what each pin can do. Choose one in the board menu.
+
+| Board | Chip | Logic | `analogRead` | Beside the usual |
+| --- | --- | --- | --- | --- |
+| Uno | ATmega328P | 5 V | 0-1023 | |
+| Nano | ATmega328P | 5 V | 0-1023 | A6 and A7, which can only read voltages |
+| Mega 2560 | ATmega2560 | 5 V | 0-1023 | 54 pins, 16 analog inputs, `Serial1` to `Serial3` |
+| Uno R4 Minima | RA4M1 | 5 V | 0-1023, up to 14 bits | A real voltage on A0 |
+| Uno R4 WiFi | RA4M1 | 5 V | 0-1023, up to 14 bits | The same, and `WiFiS3.h` |
+| Due | SAM3X8E | 3.3 V | 0-1023, up to 12 bits | Voltages on DAC0 and DAC1, from 0.55 to 2.75 V |
+| Zero | SAMD21 | 3.3 V | 0-1023, up to 12 bits | A real voltage on A0 |
+| Nano ESP32 | ESP32-S3 | 3.3 V | 0-4095 | Everything the ESP32 can do, with the pin names of a Nano |
+
+The simulator, the pin checker and the wiring checks follow the board: a 5 V pin on a 3.3 V sensor, too much current for a pin, `analogWrite` on a pin without PWM, or `attachInterrupt` on one that has no interrupt. The larger boards lie beside the breadboard and are wired with jumpers, as on your desk.
+
+- Works on all of them: digital and analog pins, PWM at the board's own frequency, `tone`, interrupts, `Serial`, `Wire`, `SPI` and `Servo.h`.
+- On the Uno, Nano and Mega also: `SoftwareSerial.h`, `EEPROM.h`, `pgmspace.h`, and the ports, such as `PORTB |= _BV(5)`. The Uno R4 has `EEPROM.h` too.
+- A function that a board does not have is an error in the simulator too, with the reason, so an ESP32 example does not seem to work on an Uno.
+- An Uno, a Mega, an Uno R4, a Due, a Zero and a Nano ESP32 are recognised when you plug them in. A Nano, and many copies of the Uno, only show a USB chip that ESP32 boards have as well, so choose those yourself.
+
+What is different from a real one:
+
+- `int` has 32 bits in the simulator, but 16 on an Uno, Nano or Mega. There `200 * 200` is negative. Use `long` for large numbers.
+- The 2 KB of memory of an Uno or Nano, and the 8 KB of a Mega, are not checked. A build shows how much your variables take.
+- `sprintf` prints `%f` in the simulator, but only a `?` on an Uno, Nano or Mega. Use `dtostrf` or `Serial.print`.
+- Timers cannot be set up by their registers, `ISR(...)` does not compile, and writing to a port takes as long as `digitalWrite`.
+- Volts on AREF are not used, `Wire1` is missing, and `Servo.h` does not take the PWM from pins 9 and 10 as it does on an Uno.
+- Debugging on the board, the helper for live pins, reading the chip, and measuring with a second board need an ESP32. Debugging in the simulator works for all.
+
+**Not tried yet:** no program made with Solder has run on a real Arduino board. The numbers come from the data sheets and from Arduino's own files.
 
 ### Libraries
 
@@ -710,7 +744,7 @@ Commands can also be piped in from a script.
 
 You can also debug without a board or a probe. When the sketch stops, the circuit and the motors stop with it. When it goes on, it is as if no time had passed: motors keep their speed, `millis()` does not jump and no encoder pulse is lost.
 
-**In the desktop app,** choose **Simulated ESP32** in the port menu, set a breakpoint and press **Debug**. The Debug tab and the keys are the same as for a board. Without a breakpoint, the sketch stops at the start of `setup()`.
+**In the desktop app,** choose **Simulated board** in the port menu, set a breakpoint and press **Debug**. The Debug tab and the keys are the same as for a board. Without a breakpoint, the sketch stops at the start of `setup()`.
 
 **In the terminal app,** press Ctrl+D. Without a board it debugs in the simulator. As a command:
 
@@ -1034,6 +1068,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - rust-analyzer was tried on an ordinary Rust project, not yet on one for the ESP32.
 - Verilog and SPICE help reads words and lines, not the full languages. It knows no types and does not work out parameters, `generate` or macros. The language servers slang-server and Verible have not been tried; the tests use a stand-in.
 - The terminal editor gets slower with long files of any language, from about 100 KB. In long Verilog and SPICE files it leaves out colours, numbers first.
+- Arduino boards have [limits of their own](#arduino-boards) in the simulator, and were not tried for real.
 - The pin checker reads source text. It does not follow pins held in arrays or passed through function parameters.
 
 JetBrains Mono is bundled under the SIL Open Font License.

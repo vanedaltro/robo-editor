@@ -36,6 +36,7 @@ pub fn set_board(app: &mut App, board: &'static Board, session: &mut Session) ->
         app.say(format!("Save {name} before changing the board."), Tone::Error);
         return Ok(());
     }
+    let old = app.project.board;
     if let Err(e) = app.project.set_board(board) {
         app.say(format!("{e:#}"), Tone::Error);
         return Ok(());
@@ -43,7 +44,7 @@ pub fn set_board(app: &mut App, board: &'static Board, session: &mut Session) ->
     if matches!(app.link, Some(Connection::Simulation(_))) {
         app.disconnect();
     }
-    app.retarget_circuit(board);
+    app.retarget_circuit(old, board);
     app.reload_unchanged(session)?;
     if app.language.running() {
         app.start_language();

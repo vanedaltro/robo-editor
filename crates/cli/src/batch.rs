@@ -305,7 +305,7 @@ pub fn monitor(port: &str, baud: u32, record: Option<&Path>) -> Result<bool> {
     let mut recorder = record.map(crate::reality::Recorder::new).transpose()?;
     let (tx, rx) = mpsc::channel();
     forward_typing(tx.clone());
-    let link = Link::open(port, baud, move |e| drop(tx.send(Event::Serial(e))));
+    let link = Link::open(port, baud, false, move |e| drop(tx.send(Event::Serial(e))));
     for e in rx {
         match e {
             Event::Serial(serial::Event::Connected) => eprintln!("Connected to {port} at {baud} baud. Ctrl+C ends."),

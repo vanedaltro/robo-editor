@@ -125,7 +125,7 @@ pub fn from_circuit(c: &Circuit, board: &Board) -> Schematic {
                     pins.push((name, net));
                 }
                 if is_board {
-                    pins.sort_by_key(|(n, _)| (n.starts_with("GPIO"), n.strip_prefix("GPIO").and_then(|n| n.parse::<u32>().ok())));
+                    pins.sort_by_key(|(n, _)| board.pads().find_map(|p| match p { crate::board::Pad::Io(g) if board.pin(g) == *n => Some(g), _ => None }));
                 }
                 if pins.is_empty() {
                     continue;
@@ -202,7 +202,7 @@ pub fn from_circuit(c: &Circuit, board: &Board) -> Schematic {
     s.analyses = Analysis::parse(".op").into_iter().map(|analysis| Setup { analysis, on: true }).collect();
     let id = s.next_id();
     let top = s.sheets[0].parts.iter().map(|p| p.at.y).min().unwrap_or(0) - 12;
-    let text = "Drawn from the breadboard. Changes here do not change it.\nThe program does not run here: the pins of the ESP32 and of most modules are open ends.";
+    let text = "Drawn from the breadboard. Changes here do not change it.\nThe program does not run here: the pins of the board and of most modules are open ends.";
     s.sheets[0].notes.push(Note { id, text: text.into(), at: pt(0, top) });
     s
 }

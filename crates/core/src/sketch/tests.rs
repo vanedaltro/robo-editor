@@ -6,6 +6,8 @@ use crate::project::Template;
 use crate::sim::tests::{field, launch};
 use crate::telemetry;
 
+mod arduino;
+
 const DT: f64 = 0.01;
 
 /// A sketch with the circuit around it.

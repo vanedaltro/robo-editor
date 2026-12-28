@@ -77,7 +77,7 @@ fn a_square_wave_made_by_hand_keeps_its_times_and_is_not_called_pwm() {
     assert_eq!(c.digital[0].extent().unwrap().1, c.digital[1].extent().unwrap().1);
     r.until("live pins", |e| match e {
         Event::Frame(f) => {
-            let p = live::from_simulation(f);
+            let p = live::from_simulation(f, &crate::board::BOARDS[0]);
             (p[&4].moved && p[&4].driven == Some(true) && p[&4].pwm.is_none() && p[&5].high && !p[&5].moved).then_some(())
         }
         _ => None,
@@ -96,7 +96,7 @@ fn hardware_pwm_shows_its_frequency_and_duty() {
     assert_eq!(middle(lengths(&c.digital[1], true)), 12_500);
     r.until("live pins", |e| match e {
         Event::Frame(f) => {
-            let p = live::from_simulation(f);
+            let p = live::from_simulation(f, &crate::board::BOARDS[0]);
             (p[&4].pwm == Some((0.75, 5000.)) && p[&4].high && p[&4].driven == Some(true)
                 && p[&16].high && p[&16].driven == Some(false) && !p[&16].moved && p[&16].pwm.is_none()
                 && !p[&17].high && p[&17].volts.is_some_and(|v| v < 0.1)).then_some(())

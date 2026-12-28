@@ -40,7 +40,7 @@ Next are the points below, in this order.
 - Mixed simulation, digital and analog, with SPICE, Verilog-A and Verilog-AMS: waits for [rustscape](#physics-by-rustscape), which is being built for it
 - Projects shared by a link in the browser demo
 
-**Not planned:** PCB layout, which KiCad does well; other chip families; drawing whole programs instead of writing them; emulating the chip exactly.
+**Not planned:** PCB layout, which KiCad does well; chip families beyond the ESP32 and the boards by Arduino; drawing whole programs instead of writing them; emulating the chip exactly.
 
 ## Physics by rustscape
 
@@ -72,6 +72,7 @@ Next are the points below, in this order.
 ## Loose ends
 
 - Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; stepping in the browser demo
+- Arduino boards: run the templates on real ones; memory use beside the build; `int` with 16 bits, timer registers and `ISR` in the simulator; `Wire1`
 - Language server: help with parameters while typing a call and the Arduino framework's source files as well as its headers
 - State machines: use the editor in the desktop window, run the code on a real board, and draw them in the terminal app
 - Your own parts: try them in the browser demo, and compare the examples with real chips

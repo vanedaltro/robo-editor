@@ -125,7 +125,7 @@ pub fn severity_color(s: Severity) -> Color {
 pub fn port_name(port: &str) -> String {
     match port {
         SIMULATOR => "simulated motor".into(),
-        SIMULATED_BOARD => "simulated ESP32".into(),
+        SIMULATED_BOARD => "simulated board".into(),
         _ => port.trim_start_matches("/dev/").into(),
     }
 }
@@ -300,7 +300,7 @@ fn title(app: &App) -> Node {
             format!("{}{}...", j.label, j.progress.map(|p| format!(" {p}%")).unwrap_or_default()),
             YELLOW,
         ),
-        (_, Some(Connection::Simulation(_))) => span("Simulated ESP32 running", GREEN),
+        (_, Some(Connection::Simulation(_))) => span("Simulated board running", GREEN),
         (_, Some(Connection::Serial(_))) => {
             span(format!("Connected to {}", app.port.as_deref().map(port_name).unwrap_or_default()), GREEN)
         }

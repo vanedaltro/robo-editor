@@ -253,11 +253,11 @@ impl Session {
 
     pub fn port_label(&self) -> String {
         if self.simulation().is_some() {
-            return "Simulated ESP32".into();
+            return "Simulated board".into();
         }
         match self.port.as_deref() {
             Some(SIMULATOR) => "Simulated motor".into(),
-            Some(SIMULATED_BOARD) => "Simulated ESP32".into(),
+            Some(SIMULATED_BOARD) => "Simulated board".into(),
             Some(p) => p.trim_start_matches("/dev/").into(),
             None => "No board".into(),
         }
@@ -369,7 +369,7 @@ impl Workspace {
         let port = self.session.port.clone().filter(|p| serial::is_real(p));
         if action == Action::Upload && port.is_none() {
             let why = match self.session.port.as_deref() {
-                Some(SIMULATED_BOARD) => "The simulated ESP32 runs on this computer: press Simulate. To upload, choose a real board.",
+                Some(SIMULATED_BOARD) => "The simulated board runs on this computer: press Simulate. To upload, choose a real board.",
                 Some(_) => "The simulated motor only plays data. Choose a real board to upload.",
                 None => self.plugged.no_board(),
             };
@@ -636,7 +636,7 @@ impl Workspace {
         }
         if self.session.port.is_none() {
             return self.notify_error(
-                format!("{} The port menu also has a simulated ESP32 and a simulated motor.", self.plugged.no_board()), window, cx);
+                format!("{} The port menu also has a simulated board and a simulated motor.", self.plugged.no_board()), window, cx);
         }
         if !matches!(self.bottom, BottomTab::Monitor | BottomTab::Plotter) {
             self.bottom = BottomTab::Monitor;
@@ -647,9 +647,9 @@ impl Workspace {
     pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.session.port.clone() else { return };
         self.end_real(cx);
-        let baud = self.session.baud;
+        let (baud, arduino) = (self.session.baud, self.board().is_arduino());
         self.attach(window, cx, move |send| {
-            Connection::Serial(Link::open(&port, baud, move |e| send(Instant::now(), Incoming::Serial(e))))
+            Connection::Serial(Link::open(&port, baud, arduino, move |e| send(Instant::now(), Incoming::Serial(e))))
         });
     }
 
@@ -893,7 +893,7 @@ impl Workspace {
                 let fresh = if self.rewind.back.is_some() {
                     self.bench.hear(&frame)
                 } else {
-                    self.live.take(Origin::Simulation, live::from_simulation(&frame), if crate::DEMO { Instant::now() } else { at });
+                    self.live.take(Origin::Simulation, live::from_simulation(&frame, self.board()), if crate::DEMO { Instant::now() } else { at });
                     let place = frame.place.clone();
                     self.arena.update(cx, |a, cx| a.show(place, cx));
                     self.bench.show(at, frame)

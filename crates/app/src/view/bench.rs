@@ -198,7 +198,7 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 }
             }
         }
-        Kind::Board => draw_esp32(pen, board, live),
+        Kind::Board => draw_board(pen, board, live),
         Kind::Own(own) => draw_own(pen, part, own, live),
         Kind::Battery => {
             pen.line(&[(0., 0.), (-0.8, 0.)], 0.3, hex(0xe5534b));
@@ -759,7 +759,47 @@ fn draw_own(pen: &mut Pen, part: &Part, own: Own, live: &Live) {
     }
 }
 
-fn draw_esp32(pen: &mut Pen, board: &Board, live: &Live) {
+/// The Uno and its larger relatives, with the USB socket and the round one for power on the left.
+fn draw_shield(pen: &mut Pen, board: &Board, live: &Live) {
+    let (n, w) = (board.right.len() as f32, board_width(board) as f32);
+    let end = n + if board.tail.is_empty() { 0.8 } else { 3.7 };
+    pen.rect(-3.2, -1.2, end, w + 1.2, 0.5, pcb::mask_edge());
+    pen.rect(-3.1, -1.1, end - 0.1, w + 1.1, 0.45, pcb::mask());
+    pen.rect(-4., 3.2, 1.6, 7.6, 0.2, hex(0x9aa4a9));
+    pen.rect(-3.6, 13.2, 1.4, 16.6, 0.2, hex(0x23292c));
+    // The first chips of this kind came in a long case with legs on two sides.
+    let (mid, middle) = (w / 2. + 1., n / 2. + 1.);
+    let (wide, high) = if board.chip == solder_core::board::Chip::Atmega328p { (6.2, 1.5) } else { (2.6, 2.6) };
+    pen.rect(middle - wide, mid - high, middle + wide, mid + high, 0.2, hex(0x23292c));
+    pen.text((middle, mid), 0.75, pcb::silk(), board.chip.name());
+    pen.text((middle, mid - high - 1.3), 0.95, pcb::silk(), board.name);
+    for t in 0..board.pads().count() {
+        let Some(pad) = board_pad(board, t) else { continue };
+        let (x, y) = Part::new(Kind::Board).position(t, board);
+        let (x, y) = (x as f32, y as f32);
+        pen.rect(x - 0.46, y - 0.46, x + 0.46, y + 0.46, 0.06, hex(0x23292c));
+        pen.dot((x, y), 0.2, pcb::gold());
+        pen.dot((x, y), 0.12, pcb::hole());
+        let mark = board.pad_mark(pad);
+        let rows = board.right.len() + board.left.len();
+        let at = if t < board.right.len() { (x, 0.95) } else if t < rows { (x, w - 0.95) } else if (t - rows).is_multiple_of(2) { (x - 0.95, y) } else { (x + 0.95, y) };
+        // Long names would run into each other.
+        pen.text(at, 0.55 * (2.7 / mark.len().max(2) as f32).min(1.), pcb::silk(), mark);
+    }
+    if !matches!(board.led, BoardLed::None) {
+        let (at, level) = ((3.4, 4.), live.state.level);
+        if level > 0.02 {
+            pen.dot(at, 1.1, hex(0xffb14d).opacity(0.35 * level));
+        }
+        pen.rect(at.0 - 0.35, at.1 - 0.25, at.0 + 0.35, at.1 + 0.25, 0.08, if level > 0.02 { hex(0xffd08f) } else { hex(0xdfe5e2) });
+        pen.text((at.0 + 0.95, at.1), 0.5, pcb::silk(), "L");
+    }
+}
+
+fn draw_board(pen: &mut Pen, board: &Board, live: &Live) {
+    if board.is_shield() {
+        return draw_shield(pen, board, live);
+    }
     let (n, w) = (board.left.len() as f32, board_width(board) as f32);
     pen.rect(-1.2, -0.7, n + 0.2, w + 0.7, 0.35, pcb::mask_edge());
     pen.rect(-1.1, -0.6, n + 0.1, w + 0.6, 0.3, pcb::mask());
@@ -770,22 +810,20 @@ fn draw_esp32(pen: &mut Pen, board: &Board, live: &Live) {
         pen.rect(usb, mid - 1.1, usb + 2.2, mid + 1.1, 0.25, hex(0x9aa4a9));
     }
     let half = (w / 2. - 1.6).min(2.6);
-    pen.rect(module, mid - half, module + 5.6, mid + half, 0.15, pcb::shield());
-    pen.text((module + 2.8, mid), 0.75, hex(0x3b4541), board.chip.name());
+    pen.rect(module, mid - half, module + 5.6, mid + half, 0.15, if board.chip.is_esp() { pcb::shield() } else { hex(0x23292c) });
+    pen.text((module + 2.8, mid), 0.75, if board.chip.is_esp() { hex(0x3b4541) } else { pcb::silk() }, board.chip.name());
     for t in 0..(board.left.len() + board.right.len()) {
         let top = t < board.right.len();
         let x = if top { t as f32 } else { (t - board.right.len()) as f32 };
         let y = if top { 0. } else { w };
         let label = match board_pad(board, t) {
-            Some(Pad::Io(g)) => g.to_string(),
-            Some(Pad::V3) => "3V3".into(),
-            Some(Pad::V5) => "5V".into(),
             Some(Pad::Gnd) => "G".into(),
-            _ => "EN".into(),
+            Some(pad) => board.pad_mark(pad),
+            None => String::new(),
         };
         pen.dot((x, y), 0.32, pcb::gold());
         pen.dot((x, y), 0.15, pcb::hole());
-        pen.text((x, if top { 0.85 } else { w - 0.85 }), 0.55, pcb::silk(), label);
+        pen.text((x, if top { 0.85 } else { w - 0.85 }), 0.55 * (3. / label.len().max(3) as f32), pcb::silk(), label);
     }
     if !matches!(board.led, BoardLed::None) {
         let at = ((module + 6.6).min(n - 0.8).max(5.8), mid);

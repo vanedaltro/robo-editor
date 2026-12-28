@@ -9,7 +9,7 @@ static std::string spiEvents, spiHead;
 static std::vector<std::pair<int, int>> spiWires;
 static bool spiUsed = false;
 // Which pins Solder knows the level of, and those that changed since.
-static uint64_t spiKnown = 0, spiLevels = 0, spiMoved = 0;
+static PinSet spiKnown = 0, spiLevels = 0, spiMoved = 0;
 static char spiLast = 0;
 static int64_t spiBusy = 0;
 
@@ -20,16 +20,16 @@ static void flushSpi() {
   spiLast = 0;
 }
 static void spiPins() {
-  for (uint64_t left = spiMoved; left; left &= left - 1) {
-    int pin = __builtin_ctzll(left);
+  for (PinSet left = spiMoved; left; left &= left - 1) {
+    int pin = lowest(left);
     if (!pins[pin].driven()) continue;
     bool level = pins[pin].latch, known = spiKnown >> pin & 1, before = spiLevels >> pin & 1;
     auto say = [&](bool to) { spiEvents += " p" + std::to_string(pin) + "=" + (to ? "1" : "0"); };
     // It went there and back, which a part may count as a new message.
     if (known && level == before) say(!level);
     say(level);
-    spiKnown |= 1ull << pin;
-    spiLevels = (spiLevels & ~(1ull << pin)) | (uint64_t)level << pin;
+    spiKnown |= one(pin);
+    spiLevels = (spiLevels & ~one(pin)) | (PinSet)level << pin;
     spiLast = 'p';
   }
   spiMoved = 0;
@@ -40,7 +40,7 @@ static void spiBus(const std::string &head) {
   spiHead = head;
 }
 static void spiSetUp(int pin) {
-  uint64_t bit = 1ull << pin;
+  PinSet bit = one(pin);
   if (!(spiKnown & bit) || ((spiLevels & bit) != 0) != (pins[pin].latch != 0)) spiMoved |= bit;
 }
 // The sketch may move a clock by itself. `chip` is held.
@@ -56,7 +56,7 @@ static void spiMove(int pin, bool rose) {
     if (spiEvents.size() > 32768) flushSpi();
     return;
   }
-  spiMoved |= 1ull << pin;
+  spiMoved |= one(pin);
 }
 // Changes after the last byte matter too. A part may take over what it got only then.
 static void settleSpi() {
@@ -142,9 +142,9 @@ void solderSpi(const SolderSpi &bus, const uint8_t *data, uint8_t *in, size_t n)
 
 // ---- Ports ----
 
-volatile uint32_t solderIn[2];
-static volatile uint32_t ports[2];
-static uint32_t portsBefore[2];
+volatile uint32_t solderIn[3];
+static volatile uint32_t ports[3];
+static uint32_t portsBefore[3];
 
 static void showLevel(int pin, int level) {
   uint32_t bit = 1u << (pin & 31);
@@ -159,11 +159,11 @@ static void showLatch(int pin, int level) {
 }
 volatile uint32_t *solderPort(int port) {
   portsUsed = true;
-  return &ports[port & 1];
+  return &ports[port >= 0 && port < 3 ? port : 0];
 }
 // What a library wrote straight to a port since the last call.
 static void readPorts() {
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     uint32_t moved = ports[i] ^ portsBefore[i];
     if (!moved) continue;
     static bool told = false;

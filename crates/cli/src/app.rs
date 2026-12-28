@@ -1384,10 +1384,10 @@ impl App {
         }
         if action == Action::Upload {
             if self.port.is_none() {
-                self.port = serial::ports().into_iter().find(|p| p.likely_esp).map(|p| p.name);
+                self.port = serial::ports().into_iter().find(|p| p.is_board()).map(|p| p.name);
             }
             let why = match self.port.as_deref() {
-                None => "No ESP32 found. Plug one in with a data-capable USB cable.",
+                None => "No board found. Plug one in with a data-capable USB cable.",
                 Some(p) if !serial::is_real(p) => "That needs a real board. The command \"Choose the port\" in Ctrl+P chooses one.",
                 _ => "",
             };
@@ -1546,20 +1546,20 @@ impl App {
             return self.say("The debugger is using the board. To see Serial output while you debug, press F9 before Ctrl+D.", Tone::Hint);
         }
         if self.port.as_deref() == Some(SIMULATED_BOARD) {
-            return self.say("The simulated ESP32 is chosen. F5 starts it.", Tone::Hint);
+            return self.say("The simulated board is chosen. F5 starts it.", Tone::Hint);
         }
         if self.job.as_ref().is_some_and(Job::uploads) {
             return self.say("The upload is using the port. Try again when it finishes.", Tone::Hint);
         }
         if self.port.is_none() {
-            self.port = serial::ports().into_iter().find(|p| p.likely_esp).map(|p| p.name);
+            self.port = serial::ports().into_iter().find(|p| p.is_board()).map(|p| p.name);
         }
         let Some(port) = self.port.clone() else {
-            return self.say("No ESP32 found. F5 simulates one; \"Choose the port\" in Ctrl+P takes another.", Tone::Error);
+            return self.say("No board found. F5 simulates one; \"Choose the port\" in Ctrl+P takes another.", Tone::Error);
         };
         self.attach();
         let send = self.sender(1, Incoming::Serial);
-        self.link = Some(Connection::Serial(Link::open(&port, self.baud, send)));
+        self.link = Some(Connection::Serial(Link::open(&port, self.baud, self.project.board.is_arduino(), send)));
     }
 
     fn choose_port(&mut self, session: &mut Session) -> Result<()> {
@@ -1573,7 +1573,7 @@ impl App {
         };
         let mut items: Vec<Item> = serial::ports()
             .iter()
-            .map(|p| item(&p.name, if p.likely_esp { "looks like an ESP32" } else { p.description.as_str() }))
+            .map(|p| item(&p.name, &p.looks()))
             .collect();
         items.push(item(SIMULATED_BOARD, "runs the sketch here, also for the debugger"));
         items.push(item(SIMULATOR, "plays data for the plot"));
@@ -1633,7 +1633,7 @@ impl App {
                         self.monitor.push(format!("{name}: {}", a.1), Tone::Warning);
                     }
                 }
-                self.pins = live::from_simulation(&f);
+                self.pins = live::from_simulation(&f, self.project.board);
                 self.frame = Some(f);
                 self.robot_moved();
             }

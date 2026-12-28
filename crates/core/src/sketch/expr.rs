@@ -884,6 +884,12 @@ impl Gen {
         fail(at, format!("no match for 'operator{op}' (operand types are '{x}' and '{y}')"))
     }
 
+    /// The type of number that Serial and other objects turn into where one is needed.
+    fn number_inside(&mut self, v: &Val) -> Option<Ty> {
+        let c = self.t.class(v.ty)?;
+        self.methods(c, "operator cast").iter().map(|f| self.funcs[*f].ret.plain()).find(|t| self.t.is_number(*t) || *t == Ty::BOOL)
+    }
+
     fn binary(&mut self, op: Bin, a: Val, b: Val, hint: Option<Reg>, dest: Dest, at: Pos) -> R<Val> {
         if self.t.class(a.ty).is_some() || self.t.class(b.ty).is_some() {
             let name = format!("operator{}", op.sign());
@@ -900,10 +906,11 @@ impl Gen {
             if !set.is_empty() && self.pick(&set, None, &both).is_ok() {
                 return self.call_set(&set, None, vec![Arg::V(a), Arg::V(b)], dest, at, &name);
             }
-            // Serial and others that are numbers in disguise.
-            let number = |g: &mut Self, v: &Val| g.t.class(v.ty).is_some() && g.fit(v, Ty::BOOL).is_some();
-            if number(self, &a) && self.t.class(b.ty).is_none() {
-                let a = self.convert(a, Ty::BOOL, None, "expression", at)?;
+            let (x, y) = (self.number_inside(&a), self.number_inside(&b));
+            let plain = |g: &Self, v: &Val, n: Option<Ty>| n.is_some() || g.t.class(v.ty).is_none();
+            if (x.is_some() || y.is_some()) && plain(self, &a, x) && plain(self, &b, y) {
+                let a = if let Some(t) = x { self.convert(a, t, None, "expression", at)? } else { a };
+                let b = if let Some(t) = y { self.convert(b, t, None, "expression", at)? } else { b };
                 return self.binary(op, a, b, hint, dest, at);
             }
             return self.wrong_operands(op.sign(), &a, &b, at);
@@ -1207,7 +1214,7 @@ impl Gen {
             return self.address_of(a, at);
         }
         let next = self.f.next;
-        let v = self.expr(a)?;
+        let mut v = self.expr(a)?;
         self.f.pos = at;
         if let Some(c) = self.t.class(v.ty) {
             let name = format!("operator{op}");
@@ -1221,7 +1228,11 @@ impl Gen {
             {
                 return self.call_set(&list, None, vec![Arg::V(v)], dest, at, &name);
             }
-            if op != '!' {
+            if matches!(op, '~' | '-' | '+')
+                && let Some(t) = self.number_inside(&v)
+            {
+                v = self.convert(v, t, None, "expression", at)?;
+            } else if op != '!' {
                 let what = self.describe(&v);
                 return fail(at, format!("no match for 'operator{op}' (operand type is '{what}')"));
             }

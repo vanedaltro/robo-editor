@@ -507,14 +507,28 @@ impl Canvas {
                 continue;
             }
             // Pin names stand inside the board, beside their pads.
-            let side = if t < board.right.len() { 1 } else { -1 };
-            let (x, y) = cell(tx + inward.0 * side, ty + inward.1 * side);
+            let rows = board.right.len() + board.left.len();
+            let (x, y) = if t < rows {
+                let side = if t < board.right.len() { 1 } else { -1 };
+                cell(tx + inward.0 * side, ty + inward.1 * side)
+            } else {
+                // The double row at the end of a Mega: names stand on its two outer sides.
+                let side = if (t - rows).is_multiple_of(2) { -1 } else { 1 };
+                match (inward.1 * side, inward.0 * side) {
+                    (-1, _) => (x - 2, y),
+                    (1, _) => (x + 1, y),
+                    (_, down) => (x, y - down),
+                }
+            };
             let label = match board_pad(board, t) {
-                Some(Pad::Io(n)) => format!("{n:<2}"),
-                Some(Pad::V3) => "3V".into(),
-                Some(Pad::V5) => "5V".into(),
                 Some(Pad::Gnd) => "G ".into(),
-                _ => "EN".into(),
+                // Room for two letters: 5, A3, 12 for A12.
+                Some(pad) => {
+                    let mark = board.pad_mark(pad);
+                    let mark = mark.strip_prefix('A').filter(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit())).unwrap_or(&mark);
+                    format!("{:<2}", mark.chars().take(2).collect::<String>())
+                }
+                None => String::new(),
             };
             let ink = CellStyle::new().fg(if t % 2 == 0 { SILK } else { COPPER });
             // High pins stand out as a block. The line below the drawing says it in words.

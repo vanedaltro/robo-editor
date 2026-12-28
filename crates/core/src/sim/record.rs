@@ -112,7 +112,7 @@ pub(super) struct Recorder {
     pins: BTreeMap<u8, Pin>,
     now: Option<Ns>,
     /// The pins of which the engine needs every edge, and how they have been played for it.
-    listened: u64,
+    listened: crate::board::PinSet,
     motors: (BTreeMap<u8, Line>, Option<Ns>),
     /// The last voltage of each analog channel.
     volts: Vec<Option<(Ns, f64)>>,
@@ -144,9 +144,9 @@ impl Recorder {
 
     /// The order for the sketch: which pins to watch. Voltages depend on all of them.
     pub fn order(&self) -> String {
-        let mask = self.points.iter().fold(0u64, |m, p| m | match p {
-            Point::Level(gpio) => 1u64.checked_shl(*gpio as u32).unwrap_or(0),
-            Point::Volts(_) => u64::MAX,
+        let mask = self.points.iter().fold(0, |m, p| m | match p {
+            Point::Level(gpio) => 1u128.checked_shl(*gpio as u32).unwrap_or(0),
+            Point::Volts(_) => crate::board::PinSet::MAX,
         });
         format!("{} {:x} {:x}", self.number, mask | self.listened, self.listened)
     }

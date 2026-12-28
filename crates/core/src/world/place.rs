@@ -237,7 +237,7 @@ impl Engine for World {
         self.play(&mut frame, dt);
         (frame, sensed)
     }
-    fn listens(&self) -> u64 {
+    fn listens(&self) -> crate::board::PinSet {
         self.inner.listens()
     }
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {

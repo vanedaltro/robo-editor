@@ -99,6 +99,18 @@ impl Workspace {
         let usb = section("From USB, without touching the board")
             .child(mono().text_color(theme.muted_foreground).child(card.port.name.clone()))
             .children(identify::from_usb(&card.port).into_iter().map(|l| div().child(l)));
+        if let Some(b) = card.port.arduino() {
+            let same = b.id == self.board().id;
+            return v_flex().children(error).child(usb).child(section("The board")
+                .children(card.warnings.iter().map(|w| div().text_color(theme.warning).child(w.clone())))
+                .child(h_flex().gap_2().justify_between().child(b.name).child(if same {
+                    div().text_color(theme.success).child("set in the project").into_any_element()
+                } else {
+                    Button::new("use-arduino").outline().xsmall().label("Use for the project").disabled(self.busy() || self.debug.active())
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_board(b, window, cx))).into_any_element()
+                }))
+                .child(div().text_color(theme.muted_foreground).child("Solder can read the chip and look for I2C parts on ESP32 boards only.")));
+        }
         v_flex().children(error).child(usb).child(self.render_chip(card, cx)).child(self.render_parts(card, cx))
     }
 

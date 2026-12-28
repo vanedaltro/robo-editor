@@ -536,7 +536,7 @@ fn the_pin_table_fits_any_screen_and_starts_with_the_pins_in_the_code() {
     let names = Names { board: Some(board), report };
     let mut now: Pins = (0..40).map(|g| (g, Pin { driven: Some(false), ..Pin::default() })).collect();
     now.insert(25, Pin { high: true, driven: Some(true), pwm: Some((0.5, 1000.)), moved: true, ..Pin::default() });
-    now.insert(4, Pin { volts: Some(1.6), ..Pin::default() });
+    now.insert(4, Pin { between: true, volts: Some(1.6), ..Pin::default() });
     let all = table(&now, &names, 80, 40);
     assert!(all[0].contains("GPIO25 motorPin  PWM 50% 1 kHz"), "{all:?}");
     assert!(all.iter().any(|l| l.contains("GPIO4 ") && l.contains("between, 1.60 V")), "neither high nor low: {all:?}");
@@ -560,9 +560,9 @@ fn the_pin_table_fits_any_screen_and_starts_with_the_pins_in_the_code() {
 fn the_pin_table_never_cuts_a_number() {
     let names = Names::default();
     let states = [
-        Pin { high: true, volts: Some(1.65), pwm: Some((0.5, 19_500.)), driven: Some(true), moved: true },
+        Pin { high: true, between: false, volts: Some(1.65), pwm: Some((0.5, 19_500.)), driven: Some(true), moved: true },
         Pin { high: true, volts: Some(3.3), driven: Some(true), moved: true, ..Pin::default() },
-        Pin { volts: Some(1.65), driven: Some(false), moved: true, ..Pin::default() },
+        Pin { between: true, volts: Some(1.65), driven: Some(false), moved: true, ..Pin::default() },
     ];
     let now: Pins = states.iter().enumerate().map(|(g, p)| (g as u8 + 21, *p)).collect();
     for (width, height) in (0..240).flat_map(|w| [(w, 50), (w, 2), (w, 1)]) {

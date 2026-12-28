@@ -1,0 +1,64 @@
+# Compiles the templates for each board by Arduino with the real compilers and libraries.
+name: Arduino boards
+on:
+  push:
+    paths: [crates/core/src/project.rs, crates/core/src/board.rs, crates/core/templates/**, .github/workflows/boards.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: boards-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  solder:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y clang cmake pkg-config libudev-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            crates/cli/target
+          key: boards-${{ hashFiles('crates/cli/Cargo.lock') }}
+      - run: cargo build --locked
+        working-directory: crates/cli
+      - uses: actions/upload-artifact@v7
+        with:
+          name: solder-cli
+          path: crates/cli/target/debug/solder-cli
+          retention-days: 1
+  build:
+    name: ${{ matrix.board }}
+    needs: solder
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [arduino-uno, arduino-nano, arduino-mega, arduino-uno-r4-minima, arduino-uno-r4-wifi, arduino-due, arduino-zero, arduino-nano-esp32]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: solder-cli
+      - run: sudo apt-get update && sudo apt-get install -y libudev1 && pipx install platformio
+      - name: Build each template
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          chmod +x solder-cli
+          failed=""; built=0
+          for t in $(./solder-cli list | awk '/^Templates/{on=1;next} /^$/{on=0} on{print $1}'); do
+            if ! said=$(./solder-cli new "made/$t" --template "$t" --board "$BOARD" 2>&1); then
+              case "$said" in *"does not work on"*) echo "-- $t is not for this board"; continue ;; *) echo "$said"; exit 1 ;; esac
+            fi
+            if pio run -d "made/$t" > log.txt 2>&1; then
+              built=$((built + 1)); echo "ok $t"; grep -E '^(RAM|Flash):' log.txt
+            else
+              failed="$failed $t"; echo "FAILED $t"; tail -60 log.txt
+            fi
+          done
+          echo "$built built, failed:${failed:- none}"
+          test -z "$failed" && test "$built" -ge 5

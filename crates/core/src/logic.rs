@@ -253,7 +253,7 @@ pub struct Logic {
     heard: HashMap<u8, bool>,
     nodes: usize,
     /// GPIOs that reach a shift register.
-    listens: u64,
+    listens: crate::board::PinSet,
     /// Outputs that can matter to another chip.
     used: usize,
     /// A chip whose outputs never came to rest in the last solution.
@@ -264,7 +264,7 @@ impl Logic {
     pub fn is_empty(&self) -> bool {
         self.chips.is_empty()
     }
-    pub fn listens(&self) -> u64 {
+    pub fn listens(&self) -> crate::board::PinSet {
         self.listens
     }
 
@@ -297,7 +297,7 @@ impl Logic {
                 break;
             }
         }
-        self.listens = self.pins.iter().filter(|(g, n)| *g < 64 && *n != GROUND && wanted.contains(n)).fold(0, |m, (g, _)| m | 1 << g);
+        self.listens = self.pins.iter().filter(|(g, n)| *g < crate::board::PINS && *n != GROUND && wanted.contains(n)).fold(0, |m, (g, _)| m | 1 << g);
         self.heard.retain(|g, _| self.listens >> g & 1 == 1);
         let all: Vec<usize> = self.chips.iter().flat_map(&inputs).filter(|n| *n != GROUND).collect();
         self.used = self.chips.iter().flat_map(|c| c.chip.outputs().into_iter().map(|l| c.node(l))).filter(|n| all.contains(n)).count();
@@ -398,7 +398,7 @@ impl Logic {
 
     /// The sketch changes a pin, or lets go of it.
     pub fn hear(&mut self, gpio: u8, level: Option<bool>) {
-        if self.listens >> gpio.min(63) & 1 == 0 {
+        if self.listens >> gpio.min(crate::board::PINS) & 1 == 0 {
             return;
         }
         let before = match level {

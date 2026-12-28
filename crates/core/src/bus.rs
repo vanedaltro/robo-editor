@@ -8,11 +8,12 @@ use crate::{i2c, spi};
 pub struct Buses {
     i2c: i2c::Bus,
     spi: spi::Bus,
+    pub board: &'static Board,
 }
 
 impl Buses {
     pub fn new(circuit: &Circuit, board: &'static Board) -> Self {
-        Self { i2c: i2c::Bus::new(circuit, board), spi: spi::Bus::new(circuit, board) }
+        Self { i2c: i2c::Bus::new(circuit, board), spi: spi::Bus::new(circuit, board), board }
     }
 
     pub fn set_circuit(&mut self, circuit: &Circuit) {
