@@ -1,7 +1,4 @@
 {
- "Solder: an ESP32 IDE that simulates your circuit": "Solder : un IDE ESP32 qui simule votre circuit",
- "Write ESP32 code, wire the circuit, simulate both, and look at the signals. Draw schematics with their SPICE code beside them. An open IDE for robotics and hobby electronics, written in Rust.": "Écrivez le code ESP32, câblez le circuit, simulez les deux et observez les signaux. Dessinez des schémas avec leur code SPICE à côté. Un IDE libre pour la robotique et l'électronique de loisir, écrit en Rust.",
- "Write ESP32 code, wire the circuit, simulate both, and look at the signals. Written in Rust.": "Écrivez le code ESP32, câblez le circuit, simulez les deux et observez les signaux. Écrit en Rust.",
  "Skip to content": "Aller au contenu",
  "Main": "Principal",
  "Language": "Langue",
@@ -10,7 +7,6 @@
  "Board": "Carte",
  "Install": "Installer",
  "Run the robot before you wire it.": "Faites rouler le robot avant de le câbler.",
- "Solder is an ESP32 IDE that knows your circuit. Write the code, draw the wiring, and simulate both together. Then upload to the real board.": "Solder est un IDE ESP32 qui connaît votre circuit. Écrivez le code, dessinez le câblage et simulez les deux ensemble. Puis envoyez le tout sur la vraie carte.",
  "Try it in your browser": "Essayer dans le navigateur",
  "Install it": "L'installer",
  "Three values of a motor controller, each with a slider": "Trois valeurs d'un régulateur de moteur, chacune avec un curseur",
@@ -101,7 +97,6 @@
  "Solder needs a C++ compiler. The <a href=\"https://github.com/vanedaltro/robo-editor#install\">README</a> has one command for each system.": "Solder a besoin d'un compilateur C++. Le <a href=\"https://github.com/vanedaltro/robo-editor#install\">README</a> donne une commande pour chaque système.",
  "To upload, Solder offers to install PlatformIO for you.": "Pour téléverser, Solder propose d'installer PlatformIO pour vous.",
  "Or <a href=\"https://github.com/vanedaltro/robo-editor#install\">build it yourself</a> with Rust.": "Ou <a href=\"https://github.com/vanedaltro/robo-editor#install\">compilez-le vous-même</a> avec Rust.",
- "Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini and ESP32-CAM.": "Cartes avec brochage : ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini et ESP32-CAM.",
  "Written in Rust with <a href=\"https://www.gpui.rs\">GPUI</a> and <a href=\"https://github.com/vanedaltro/termite\">termite</a>.": "Écrit en Rust avec <a href=\"https://www.gpui.rs\">GPUI</a> et <a href=\"https://github.com/vanedaltro/termite\">termite</a>.",
  "Source": "Code source",
  "Guide": "Guide (en anglais)",
@@ -147,5 +142,18 @@
  "From the drawing to the real wires": "Du dessin aux vrais fils",
  "Draw a schematic or bring one from KiCad, and Solder builds it on a breadboard with real parts and jumper wires. Then it shows you what to plug in, one wire at a time, with the battery last.": "Dessinez un schéma ou apportez-en un de KiCad, et Solder le construit sur une plaque d'essai avec de vrais composants et des fils. Puis il vous montre quoi brancher, un fil à la fois, la batterie en dernier.",
  "Step 14 of 21 of wiring a motor: a blue wire from the motor driver to a hole next to GPIO26 is highlighted, and the wires that come later are faint": "Étape 14 sur 21 du câblage d'un moteur : un fil bleu du pilote de moteur vers un trou à côté de GPIO26 est mis en évidence, et les fils à venir sont pâles",
- "Solder does not check what you really plugged in, so compare it with the drawing before you connect power. Parts that the breadboard does not have, such as transformers, are left out, and it tells you which.": "Solder ne vérifie pas ce que vous avez vraiment branché : comparez avec le dessin avant de mettre sous tension. Les composants qui n'existent pas sur la plaque d'essai, comme les transformateurs, sont laissés de côté, et il vous dit lesquels."
+ "Solder does not check what you really plugged in, so compare it with the drawing before you connect power. Parts that the breadboard does not have, such as transformers, are left out, and it tells you which.": "Solder ne vérifie pas ce que vous avez vraiment branché : comparez avec le dessin avant de mettre sous tension. Les composants qui n'existent pas sur la plaque d'essai, comme les transformateurs, sont laissés de côté, et il vous dit lesquels.",
+ "Solder: an ESP32 and Arduino IDE that simulates your circuit": "Solder : un IDE ESP32 et Arduino qui simule votre circuit",
+ "Write ESP32 or Arduino code, wire the circuit, simulate both, and look at the signals. Draw schematics with their SPICE code beside them. An open IDE for robotics and hobby electronics, written in Rust.": "Écrivez le code ESP32 ou Arduino, câblez le circuit, simulez les deux et observez les signaux. Dessinez des schémas avec leur code SPICE à côté. Un IDE libre pour la robotique et l'électronique de loisir, écrit en Rust.",
+ "Write ESP32 or Arduino code, wire the circuit, simulate both, and look at the signals. Written in Rust.": "Écrivez le code ESP32 ou Arduino, câblez le circuit, simulez les deux et observez les signaux. Écrit en Rust.",
+ "Solder is an ESP32 and Arduino IDE that knows your circuit. Write the code, draw the wiring, and simulate both together. Then upload to the real board.": "Solder est un IDE ESP32 et Arduino qui connaît votre circuit. Écrivez le code, dessinez le câblage et simulez les deux ensemble. Puis envoyez le tout sur la vraie carte.",
+ "Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini, ESP32-CAM, Arduino Uno, Nano, Mega 2560, Uno R4 Minima, Uno R4 WiFi, Due, Zero and Nano ESP32.": "Cartes avec brochage : ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini, ESP32-CAM, Arduino Uno, Nano, Mega 2560, Uno R4 Minima, Uno R4 WiFi, Due, Zero et Nano ESP32.",
+ "Put a robot together in a minute": "Assemblez un robot en une minute",
+ "Choose wheels, motors and sensors. Solder puts them on the breadboard, wires them to pins that suit your ESP32 or Arduino, and writes functions such as <code>drive()</code> and <code>readDistance()</code>. Your own code starts from there.": "Choisissez roues, moteurs et capteurs. Solder les place sur la plaque d'essai, les câble à des broches adaptées à votre ESP32 ou Arduino, et écrit des fonctions comme <code>drive()</code> et <code>readDistance()</code>. Votre propre code part de là.",
+ "The robot builder with four wheels and a servo chosen, beside the robot in 3D and the pins of the board": "Le constructeur de robots avec quatre roues et un servo choisis, à côté du robot en 3D et des broches de la carte",
+ "Follow the tutorial": "Suivre le tutoriel",
+ "In your browser, no parts needed.": "Dans votre navigateur, sans aucun composant.",
+ "It builds robots with two or four driven wheels, in Arduino C++. Nobody has built one of them for real yet, only in the simulator.": "Il construit des robots à deux ou quatre roues motrices, en C++ Arduino. Personne n'en a encore construit un pour de vrai, seulement dans le simulateur.",
+ "Robot": "Robot",
+ "Tutorial": "Tutoriel"
 }

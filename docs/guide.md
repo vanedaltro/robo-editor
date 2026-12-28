@@ -148,6 +148,7 @@ The same tools work in scripts and CI:
 | `solder-cli compare` | Say how far the simulation is from [what the real board did](#compare-with-the-real-robot). `--match` finds the motors that fit |
 | `solder-cli simulate --seconds 5` | Run the program, then show each part, what a display shows and where the robot drove. Fails on a crash or an overloaded part. `--break "stuck motor3"` [breaks something](#break-it-on-purpose) |
 | `solder-cli test` | Run [the robot's tests](tests.md). Fails if one does. `--new` makes a first `tests.json` |
+| `solder-cli weak-spots` | Let each wire, sensor and motor fail once, and see [which failures the tests notice](tests.md#find-the-weak-spots) |
 | `solder-cli tune` | Find the best `@tune` values that pass all tests. `--write` puts them into the code |
 | `solder-cli world` | The [robot's world](world.md) in words. `--new` makes one. Fails if something in it looks wrong |
 | `solder-cli robot wheels=4 line=yes` | [Build a robot](robot.md), or change it. Without settings, it lists them |

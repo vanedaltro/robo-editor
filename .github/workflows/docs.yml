@@ -1,0 +1,30 @@
+# Checks that the documents and the project page fit the program, also when only they change.
+name: Docs
+on:
+  push:
+    paths: [docs/**, site/**, README.md, ROADMAP.md, packaging/notes.md, crates/cli/tests/docs.rs, .github/workflows/docs.yml]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Every text of the page has its translations
+        run: python3 site/i18n/build.py site
+      - run: sudo apt-get update && sudo apt-get install -y clang cmake pkg-config libudev-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            crates/cli/target
+          key: docs-${{ hashFiles('crates/cli/Cargo.lock') }}
+      - run: cargo test --locked --test docs
+        working-directory: crates/cli

@@ -30,12 +30,13 @@ Next are the points below, in this order.
 12. **Guided wiring:** begun, in version 0.8.0. [One wire at a time to plug in on the real breadboard](docs/guide.md#build-it-for-real). Next for it: the connected ESP32 checks what it can.
 13. **Live twin:** begun, in version 0.8.0. [The real robot moves in the 3D world next to the simulated one](docs/world.md#the-real-robot-beside-it). Next for it: a try with a real robot, and without the USB cable.
 14. **ESP32-CAM:** begun, in version 0.8.0. [A simulated camera sees the 3D world](docs/world.md#a-camera-on-the-robot), and an example robot follows the line with it. Next for it: a try on a real board, and the web server that streams its picture.
-15. **Robot builder:** begun, for the next version. [Choose wheels, motors and sensors](docs/robot.md), and Solder wires them and writes the functions that drive the robot. Next for it: a robot built for real, more kinds of motors and drivers, and arms.
+15. **Robot builder:** begun, in version 0.9.0. [Choose wheels, motors and sensors](docs/robot.md), and Solder wires them and writes the functions that drive the robot. There is [a tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html). Next for it: a robot built for real, more kinds of motors and drivers, and arms.
 
 ## Later
 
 - Bluetooth, and WiFi that gets weak or lost
 - [Schematics from KiCad](docs/guide.md#schematics-from-kicad): done, in version 0.8.0
+- [Arduino boards](docs/guide.md#arduino-boards): done, in version 0.9.0, from the Uno to the Nano ESP32
 - [A breadboard from a schematic](docs/guide.md#from-a-schematic-to-the-breadboard): done, in version 0.8.0, with [op-amps, comparators, the 555](docs/guide.md#op-amps-comparators-and-the-555) and [coils](docs/guide.md#coils-and-switching-converters) on the breadboard
 - Exchange with xschem. Done, in version 0.7.0: [a schematic from the breadboard](docs/guide.md#as-a-schematic), [parts lists](docs/guide.md#parts-list) and [schematics for KiCad](docs/guide.md#schematics-for-kicad)
 - Mixed simulation, digital and analog, with SPICE, Verilog-A and Verilog-AMS: waits for [rustscape](#physics-by-rustscape), which is being built for it
