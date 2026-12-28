@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
 use solder_core::circuit::Circuit;
 use solder_core::pins::Severity;
-use solder_core::schematic::{self, LabelKind, Netlist, Schematic, examples};
+use solder_core::schematic::{self, LabelKind, Netlist, Schematic, examples, from_kicad};
 use solder_core::spice::measure::Measure;
 use solder_core::spice::{self, Analysis, Event, Failure, Job, Permission, Plot, PlotKind, Problem, Step, Trust, Vector, expression, parse, text, value};
 use solder_core::toolchain::{self, Interrupts};
@@ -22,7 +22,7 @@ pub enum Command {
     Check { file: PathBuf },
     /// Simulate a schematic or a SPICE file with ngspice and plot the result as text
     Run(Run),
-    /// Make a schematic from a SPICE file
+    /// Make a schematic from a SPICE file, or from one of KiCad 6 or later
     Import {
         file: PathBuf,
         /// The schematic to write [default: the same name with .schem]
@@ -106,7 +106,7 @@ pub fn run(command: Command) -> Result<bool> {
         Command::Check { file } => check(&file),
         Command::Run(options) => simulate(&options),
         Command::Import { file, output } => {
-            let i = schematic::import(&code(&file)?);
+            let i = if from_kicad::is_file(&file) { from_kicad::load(&file)? } else { schematic::import(&code(&file)?) };
             report(&file, &i.problems, None);
             if i.schematic.sheets[0].is_empty() {
                 bail!("{} has no parts. A SPICE file has one part on each line, such as R1 in out 1k", file.display());
@@ -150,6 +150,11 @@ enum Input {
 }
 
 fn read(file: &Path) -> Result<Input> {
+    if from_kicad::is_file(file) {
+        let i = from_kicad::load(file)?;
+        report(file, &i.problems, None);
+        return Ok(Input::Drawing(Box::new(i.schematic)));
+    }
     Ok(if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("schem")) { Input::Drawing(Box::new(Schematic::load(file)?)) } else { Input::Text(code(file)?) })
 }
 

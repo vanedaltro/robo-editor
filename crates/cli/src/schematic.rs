@@ -22,7 +22,7 @@ use drawing::Drawing;
 use keys::Tool;
 use solder_core::schematic::draw::{self, Drawn};
 use solder_core::schematic::edit::{Hit, Ids};
-use solder_core::schematic::{Editor, Point, Schematic, examples, pt};
+use solder_core::schematic::{Editor, Point, Schematic, examples, from_kicad, pt};
 use solder_core::spice::Simulator;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -316,13 +316,23 @@ impl App {
     /// Makes a drawing from the SPICE file in the editor.
     pub fn import_schematic(&mut self, session: &mut Session) -> Result<()> {
         let Some(path) = self.buffers.get(self.active).map(|b| b.path.clone()).filter(|_| self.view == View::Code) else {
-            self.say("Open a SPICE file first, such as filter.cir. This command makes a schematic from it.", Tone::Hint);
+            self.say("Open a SPICE or KiCad file first, such as filter.cir. This command makes a schematic from it.", Tone::Hint);
             return Ok(());
         };
         let text = self.text(self.active, Some(session));
-        let made = solder_core::schematic::import(&text);
+        let made = if from_kicad::is_file(&path) {
+            match from_kicad::load(&path) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.say(format!("{e:#}"), Tone::Error);
+                    return Ok(());
+                }
+            }
+        } else {
+            solder_core::schematic::import(&text)
+        };
         if made.schematic.sheets[0].is_empty() {
-            self.say("This file has no SPICE parts. A part is a line such as: R1 in out 1k", Tone::Error);
+            self.say("This file has no parts. In SPICE, a part is a line such as: R1 in out 1k", Tone::Error);
             return Ok(());
         }
         let to = path.with_extension(solder_core::schematic::EXTENSION);

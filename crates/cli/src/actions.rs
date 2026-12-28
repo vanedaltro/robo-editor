@@ -146,7 +146,7 @@ pub fn all() -> Vec<Action> {
         a(SHOW_WORLD, "The robot's world, or back to the code", "Alt+W", &[alt('w')]),
         a(SHOW_SCHEMATIC, "Schematic, or back to the code", "Alt+C", &[alt('c')]),
         a(NEW_SCHEMATIC, "New schematic, empty or from an example", "", &[]),
-        a(IMPORT_SCHEMATIC, "Schematic: make one from this SPICE file", "", &[]),
+        a(IMPORT_SCHEMATIC, "Schematic: make one from this SPICE or KiCad file", "", &[]),
         a(NEW_SHEET, "Schematic: new sheet to use as a part", "", &[]),
         a(NEXT_PANEL, "Next panel", "F6", &[function(6)]),
         a(PORT, "Choose the port", "", &[]),

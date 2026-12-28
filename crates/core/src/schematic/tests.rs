@@ -679,8 +679,8 @@ fn a_netlist_becomes_a_drawing_and_back() {
 fn imported_symbols() {
     let mut s = example("rc-low-pass");
     s.symbols = vec![
-        Imported { name: "LM358".into(), pins: ["1", "2", "3", "4", "5"].map(String::from).to_vec(), params: vec![], file: "models/lm358.lib".into(), module: false },
-        Imported { name: "mydiode".into(), pins: vec!["a".into(), "c".into()], params: vec![("is".into(), "1e-14".into())], file: "d.va".into(), module: true },
+        Imported { name: "LM358".into(), pins: ["1", "2", "3", "4", "5"].map(String::from).to_vec(), params: vec![], file: "models/lm358.lib".into(), module: false, places: Vec::new(), body: None },
+        Imported { name: "mydiode".into(), pins: vec!["a".into(), "c".into()], params: vec![("is".into(), "1e-14".into())], file: "d.va".into(), module: true, places: Vec::new(), body: None },
     ];
     let mut e = Editor::new(s);
     for (symbol, x) in [("sub:LM358", 30), ("va:mydiode", 50)] {

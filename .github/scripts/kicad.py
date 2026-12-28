@@ -1,6 +1,7 @@
 """Reads what Solder wrote for KiCad with KiCad itself, and compares which pins are joined.
 
-Usage: kicad.py FOLDER, with one folder for each schematic: its files and nets.json."""
+Usage: kicad.py FOLDER, with one folder for each schematic: its files and nets.json. Or with
+NAME.nets.json beside NAME.kicad_sch anywhere in it."""
 
 import json
 import pathlib
@@ -22,18 +23,23 @@ def nets(text):
 
 
 bad = 0
-for folder in sorted(p for p in pathlib.Path(sys.argv[1]).iterdir() if p.is_dir()):
-    first = folder / f"{folder.name}.kicad_sch"
-    for command in (["netlist", "-o", str(folder / "out.net")], ["pdf", "-o", str(folder / f"{folder.name}.pdf")]):
+root = pathlib.Path(sys.argv[1])
+work = [(p / f"{p.name}.kicad_sch", p / "nets.json") for p in root.iterdir() if (p / "nets.json").exists()]
+work += [(p.with_name(p.name.replace(".nets.json", ".kicad_sch")), p) for p in root.rglob("*.nets.json")]
+print(len(work), "schematics")
+bad += not work
+for first, wanted in sorted(work):
+    folder, name = first.parent, first.stem
+    for command in (["netlist", "-o", str(folder / "out.net")], ["pdf", "-o", str(folder / f"{name}.pdf")]):
         run = subprocess.run(["kicad-cli", "sch", "export", *command, str(first)], capture_output=True, text=True)
         if run.returncode:
             bad += 1
-            print(f"{folder.name}: KiCad cannot read it\n{run.stdout}{run.stderr}")
+            print(f"{name}: KiCad cannot read it\n{run.stdout}{run.stderr}")
             break
     else:
         got = nets((folder / "out.net").read_text())
-        want = {frozenset(n) for n in json.loads((folder / "nets.json").read_text())}
-        print(f"{folder.name}: {len(want)} nets, {'the same' if got == want else 'DIFFERENT'}")
+        want = {frozenset(n) for n in json.loads(wanted.read_text())}
+        print(f"{name}: {len(want)} nets, {'the same' if got == want else 'DIFFERENT'}")
         if got != want:
             bad += 1
             for n in sorted(map(sorted, want - got)):

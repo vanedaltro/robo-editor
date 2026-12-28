@@ -187,6 +187,21 @@ impl Library {
 fn imported(i: &Imported) -> Symbol {
     let half = i.pins.len().div_ceil(2);
     let mut s = chip(&i.id(), &i.name, &i.pins[..half], &i.pins[half..], &i.pins);
+    if let Some([l, t, r, b]) = i.body.filter(|_| i.places.len() == i.pins.len()) {
+        // A line of pins has a box all the same.
+        let (l, r) = if r - l < 1 { (l as f32 - 0.5, r as f32 + 0.5) } else { (l as f32, r as f32) };
+        let (t, b) = if b - t < 1 { (t as f32 - 0.5, b as f32 + 0.5) } else { (t as f32, b as f32) };
+        s.body = (l, t, r, b);
+        s.shapes = vec![line(&[(l, t), (r, t), (r, b), (l, b), (l, t)])];
+        for (pin, at) in s.pins.iter_mut().zip(&i.places) {
+            pin.at = *at;
+            let (x, y) = (at.x as f32, at.y as f32);
+            let edge = (x.clamp(l.min(r), r), y.clamp(t.min(b), b));
+            if edge != (x, y) {
+                s.shapes.push(line(&[(x, y), edge]));
+            }
+        }
+    }
     s.fields = i.params.iter().map(|(k, v)| Field { key: k.clone(), label: k.clone(), unit: "", default: String::new(), kind: FieldKind::Text }.hint(v)).collect();
     if i.module {
         s.prefix = "N".into();

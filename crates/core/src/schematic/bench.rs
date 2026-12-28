@@ -163,7 +163,7 @@ pub fn from_circuit(c: &Circuit, board: &Board) -> Schematic {
                 if boxes.insert(key, name.clone()).is_none() {
                     let ports: String = (1..=pins.len()).map(|i| format!(" p{i}")).collect();
                     lines.push(format!(".subckt {name}{ports}{inside}\n.ends {name}"));
-                    s.symbols.push(Imported { name: name.clone(), pins: shown, params: Vec::new(), file: String::new(), module: false });
+                    s.symbols.push(Imported { name: name.clone(), pins: shown, params: Vec::new(), file: String::new(), module: false, places: Vec::new(), body: None });
                 }
                 let part = Part { symbol: format!("sub:{name}"), name: format!("U{}", p.id), ..Part::default() };
                 items.push(Item { part, nets: pins.iter().map(|(_, net)| net_name(*net)).collect() });
