@@ -948,3 +948,26 @@ fn a_drawn_machine_says_which_state_it_is_in() {
         }
     }
 }
+
+#[test]
+fn a_compiled_sketch_tells_its_variables() {
+    let r = run(r#"
+enum class Mode : uint8_t { Rest, Go };
+Mode mode = Mode::Rest;
+static float half = 0.5;
+volatile long count;
+int far[3] = {7, 8, 9};
+const int FIXED = 3;
+void setup() {}
+void loop() { count = count + 1; half = count / 2.0f; far[1] = -count; if (count > 5) mode = Mode::Go; Serial.printf("n:%ld\n", count); delay(100); }
+"#, |_, _| Sensed::default());
+    let values = r.until("the variables", |e| match e {
+        super::Event::Frame(f) if f.values.iter().any(|v| &*v.0 == "count" && v.1 >= 8.) => Some(f.values.clone()),
+        _ => None,
+    });
+    let value = |name: &str| values.iter().find(|v| &*v.0 == name).map(|v| v.1);
+    let n = value("count").unwrap();
+    assert_eq!((value("half"), value("far[1]"), value("far[2]")), (Some(n / 2.), Some(-n), Some(9.)));
+    assert_eq!((value("mode"), value("FIXED")), (Some(1.), None));
+    assert_eq!(values[0].0.as_ref(), "mode");
+}

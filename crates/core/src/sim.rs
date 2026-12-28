@@ -197,7 +197,8 @@ fn prepare(project: &Project, compiler: &Path, outside: bool) -> Result<Plan> {
     // Their copies are elsewhere and still have to find the headers beside the originals.
     args.extend(watched.iter().map(|w| format!("-I./{}", w.0.parent().unwrap_or(Path::new("")).to_string_lossy())));
     let mut sources = 0;
-    for (relative, text) in code {
+    let numbers = numbers(&code, project.board);
+    for (i, (relative, text)) in code.into_iter().enumerate() {
         let path = &relative;
         match path.extension().and_then(|e| e.to_str()) {
             Some("cpp" | "cc" | "c") => match watched.iter().find(|w| w.0 == *path) {
@@ -208,15 +209,27 @@ fn prepare(project: &Project, compiler: &Path, outside: bool) -> Result<Plan> {
                     let copy = dir.join("machines").join(format!("{}.cpp", path.display()));
                     std::fs::create_dir_all(copy.parent().unwrap_or(&dir))?;
                     let shown = path.to_string_lossy().replace('\\', "/");
-                    write_if_changed(&copy, &format!("#line 1 \"{shown}\"\n{text}"))?;
+                    write_if_changed(&copy, &format!("#line 1 \"{shown}\"\n{text}\n{}", numbers[i]))?;
                     args.push(format!(".solder/sim/machines/{shown}.cpp"));
+                }
+                // A copy that also hands over its variables.
+                None if !numbers[i].is_empty() => {
+                    let copy = dir.join("watched").join(format!("{}.cpp", path.display()));
+                    std::fs::create_dir_all(copy.parent().unwrap_or(&dir))?;
+                    let shown = path.to_string_lossy().replace('\\', "/");
+                    write_if_changed(&copy, &format!("#line 1 \"{shown}\"\n{text}\n{}", numbers[i]))?;
+                    let beside = format!("-I./{}", path.parent().unwrap_or(Path::new("")).to_string_lossy());
+                    if !args.contains(&beside) {
+                        args.insert(args.len() - sources, beside);
+                    }
+                    args.push(format!(".solder/sim/watched/{shown}.cpp"));
                 }
                 None => args.push(relative.to_string_lossy().into_owned()),
             },
             Some("ino") => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let copy = dir.join(format!("{name}.cpp"));
-                write_if_changed(&copy, &sketch(&relative, &text))?;
+                write_if_changed(&copy, &format!("{}\n{}", sketch(&relative, &text), numbers[i]))?;
                 args.push(format!(".solder/sim/{name}.cpp"));
             }
             _ => continue,
@@ -240,6 +253,25 @@ fn prepare(project: &Project, compiler: &Path, outside: bool) -> Result<Plan> {
     let mut steps = found.steps;
     steps.push(Step { program: compiler.to_path_buf(), args });
     Ok(Plan { steps, program, dir: project.root.clone(), notes: found.notes })
+}
+
+/// Code for the end of each file that hands its global variables to the runtime, or nothing.
+/// The quick simulator knows their names. A sketch that it cannot read does without.
+fn numbers(code: &[(PathBuf, String)], board: &'static Board) -> Vec<String> {
+    let mut out = vec![String::new(); code.len()];
+    let files: Vec<(String, String)> = code.iter().map(|(p, t)| (p.to_string_lossy().into_owned(), t.clone())).collect();
+    let Ok(vm) = crate::sketch::Vm::new(&files, board) else { return out };
+    for (file, name) in vm.names() {
+        // A header is read by several files, and a name in it can be one variable or many.
+        let source = code.get(file).and_then(|c| c.0.extension()).is_some_and(|e| ["cpp", "cc", "c", "ino"].iter().any(|s| e == *s));
+        if source && name.chars().all(|c| c.is_ascii_alphanumeric() || "_:[]".contains(c)) {
+            out[file] += &format!(" solderNumber(\"{name}\", [] {{ return static_cast<double>({name}); }});");
+        }
+    }
+    for text in out.iter_mut().filter(|t| !t.is_empty()) {
+        *text = format!("void solderNumber(const char *, double (*)());\nnamespace {{ struct SolderNumbers {{ SolderNumbers() {{{text} }} }} solderNumbers; }}\n");
+    }
+    out
 }
 
 /// Solder's Arduino core.
@@ -540,6 +572,9 @@ struct Pins {
     lights: Vec<(u8, Vec<u8>)>,
     /// Pins of which the user knows that no LED is there.
     unlit: BTreeSet<u8>,
+    /// The names of the sketch's global variables, and what they held last.
+    names: Vec<Arc<str>>,
+    values: Arc<Vec<(Arc<str>, f64)>>,
 }
 
 impl Pins {
@@ -800,6 +835,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         pins.moved.extend(moved);
         if ticks.is_multiple_of(3) {
             frame.pins = frame.gpio.keys().map(|g| (*g, pins.activity(*g, levels.get(g) == Some(&true)))).collect();
+            frame.values = pins.values.clone();
             pins.moved.clear();
         }
         // A busy computer interrupts the sketch, and pulses that it times itself leave this
@@ -835,6 +871,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             }
             late.extend(sensed.encoders);
             frame.pins = frame.gpio.keys().map(|g| (*g, pins.activity(*g, levels.get(g) == Some(&true)))).collect();
+            frame.values = pins.values.clone();
             drop(pins);
             on_event(Event::Frame(frame));
         }
@@ -937,6 +974,11 @@ fn read(output: impl std::io::Read, pins: &Mutex<Pins>, reports: &Mutex<Vec<Repo
                 }
             }
             "H" => pins.loaded = true,
+            "J" => pins.names.extend(w.get(2).map(|n| Arc::from(*n))),
+            "U" => {
+                let values = pins.names.iter().cloned().zip(w[1..].iter().filter_map(|v| u64::from_str_radix(v, 16).ok().map(f64::from_bits))).collect();
+                pins.values = Arc::new(values);
+            }
             "B" => on_event(Event::Started),
             "Q" => if let (Some(name), Some(state)) = (w.get(1), w.get(2).and_then(|s| s.parse().ok())) {
                 on_event(Event::Machine(name.to_string(), state));

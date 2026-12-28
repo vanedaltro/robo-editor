@@ -169,6 +169,14 @@ impl Arena {
         cx.notify();
     }
 
+    /// A moment of the past, with the way until then. The camera stays.
+    pub fn recall(&mut self, placed: Option<Arc<Placed>>, trail: Vec<(f64, f64)>, cx: &mut Context<Self>) {
+        if placed.is_some() {
+            (self.live, self.trail, self.stale) = (placed, trail, true);
+            cx.notify();
+        }
+    }
+
     /// Nothing runs any more.
     pub fn idle(&mut self, cx: &mut Context<Self>) {
         if self.live.take().is_some() {

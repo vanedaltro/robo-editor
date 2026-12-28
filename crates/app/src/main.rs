@@ -23,6 +23,7 @@ mod recent;
 mod machine;
 mod schematic;
 mod scope;
+mod rewind;
 mod session;
 mod theme;
 mod trial;

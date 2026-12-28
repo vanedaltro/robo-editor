@@ -217,6 +217,7 @@ impl Runner {
         self.sensed = sensed;
         if self.ticks.is_multiple_of(self.each) {
             frame.pins = frame.gpio.keys().map(|g| (*g, self.pins.activity(*g, self.levels.get(g) == Some(&true)))).collect();
+            frame.values = Arc::new(self.vm.as_ref().map(Vm::numbers).unwrap_or_default());
             self.pins.moved.clear();
             self.say(Event::Frame(frame));
         }

@@ -153,6 +153,7 @@ pub struct Workspace {
     /// It is the robot's world then, and not the circuit itself.
     pub show_world: bool,
     pub trials: crate::trial::Trials,
+    pub rewind: crate::rewind::Rewind,
     pub reality: crate::reality::Reality,
     pub arena: Entity<Arena>,
     /// world.json as last read or written.
@@ -223,6 +224,7 @@ impl Workspace {
             show_circuit: false,
             show_world: false,
             trials: Default::default(),
+            rewind: Default::default(),
             reality: Default::default(),
             arena,
             world_on_disk: None,

@@ -135,6 +135,13 @@ impl Bench {
             let angle = self.spin.entry(*id).or_default();
             *angle = (*angle + shown * dt * std::f32::consts::TAU / 60.) % std::f32::consts::TAU;
         }
+        let fresh = self.hear(&frame);
+        self.frame = Some(frame);
+        fresh
+    }
+
+    /// The alerts of a frame that were not seen before in this run, shown or not.
+    pub fn hear(&mut self, frame: &Frame) -> Vec<(u32, String)> {
         let mut fresh = Vec::new();
         for (part, message) in &frame.alerts {
             if !self.alerts.iter().any(|a| a.0 == *part && gist(&a.1) == gist(message)) {
@@ -142,7 +149,6 @@ impl Bench {
                 fresh.push((*part, message.clone()));
             }
         }
-        self.frame = Some(frame);
         fresh
     }
 

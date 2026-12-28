@@ -31,9 +31,11 @@ impl Workspace {
         ];
         let tabs = tabs.into_iter().filter(|t| !DEMO || !matches!(t.0, BottomTab::Output | BottomTab::Debug));
         let tools = self.render_tools(cx);
+        let time = self.render_time_bar(cx);
         let theme = cx.theme();
         v_flex()
             .size_full()
+            .children(time)
             .child(
                 h_flex()
                     .h(px(34.))

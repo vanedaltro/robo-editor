@@ -200,6 +200,9 @@ pub struct Gen {
     tables: usize,
 }
 
+/// Variables that are kept for each moment.
+const MOST_NUMBERS: usize = 200;
+
 fn array_error(at: Pos) -> Fail {
     Fail { at, message: "The size of an array must be a constant above zero.".into() }
 }
@@ -287,7 +290,9 @@ impl Gen {
         self.done[main] = Some(Code { entry, regs: 4, frame: 0, fences: false });
         // Of functions without a body, which only a wrong pointer can call.
         let nothing = Code { entry: u32::MAX, regs: 1, frame: 0, fences: false };
+        let numbers = self.numbers();
         Ok(Program {
+            numbers,
             funcs: self.done.into_iter().map(|c| c.unwrap_or(nothing.clone())).collect(),
             ops: self.ops,
             places: self.places,
@@ -301,6 +306,22 @@ impl Gen {
             files: self.files,
             own: self.own,
         })
+    }
+
+    /// The sketch's own global variables that are numbers and can change. Of arrays only short ones.
+    fn numbers(&self) -> Vec<Number> {
+        let mut found: Vec<(&Name, &Global)> = self.globals.iter().filter_map(|(n, s)| match s {
+            Sym::Var(g) if g.place.file < self.own && g.value.is_none() && !g.external && !g.ty.is_const() => Some((n, g)),
+            _ => None,
+        }).collect();
+        found.sort_by_key(|(_, g)| (g.order, g.at));
+        let plain = |t: Ty| self.t.is_number(t) || matches!(self.t.kind(t), Kind::Enum(_));
+        let one = |name: String, g: &Global, at: u32, t: Ty| Number { name: name.into(), file: g.place.file, at, cell: self.t.cell(t), num: self.t.num(t) };
+        found.into_iter().flat_map(|(n, g)| match self.t.array(g.ty) {
+            Some((t, count)) if plain(t) && count <= 16 => (0..count).map(|i| one(format!("{n}[{i}]"), g, g.at + i * self.t.size(t), t)).collect(),
+            _ if plain(g.ty) => vec![one(n.to_string(), g, g.at, g.ty)],
+            _ => Vec::new(),
+        }).take(MOST_NUMBERS).collect()
     }
 
     fn note(&mut self, r: R<()>) {

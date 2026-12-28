@@ -268,6 +268,7 @@ impl Workspace {
     /// Stops any job and closes the port, for example before leaving a project.
     pub fn end_sessions(&mut self) {
         self.trials.forget();
+        self.rewind.clear();
         self.reality.forget();
         // First, because a simulation cannot end while a debugger holds it.
         self.debug.forget();
@@ -778,6 +779,7 @@ impl Workspace {
     pub fn launch_tied(&mut self, program: PathBuf, tether: sim::Tether, window: &mut Window, cx: &mut Context<Self>) {
         self.disconnect(cx);
         self.bench.idle();
+        self.rewind.clear();
         let (circuit, board) = (self.bench.circuit.clone(), self.board());
         self.attach(window, cx, move |send| {
             Connection::Simulation(Simulation::debugged(program, circuit, board, Some(tether), move |e| send(Instant::now(), Incoming::Simulation(e))))
@@ -794,6 +796,7 @@ impl Workspace {
     fn launch(&mut self, program: sim::Program, window: &mut Window, cx: &mut Context<Self>) {
         self.disconnect(cx);
         self.bench.idle();
+        self.rewind.clear();
         // Someone who looks at a state machine wants to see it run.
         if self.active_machine().is_none() {
             // The one of the two that was in front stays, and a robot is shown in its world.
@@ -827,6 +830,8 @@ impl Workspace {
 
     /// The simulated pins are gone at once, while the recording stays to look at.
     fn simulation_over(&mut self, cx: &mut Context<Self>) {
+        // What was on the tape can still be looked at.
+        self.rewind.back = None;
         self.arena.update(cx, |a, cx| a.idle(cx));
         for name in std::mem::take(&mut self.session.machines).into_keys() {
             self.show_machine(&name, None, cx);
@@ -859,10 +864,16 @@ impl Workspace {
                 }
             }
             sim::Event::Frame(frame) => {
-                self.live.take(Origin::Simulation, live::from_simulation(&frame), if crate::DEMO { Instant::now() } else { at });
-                let place = frame.place.clone();
-                self.arena.update(cx, |a, cx| a.show(place, cx));
-                for (part, message) in self.bench.show(at, frame) {
+                self.rewind.tape.push(self.session.clock.seconds(at), frame.clone());
+                let fresh = if self.rewind.back.is_some() {
+                    self.bench.hear(&frame)
+                } else {
+                    self.live.take(Origin::Simulation, live::from_simulation(&frame), if crate::DEMO { Instant::now() } else { at });
+                    let place = frame.place.clone();
+                    self.arena.update(cx, |a, cx| a.show(place, cx));
+                    self.bench.show(at, frame)
+                };
+                for (part, message) in fresh {
                     let name = self.bench.circuit.part(part).map_or("Circuit", |p| p.kind.spec().name);
                     self.session.monitor.push(format!("{name}: {message}"), Tone::Warning);
                 }
