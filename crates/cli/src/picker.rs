@@ -41,6 +41,9 @@ pub enum Pick {
     Finding(usize),
     /// A voltage or current, to put on the curves or take off.
     Curve(String),
+    /// A setting of the robot builder.
+    Robot(&'static str),
+    BuildRobot,
     /// The rows are only to be read.
     Nothing,
 }
@@ -176,6 +179,10 @@ impl Popup {
         })
     }
 
+    pub fn go(&self, ix: usize) {
+        self.list.update(|p| p.at = ix.min(p.found.len().saturating_sub(1)));
+    }
+
     /// Where the popup lies over the screen, if it is open.
     pub fn layer(&self, width: u16, height: u16) -> Option<Layer> {
         if !self.open {
@@ -258,6 +265,8 @@ impl App {
                 self.toggle_curve(&name);
                 Ok(())
             }
+            Pick::Robot(key) => self.choose_robot(key, session),
+            Pick::BuildRobot => self.build_robot(session),
             Pick::Nothing => Ok(()),
         }
     }

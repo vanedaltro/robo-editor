@@ -29,6 +29,15 @@ pub enum Event {
     Put(f64, f64, f64),
     /// Connect the real robot, or let it go.
     Real,
+    /// Open the robot builder, or close it.
+    Builder,
+    /// The plan in the builder changed.
+    Planned,
+    /// Make the robot that is planned.
+    Build,
+    /// Show the breadboard, or the program.
+    Circuit,
+    Code,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +68,8 @@ const SLOW: Duration = Duration::from_millis(14);
 pub const TRAIL: usize = 4000;
 
 pub struct Arena {
+    /// Open while someone puts a robot together.
+    pub builder: Option<crate::builder::Builder>,
     /// Without one, the project has no world.
     pub ed: Option<Editor>,
     pub circuit: Circuit,
@@ -102,7 +113,7 @@ impl Arena {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let camera = Camera::over(&Scene::of(&Circuit::default()));
         Self {
-            ed: None, circuit: Circuit::default(), unreadable: None, live: None, still: None, trail: Vec::new(), real: None, listens: false, plan: false, follow: false, cameras: [camera; 2],
+            builder: None, ed: None, circuit: Circuit::default(), unreadable: None, live: None, still: None, trail: Vec::new(), real: None, listens: false, plan: false, follow: false, cameras: [camera; 2],
             refit: Cell::new(true), tool: None, drawn: Vec::new(), drag: None, hover: None, bounds: Rc::default(), focus: cx.focus_handle(), fields: Vec::new(),
             form: None, refused: None, picture: None, seen: None, stale: true, cost: Duration::ZERO,
         }
@@ -124,6 +135,7 @@ impl Arena {
     /// Another project, or its file was read again from the start.
     pub fn open(&mut self, scene: Option<Scene>, circuit: Circuit, window: &mut Window, cx: &mut Context<Self>) {
         self.ed = scene.map(Editor::new);
+        self.builder = None;
         self.circuit = circuit;
         (self.live, self.tool, self.drag, self.hover, self.follow) = (None, None, None, None, false);
         (self.real, self.listens) = (None, false);
@@ -342,7 +354,8 @@ impl Arena {
         (f64::from(f32::from(s.width)).max(1.), f64::from(f32::from(s.height)).max(1.))
     }
     pub fn fit(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.scene() else { return };
+        let draft = self.draft().and_then(|b| b.built.as_ref().ok()).map(|b| &b.scene);
+        let Some(s) = draft.or(self.scene()) else { return };
         let (w, h) = self.size();
         self.cameras = [Camera::plan(s), Camera::over(s)].map(|c| c.fit(s, (w, h)));
         self.stale = true;
@@ -355,6 +368,25 @@ impl Arena {
     }
     pub fn toggle_follow(&mut self, cx: &mut Context<Self>) {
         self.follow = !self.follow;
+        cx.notify();
+    }
+
+    pub fn refit(&mut self) {
+        self.refit.set(true);
+    }
+
+    /// From near enough to see its parts.
+    pub fn look_at_robot(&mut self, cx: &mut Context<Self>) {
+        let draft = self.draft().and_then(|b| b.built.as_ref().ok()).map(|b| &b.scene);
+        let Some(r) = draft.or(self.scene()).map(|s| s.robot.clone()) else { return };
+        let (sin, cos) = r.heading.to_radians().sin_cos();
+        let ahead = r.body.ahead;
+        self.plan = false;
+        self.refit.set(false);
+        let c = &mut self.cameras[1];
+        (c.target.x, c.target.y) = ((r.at[0] + ahead * cos) / 1000., (r.at[1] + ahead * sin) / 1000.);
+        c.away = (r.body.length.max(r.body.width) / 1000. * 4.5).clamp(0.5, 3.);
+        self.stale = true;
         cx.notify();
     }
 
@@ -373,7 +405,12 @@ impl Arena {
 
     /// The picture as it has to be now. A new one is made only when something changed.
     pub fn picture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        let ed = self.ed.as_ref()?;
+        let draft = self.draft().and_then(|b| Some((b.built.as_ref().ok()?, b.placed.as_deref()?)));
+        let (scene, circuit, placed, chosen) = match (draft, &self.ed) {
+            (Some((b, p)), _) => (&b.scene, &b.circuit, Some(p), None),
+            (None, Some(ed)) => (ed.scene(), &self.circuit, self.live.as_deref().or(self.still.as_deref()), ed.selected.or(self.hover)),
+            _ => return None,
+        };
         let (w, h) = self.size();
         if w < 8. || h < 8. {
             return None;
@@ -390,9 +427,9 @@ impl Arena {
             return Some(p.clone());
         }
         let began = Instant::now();
-        let mut mesh = Mesh::of(ed.scene(), &self.circuit, self.live.as_deref().or(self.still.as_deref()), ed.selected.or(self.hover), &self.trail, &DARK);
+        let mut mesh = Mesh::of(scene, circuit, placed, chosen, &self.trail, &DARK);
         if let Some(r) = &self.real {
-            mesh.twin(ed.scene(), &self.circuit, &r.placed, &r.trail, &DARK);
+            mesh.twin(scene, circuit, &r.placed, &r.trail, &DARK);
         }
         let metres = |p: &[f64; 2]| (p[0] / 1000., p[1] / 1000.);
         match &self.drag {
@@ -432,7 +469,8 @@ impl Arena {
         self.camera().floor(at.0, at.1, self.size())
     }
     fn under(&self, at: (f64, f64)) -> Option<Item> {
-        let ed = self.ed.as_ref()?;
+        // A robot that is not built yet cannot be taken hold of.
+        let ed = self.ed.as_ref().filter(|_| self.draft().is_none())?;
         pick(ed.scene(), self.placed().map(Arc::as_ref), self.camera(), at, self.size(), 8., ed.selected)
     }
 
@@ -440,7 +478,7 @@ impl Arena {
         window.prevent_default();
         window.focus(&self.focus, cx);
         let at = self.pixels(e.position);
-        if self.ed.is_none() {
+        if self.ed.is_none() && self.draft().is_none() {
             return;
         }
         if e.button != MouseButton::Left {
@@ -651,12 +689,12 @@ impl Arena {
     }
 }
 
-fn number(text: &str) -> Option<f64> {
+pub fn number(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse().ok().filter(|v: &f64| v.is_finite())
 }
 
 /// Without digits that say nothing.
-fn plain(v: f64) -> String {
+pub fn plain(v: f64) -> String {
     let v = (v * 1000.).round() / 1000. + 0.;
     v.to_string()
 }
@@ -705,6 +743,13 @@ impl Workspace {
             },
             Event::Changed => self.save_world(window, cx),
             Event::Real => self.toggle_real(window, cx),
+            Event::Builder => self.toggle_builder(window, cx),
+            Event::Planned => self.plan_robot(cx),
+            Event::Build => self.build_robot(window, cx),
+            Event::Circuit => (self.show_circuit, self.show_world) = (true, false),
+            Event::Code => if let Some(main) = self.project.as_ref().and_then(|p| p.main_file()) {
+                self.open_file(&main, None, window, cx);
+            },
         }
         cx.notify();
     }

@@ -577,6 +577,7 @@ fn status(app: &mut App, caret: Option<(u32, u32)>) -> Node {
             Prompt::Watch => (" Watch: ".into(), "a value, such as speed or buffer[0]".into()),
             Prompt::NewProject => (" Folder of the new project: ".into(), "a name such as my-robot, or a path; Esc cancels".into()),
             Prompt::Folder => (" Open folder: ".into(), "a path such as ~/robots/arm".into()),
+            Prompt::Robot(key) => app.robot_question(key).unwrap_or_default(),
             Prompt::World => app.world_question().unwrap_or_default(),
             _ => circuit::question(app, prompt).or_else(|| crate::schematic::keys::question(app, prompt)).unwrap_or_default(),
         };

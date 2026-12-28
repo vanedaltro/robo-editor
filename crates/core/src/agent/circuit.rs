@@ -223,29 +223,6 @@ impl Work<'_> {
         }).collect()
     }
 
-    /// Moves a part to the first free place right of or below everything else.
-    fn set_aside(&mut self, id: u32) {
-        // Legs stick out of the body of some parts.
-        let outline = |p: &Part| {
-            (0..p.terminal_count(self.board)).map(|t| p.position(t, self.board)).fold(p.bounds(self.board), |o, (x, y)| {
-                let (x, y) = (x as f32, y as f32);
-                (o.0.min(x), o.1.min(y), o.2.max(x), o.3.max(y))
-            })
-        };
-        let Some(mut p) = self.c.part(id).cloned() else { return };
-        let others: Vec<_> = self.c.parts.iter().filter(|q| q.id != id).map(outline).collect();
-        for (y, x) in (0..24).flat_map(|r| (0..14).map(move |c| (8 + r * 5, 36 + c * 8))) {
-            (p.x, p.y) = (x, y);
-            let a = outline(&p);
-            if others.iter().all(|b| a.0 >= b.2 + 1. || b.0 >= a.2 + 1. || a.1 >= b.3 + 1. || b.1 >= a.3 + 1.) {
-                break;
-            }
-        }
-        if let Some(place) = self.c.part_mut(id) {
-            *place = p;
-        }
-    }
-
     fn place(&mut self, id: u32, s: &Value) -> Result<()> {
         let at = match (s["at"].as_str(), s["x"].as_i64(), s["y"].as_i64()) {
             (Some(hole), ..) => {
@@ -340,7 +317,7 @@ impl Work<'_> {
                 }
                 self.place(id, s)?;
                 if s["at"].is_null() && s["x"].is_null() {
-                    self.set_aside(id);
+                    self.c.set_aside(id, self.board);
                 }
                 let set = self.set(id, s)?;
                 let fit = self.fit(id, &[])?;
@@ -765,6 +742,7 @@ pub fn change(s: &Session, a: &Value) -> Result<Change> {
             if touched.is_empty() { String::new() } else { format!("New parts:\n{}\n", touched.join("\n")) }),
         before,
         after: Some(after),
+        also: Vec::new(),
         undoes: None,
     })
 }

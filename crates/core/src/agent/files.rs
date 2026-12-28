@@ -70,7 +70,7 @@ pub fn inside(relative: &str) -> Result<PathBuf> {
 /// programs run during a build is left to the user.
 pub fn writable(s: &Session, relative: &str) -> Result<PathBuf> {
     let path = inside(relative)?;
-    if path == Path::new(crate::circuit::Circuit::FILE) || path == Path::new(crate::world::Scene::FILE) || path == Path::new(crate::trial::Suite::FILE) || own::id_of(&path).is_some() {
+    if path == Path::new(crate::circuit::Circuit::FILE) || path == Path::new(crate::world::Scene::FILE) || path == Path::new(crate::trial::Suite::FILE) || path == Path::new(crate::robot::Plan::FILE) || own::id_of(&path).is_some() {
         return Ok(path);
     }
     let name = folded(&path.file_name().unwrap_or_default().to_string_lossy());
@@ -375,7 +375,7 @@ fn whole_part(path: &Path, text: &str) -> Result<()> {
     bail!("Nothing was changed, because Solder could not use this part. Line {}: {why}. part_format explains the file.", line + 1);
 }
 
-/// These two are left to `change_circuit` and `create_file`.
+/// The others are left to `change_circuit`, `change_world` and `build_robot`.
 fn editable(s: &Session, name: &str) -> Result<PathBuf> {
     let path = writable(s, name)?;
     if path.file_name().is_some_and(|n| n == crate::circuit::Circuit::FILE) {
@@ -383,6 +383,9 @@ fn editable(s: &Session, name: &str) -> Result<PathBuf> {
     }
     if path == Path::new(crate::world::Scene::FILE) {
         bail!("Use change_world for the world.");
+    }
+    if path == Path::new(crate::robot::Plan::FILE) {
+        bail!("Use build_robot for the robot.");
     }
     Ok(path)
 }
@@ -422,6 +425,7 @@ pub fn edit(s: &Session, a: &Value) -> Result<Change> {
         reply: format!("Changed {name} at line {}. undo_change takes it back.", places[0]),
         before: Some(before),
         after: Some(after),
+        also: Vec::new(),
         undoes: None,
     })
 }
@@ -450,6 +454,7 @@ pub fn create(s: &Session, a: &Value) -> Result<Change> {
         reply: format!("Created {name}. undo_change removes it again."),
         before: None,
         after: Some(text.into()),
+        also: Vec::new(),
         undoes: None,
     })
 }

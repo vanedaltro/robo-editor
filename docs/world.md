@@ -4,7 +4,9 @@
 
 Put your circuit on wheels. The simulated motors move a robot over a floor with walls, boxes, ramps, lines and lamps, and its sensors see what is around it. Your sketch does not know the difference: it reads the same pins as on the bench.
 
-Start with the **Line follower** template, or open the **World** tab of any project and press **Make a world**. Every motor of the circuit gets a wheel and every sensor a place on the robot. New ones follow when you add them to the circuit.
+Start with the **Line follower** template, or open the **World** tab of any project and press **Make a world**. No circuit yet? The [robot builder](robot.md) makes one from the wheels, motors and sensors you choose.
+
+Every motor of the circuit gets a wheel and every sensor a place on the robot. New ones follow when you add them to the circuit.
 
 ## Build it
 

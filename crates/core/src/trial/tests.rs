@@ -359,3 +359,40 @@ void loop() { delay(100); }
     assert_eq!(printed[0].len(), 4);
     assert_eq!(printed[0], printed[1]);
 }
+
+/// Robots from the builder drive in their world as their first program means them to.
+#[test]
+fn built_robots_drive() {
+    use crate::robot::build;
+    let robot = |board: &str, wheels: u8, with: &[&str], rules: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        let p = create(dir.path(), "robot", Template::Robot, by_id(board).unwrap()).unwrap();
+        let mut plan = build::current(&p).unwrap();
+        ["distance"].iter().filter(|k| !with.contains(k)).for_each(|k| plan.set(k, 0.).unwrap());
+        plan.set("wheels", wheels.into()).unwrap();
+        with.iter().for_each(|k| plan.set(k, 1.).unwrap());
+        build::apply(&p, &plan).unwrap();
+        let rules: Vec<String> = rules.iter().map(|r| format!("{r:?}")).collect();
+        let w = all(Work::tests(bench(&p), suite(&format!("{{\"tests\": [{{\"name\": \"drives\", \"seconds\": 30, \"expect\": [{}]}}]}}", rules.join(", ")))));
+        assert!(w.tried[0].passed(), "{board}, {wheels} wheels, {with:?}: {:#?}", w.tried[0]);
+    };
+    // With one narrow sensor it grazes things now and then, but it never stays there.
+    let free: &[&str] = &["never robot.touches before 5 s", "finally robot.driven > 5"];
+    let line: &[&str] = &["always robot.line < 40", "finally robot.driven > 1"];
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            robot("arduino-uno", 2, &["distance"], free);
+            robot("esp32-c3-devkitm-1", 2, &["distance"], free);
+            robot("esp32-devkit-v1", 4, &["distance", "looks"], free);
+        });
+        s.spawn(|| {
+            robot("arduino-uno", 2, &["line", "distance"], line);
+            robot("esp32-devkit-v1", 4, &["line"], line);
+            robot("arduino-mega", 2, &["line", "motion", "encoders"], &["always robot.line < 40", "finally left_steps > 300", "finally right_steps > 300"]);
+        });
+        s.spawn(|| {
+            robot("arduino-uno", 2, &["bumpers"], &["finally robot.driven > 1", "once robot.touches"]);
+            robot("arduino-due", 4, &["encoders"], &["finally robot.driven > 0.5", "once left_steps > 100"]);
+        });
+    });
+}

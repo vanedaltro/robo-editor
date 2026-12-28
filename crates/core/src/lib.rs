@@ -44,6 +44,7 @@ pub mod probe;
 pub mod project;
 pub mod reality;
 pub mod recent;
+pub mod robot;
 mod rustsim;
 pub mod shopping;
 pub mod scope;

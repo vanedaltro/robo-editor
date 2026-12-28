@@ -30,6 +30,7 @@ Next are the points below, in this order.
 12. **Guided wiring:** begun, in version 0.8.0. [One wire at a time to plug in on the real breadboard](docs/guide.md#build-it-for-real). Next for it: the connected ESP32 checks what it can.
 13. **Live twin:** begun, in version 0.8.0. [The real robot moves in the 3D world next to the simulated one](docs/world.md#the-real-robot-beside-it). Next for it: a try with a real robot, and without the USB cable.
 14. **ESP32-CAM:** begun, in version 0.8.0. [A simulated camera sees the 3D world](docs/world.md#a-camera-on-the-robot), and an example robot follows the line with it. Next for it: a try on a real board, and the web server that streams its picture.
+15. **Robot builder:** begun, for the next version. [Choose wheels, motors and sensors](docs/robot.md), and Solder wires them and writes the functions that drive the robot. Next for it: a robot built for real, more kinds of motors and drivers, and arms.
 
 ## Later
 

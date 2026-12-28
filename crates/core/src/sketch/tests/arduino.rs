@@ -165,7 +165,8 @@ fn templates(board: &'static Board) -> impl Iterator<Item = Template> {
 #[test]
 fn templates_work_on_every_arduino() {
     for b in boards() {
-        for t in templates(b).filter(|t| *t != Template::Web) {
+        // The robot's code is in several files. `built_robots_drive` runs those.
+        for t in templates(b).filter(|t| !matches!(t, Template::Web | Template::Robot)) {
             let mut r = rig(t, b.id, None);
             r.run(3.);
             assert_eq!(r.ended, None, "{} {}", b.id, t.name());

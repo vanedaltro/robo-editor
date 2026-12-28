@@ -929,3 +929,36 @@ fn a_model_breaks_a_wire_and_sees_the_difference() {
     assert!(b.no("simulate", json!({"actions": [{"at": 0, "break": "loose nose"}]})).contains("nose"));
     assert!(b.no("simulate", json!({"actions": [{"at": 0, "break": "melt motor1"}]})).contains("begin with"));
 }
+
+#[test]
+fn a_model_builds_a_robot_and_takes_all_of_it_back() {
+    let mut b = bench(Template::Blink);
+    let main = fs::read_to_string(b.root().join("src/main.cpp")).unwrap();
+    let circuit = fs::read_to_string(b.root().join("circuit.json")).ok();
+    let ini = fs::read_to_string(b.root().join("platformio.ini")).unwrap();
+    assert!(b.ok("read_robot", json!({})).contains("has not been used here"));
+    assert!(b.no("build_robot", json!({"wheels": 3})).contains("2 or 4"));
+    assert!(b.no("build_robot", json!({"wheel": 5000})).contains("wheel"));
+    assert!(!b.root().join("robot.json").exists());
+    let said = b.ok("build_robot", json!({"wheels": 4, "looks": true}));
+    assert!(said.contains("wheels=4") && said.contains("void drive(") && said.contains("beginRobot()") && said.contains("ESP32Servo in lib_deps"), "{said}");
+    // The user's program and the settings of the build are not touched.
+    assert_eq!(fs::read_to_string(b.root().join("src/main.cpp")).unwrap(), main);
+    assert_eq!(fs::read_to_string(b.root().join("platformio.ini")).unwrap(), ini);
+    assert!(b.ok("read_robot", json!({})).contains("looks=yes"));
+    assert!(b.no("build_robot", json!({"wheels": 4})).contains("like that already"));
+    assert!(b.no("edit_file", json!({"path": "robot.json", "old": "a", "new": "b"})).contains("build_robot"));
+
+    // One edited file is enough to refuse, and then nothing changes.
+    let header = b.root().join("src/robot.h");
+    let text = fs::read_to_string(&header).unwrap();
+    fs::write(&header, format!("{text}// mine\n")).unwrap();
+    assert!(b.no("undo_change", json!({})).contains("src/robot.h was edited"));
+    assert!(b.root().join("robot.json").exists());
+    fs::write(&header, text).unwrap();
+    b.ok("undo_change", json!({}));
+    for gone in ["robot.json", "world.json", "src/robot.h", "src/robot.cpp"] {
+        assert!(!b.root().join(gone).exists(), "{gone}");
+    }
+    assert_eq!(fs::read_to_string(b.root().join("circuit.json")).ok(), circuit);
+}

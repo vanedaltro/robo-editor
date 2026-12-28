@@ -34,6 +34,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 - **Arduino boards too.** Uno, Nano, Mega, Uno R4, Due, Zero and Nano ESP32, [each with its own pins, volts and limits](docs/guide.md#arduino-boards).
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
 - **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer.
+- **A robot in a minute.** [Choose wheels, motors and sensors](docs/robot.md). Solder wires them to pins that suit your board and writes `drive()`, `stop()` and `readDistance()` for you.
 - **A world to drive in.** [Build a floor](docs/world.md) with walls, ramps, lines and lamps, in 2D or 3D. The simulated motors drive the robot through it, and its distance, line, light and motion sensors see what is around it.
 - **Tests for the robot.** Write ["always robot.line < 40"](docs/tests.md) and Solder checks it on every push. It can also try a hundred settings of your code and keep the best one that passes.
 - **Your motors, not just any.** Record what the real robot does, see it behind the simulated curves, and let Solder [find the motor settings that match](docs/guide.md#compare-with-the-real-robot).
@@ -163,8 +164,8 @@ If PlatformIO is missing, Solder offers to install it. ESP-IDF projects build an
 Solder is young, so here is what has been tried and what has not:
 
 - **Tried:** both apps and the simulator on macOS. On one real ESP32, from the terminal: the instrument, live pins and chip reading.
-- **New and little used:** schematics, state machines, the robot's world, robot tests, rewinding, guided wiring and the camera. Their desktop editors were tried in the browser build, not yet in the real window, and the code of a state machine not yet on a board.
-- **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3 or wired to another board, the camera code on a real ESP32-CAM, and a real robot shown in the 3D world.
+- **New and little used:** schematics, state machines, the robot builder and its world, robot tests, rewinding, guided wiring and the camera. Their desktop editors were tried in the browser build, not yet in the real window, and the code of a state machine not yet on a board.
+- **Not yet:** step debugging on a real chip (only emulated ones), the assistant with OpenAI's real server, the instrument on an S3 or C3 or wired to another board, the camera code on a real ESP32-CAM, a robot from the builder built for real, and a real robot shown in the 3D world.
 - **The browser demo** was tried in Chromium on macOS only.
 - **Linux and Windows:** the tests run there on every change, and each download is installed, opened and simulated with. Nobody has worked with them for longer, or uploaded to a real board from there.
 

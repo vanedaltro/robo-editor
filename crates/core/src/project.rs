@@ -2,6 +2,7 @@
 
 use crate::board::{self, Board, Led};
 use crate::circuit::Circuit;
+use crate::robot::Plan;
 use crate::trial::Suite;
 use crate::world::Scene;
 use crate::disk as fs;
@@ -346,10 +347,12 @@ pub enum Template {
     Web,
     Level,
     RustBlink,
+    Robot,
 }
 
 impl Template {
-    pub const ALL: [Template; 9] = [
+    pub const ALL: [Template; 10] = [
+        Template::Robot,
         Template::Blink,
         Template::MotorPid,
         Template::LineFollower,
@@ -391,6 +394,7 @@ impl Template {
             Template::Web => "WiFi switch",
             Template::Level => "Tilt level",
             Template::RustBlink => "Blink in Rust",
+            Template::Robot => "Robot builder",
         }
     }
 
@@ -405,6 +409,7 @@ impl Template {
             Template::Web => "Switches an LED from your phone.",
             Template::Level => "Motion sensor and OLED display on one I2C bus.",
             Template::RustBlink => "Bare-metal Rust with esp-hal.",
+            Template::Robot => "Choose wheels, motors and sensors. Solder wires them and writes the first code.",
         }
     }
 
@@ -423,6 +428,7 @@ impl Template {
             Template::Web => "wifi-switch",
             Template::Level => "tilt-level",
             Template::RustBlink => "rust-blink",
+            Template::Robot => "robot",
         }
     }
 
@@ -437,6 +443,7 @@ impl Template {
             Template::Web => include_str!("../templates/web.cpp"),
             Template::Level => include_str!("../templates/level.cpp"),
             Template::RustBlink => include_str!("../templates/blink.rs"),
+            Template::Robot => return crate::robot::build::starter(&Plan::default(), b),
         };
         let s = b.suggested;
         [("pwm", s.pwm), ("dir_a", s.dir_a), ("dir_b", s.dir_b), ("enc_a", s.enc_a), ("enc_b", s.enc_b),
@@ -467,7 +474,7 @@ fn plain(text: &str, b: &Board) -> String {
 }
 
 /// Writes each `Serial.printf` as calls of `Serial.print`, which every core has.
-fn without_printf(text: &str) -> String {
+pub(crate) fn without_printf(text: &str) -> String {
     let mut out = String::new();
     for line in text.split_inclusive('\n') {
         let indent = &line[..line.len() - line.trim_start().len()];
@@ -485,9 +492,9 @@ fn without_printf(text: &str) -> String {
             if !before.is_empty() {
                 say(format!("print(\"{before}\")"));
             }
-            let end = after.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(0);
+            let end = after.find(|c: char| c.is_ascii_alphabetic() && c != 'l').unwrap_or(0);
             let value = args.next().unwrap_or("0");
-            match after[..end].strip_prefix('.') {
+            match after[..end].trim_end_matches('l').strip_prefix('.') {
                 Some(digits) => say(format!("print({value}, {digits})")),
                 None => say(format!("print({value})")),
             }
@@ -607,6 +614,15 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
         }
         files.push((Suite::FILE, suite.to_text()));
     }
+    if template == Template::Robot {
+        let params = crate::tune::find(Path::new(""), &template.main_source(board));
+        let mut suite = Suite::first(&Circuit::new(board), true, &params);
+        for t in &mut suite.tests {
+            // Its one sensor does not see what comes from the side, so it may touch something.
+            (t.name, t.expect) = ("Drives and does not get stuck".into(), vec!["finally robot.driven > 2".into()]);
+        }
+        files.push((Suite::FILE, suite.to_text()));
+    }
     files.push((Circuit::FILE, serde_json::to_string_pretty(&circuit)? + "\n"));
     files.push((SETTINGS, serde_json::to_string_pretty(&settings)? + "\n"));
     for (path, text) in files {
@@ -614,7 +630,11 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(&path, text).with_context(|| format!("Cannot write {}", path.display()))?;
     }
-    Project::open(&root)
+    let made = Project::open(&root)?;
+    if template == Template::Robot {
+        crate::robot::build::apply(&made, &Plan::default()).map_err(anyhow::Error::msg)?;
+    }
+    Ok(made)
 }
 
 #[cfg(test)]
