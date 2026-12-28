@@ -138,6 +138,9 @@ pub struct Session {
     pub baud: u32,
     pub link: Option<Connection>,
     pub link_state: LinkState,
+    /// The real robot beside a simulation that has `link`.
+    pub real: Option<Link>,
+    pub real_epoch: usize,
     /// Reopen the port once the upload that needed it has finished.
     reconnect: bool,
     /// Events from older jobs and links carry an older number and are ignored.
@@ -196,6 +199,8 @@ impl Session {
             baud: 115200,
             link: None,
             link_state: LinkState::Closed,
+            real: None,
+            real_epoch: 0,
             reconnect: false,
             epoch: 0,
             link_epoch: 0,
@@ -227,6 +232,7 @@ impl Session {
 
     /// Closes the monitor for something else that needs the port. Returns whether it was open.
     pub fn pause_link(&mut self) -> bool {
+        self.close_real();
         if !matches!(self.link, Some(Connection::Serial(_))) {
             return false;
         }
@@ -236,6 +242,13 @@ impl Session {
         self.link_state = LinkState::Closed;
         self.link_epoch += 1;
         true
+    }
+
+    /// Returns once the port is free.
+    pub fn close_real(&mut self) {
+        if let Some(link) = self.real.take() {
+            link.close();
+        }
     }
 
     pub fn port_label(&self) -> String {
@@ -277,6 +290,7 @@ impl Workspace {
         s.link_epoch += 1;
         s.job = None;
         s.link = None;
+        s.real = None;
         s.link_state = LinkState::Closed;
         s.reconnect = false;
         s.usage = Usage::default();
@@ -575,6 +589,7 @@ impl Workspace {
             return;
         }
         self.plugged.is_robot(&port);
+        self.end_real(cx);
         if self.session.simulation().is_some() {
             self.session.port = Some(port);
             return cx.notify();
@@ -631,6 +646,7 @@ impl Workspace {
 
     pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.session.port.clone() else { return };
+        self.end_real(cx);
         let baud = self.session.baud;
         self.attach(window, cx, move |send| {
             Connection::Serial(Link::open(&port, baud, move |e| send(Instant::now(), Incoming::Serial(e))))
@@ -664,7 +680,13 @@ impl Workspace {
                     }
                     for (at, e) in batch {
                         match e {
-                            Incoming::Serial(e) => this.on_serial(at, e),
+                            Incoming::Serial(e) => {
+                                if let serial::Event::Line(line) = &e {
+                                    let seconds = this.session.clock.seconds(at);
+                                    this.arena.update(cx, |a, cx| a.hear(seconds, line, cx));
+                                }
+                                this.on_serial(at, e);
+                            }
                             Incoming::Simulation(e) => this.on_simulation(at, e, cx),
                         }
                     }
@@ -688,6 +710,9 @@ impl Workspace {
             if matches!(link, Connection::Simulation(_)) {
                 self.simulation_over(cx);
                 self.refresh_scope(cx);
+            }
+            if matches!(link, Connection::Serial(_)) {
+                self.arena.update(cx, |a, _| (a.real, a.stale) = (None, true));
             }
             link.close();
             self.bench.idle();

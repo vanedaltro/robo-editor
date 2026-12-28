@@ -27,6 +27,7 @@ mod rewind;
 mod session;
 mod theme;
 mod trial;
+mod twin;
 mod view;
 #[cfg(target_family = "wasm")]
 mod web;

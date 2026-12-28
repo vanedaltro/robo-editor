@@ -42,6 +42,11 @@ impl Placed {
         p
     }
 
+    /// A robot that something else moves, with what its sensors would notice there.
+    pub fn seen(scene: &Scene, circuit: &Circuit, motion: Motion) -> Self {
+        Self::look(scene, &Room::new(scene), &kinds(circuit), motion, HashMap::new())
+    }
+
     /// The robot at its start, with what its sensors notice there.
     pub fn start(scene: &Scene, circuit: &Circuit) -> Self {
         Self::look(scene, &Room::new(scene), &kinds(circuit), Rover::new(scene).motion(), HashMap::new())

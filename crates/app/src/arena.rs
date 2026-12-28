@@ -26,6 +26,8 @@ pub enum Event {
     Changed,
     /// The running robot was put somewhere: metres and radians.
     Put(f64, f64, f64),
+    /// Connect the real robot, or let it go.
+    Real,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +53,7 @@ enum Drag {
 /// A picture that takes longer is not smooth when it moves.
 const SLOW: Duration = Duration::from_millis(14);
 /// How many places of the robot's way are kept.
-const TRAIL: usize = 4000;
+pub const TRAIL: usize = 4000;
 
 pub struct Arena {
     /// Without one, the project has no world.
@@ -63,6 +65,9 @@ pub struct Arena {
     /// The robot at its start, while nothing runs.
     still: Option<Arc<Placed>>,
     trail: Vec<(f64, f64)>,
+    /// The real robot, once it has said where it is, and whether it is asked to.
+    pub real: Option<crate::twin::Real>,
+    pub listens: bool,
     pub plan: bool,
     pub follow: bool,
     /// One for the plan and one for the view.
@@ -81,7 +86,7 @@ pub struct Arena {
     pub refused: Option<String>,
     /// The last picture, and how large it is in pixels.
     picture: Option<(Arc<RenderImage>, (usize, usize))>,
-    stale: bool,
+    pub stale: bool,
     /// How long a fine picture took.
     cost: Duration,
 }
@@ -92,7 +97,7 @@ impl Arena {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let camera = Camera::over(&Scene::of(&Circuit::default()));
         Self {
-            ed: None, circuit: Circuit::default(), unreadable: None, live: None, still: None, trail: Vec::new(), plan: false, follow: false, cameras: [camera; 2],
+            ed: None, circuit: Circuit::default(), unreadable: None, live: None, still: None, trail: Vec::new(), real: None, listens: false, plan: false, follow: false, cameras: [camera; 2],
             refit: Cell::new(true), tool: None, drawn: Vec::new(), drag: None, hover: None, bounds: Rc::default(), focus: cx.focus_handle(), fields: Vec::new(),
             form: None, refused: None, picture: None, stale: true, cost: Duration::ZERO,
         }
@@ -116,6 +121,7 @@ impl Arena {
         self.ed = scene.map(Editor::new);
         self.circuit = circuit;
         (self.live, self.tool, self.drag, self.hover, self.follow) = (None, None, None, None, false);
+        (self.real, self.listens) = (None, false);
         self.trail.clear();
         self.drawn.clear();
         self.refit.set(true);
@@ -252,6 +258,7 @@ impl Arena {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.scene().map(|s| &s.robot) else { return };
         cx.emit(Event::Put(r.at[0] / 1000., r.at[1] / 1000., r.heading.to_radians()));
+        self.restart_real(cx);
         self.trail.clear();
         self.stale = true;
         cx.notify();
@@ -368,7 +375,7 @@ impl Arena {
         }
         // Every dot is smooth on a screen with fine ones, or made of smaller ones. Where that
         // takes long, a picture that moves is coarser until it stands.
-        let moves = self.live.is_some() || self.drag.is_some();
+        let moves = self.live.is_some() || self.real.is_some() || self.drag.is_some();
         let coarse = moves && self.cost > SLOW;
         let real = f64::from(window.scale_factor());
         let scale = if coarse { 1. } else { real };
@@ -379,6 +386,9 @@ impl Arena {
         }
         let began = Instant::now();
         let mut mesh = Mesh::of(ed.scene(), &self.circuit, self.live.as_deref().or(self.still.as_deref()), ed.selected.or(self.hover), &self.trail, &DARK);
+        if let Some(r) = &self.real {
+            mesh.twin(ed.scene(), &self.circuit, &r.placed, &r.trail, &DARK);
+        }
         let metres = |p: &[f64; 2]| (p[0] / 1000., p[1] / 1000.);
         match &self.drag {
             Some(Drag::Wall(a, b)) => mesh.mark(&[metres(a), metres(b)], 0.01),
@@ -682,6 +692,7 @@ impl Workspace {
                 s.put_robot(*x, *y, *heading);
             },
             Event::Changed => self.save_world(window, cx),
+            Event::Real => self.toggle_real(window, cx),
         }
         cx.notify();
     }

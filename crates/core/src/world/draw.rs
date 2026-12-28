@@ -297,6 +297,19 @@ impl Mesh {
         m
     }
 
+    /// The real robot beside the simulated one, in blue, with the way it came.
+    pub fn twin(&mut self, scene: &Scene, circuit: &Circuit, placed: &Placed, trail: &[(f64, f64)], paint: &Paint) {
+        const BLUE: u32 = 0x4aa8ff;
+        for p in trail.windows(2) {
+            self.flat(p[0], p[1], 1.5e-3, 6e-4, BLUE, How::Bright);
+        }
+        let from = self.0.len();
+        self.robot(scene, circuit, Some(placed), None, paint);
+        for t in &mut self.0[from..] {
+            t.color = mix(t.color, BLUE, 0.6);
+        }
+    }
+
     /// Something that is being drawn, on the floor.
     pub fn mark(&mut self, points: &[(f64, f64)], half: f64) {
         for p in points.windows(2) {

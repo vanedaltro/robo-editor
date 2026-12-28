@@ -14,6 +14,7 @@ use solder_core::world::check::check;
 use solder_core::world::draw::DARK;
 use solder_core::world::edit::{self, Item};
 use solder_core::world::mechanics::tilt;
+use solder_core::world::twin;
 use solder_core::world::scene::{Shape, short};
 
 impl Render for Arena {
@@ -87,12 +88,24 @@ impl Render for Arena {
             if m.slips.contains(&true) { text += "   wheels slip" }
             div().absolute().bottom(px(10.)).right(px(10.)).px_2().py_0p5().rounded(theme.radius).bg(theme.popover).text_xs().font_family(crate::theme::MONO).child(text)
         });
+        let real = (self.listens || self.real.is_some()).then(|| {
+            let text = match &self.real {
+                Some(r) => {
+                    let source = r.twin.source.map_or("", |s| s.title());
+                    let apart = self.live.as_ref().map(|l| format!(", {:.0} cm from the simulated one", twin::apart(&l.motion.robot, &r.placed.motion.robot) * 100.)).unwrap_or_default();
+                    format!("Real robot: {source}{apart}")
+                }
+                None => format!("The real robot has not said where it is. {}", twin::HELP),
+            };
+            div().absolute().top(px(10.)).right(px(10.)).max_w(px(360.)).px_2().py_1().rounded(theme.radius).bg(theme.popover).border_1().border_color(rgb(0x4aa8ff)).text_xs().child(text)
+        });
         div().relative().size_full().overflow_hidden()
             .on_action(cx.listener(Self::undo)).on_action(cx.listener(Self::redo)).on_action(cx.listener(Self::remove))
             .child(stage)
             .child(bar)
             .when(!hint.is_empty(), |d| d.child(div().absolute().top(px(54.)).left(px(12.)).px_2().py_0p5().rounded(theme.radius).bg(theme.popover).text_xs().child(hint)))
             .child(messages)
+            .children(real)
             .children(speed)
             .into_any_element()
     }
@@ -129,7 +142,9 @@ impl Arena {
             .child(split())
             .child(tool("undo", IconName::Undo2, "Undo").disabled(!undo).on_click(cx.listener(|this, _, window, cx| this.undo(&crate::bench::Undo, window, cx))))
             .child(tool("redo", IconName::Redo2, "Redo").disabled(!redo).on_click(cx.listener(|this, _, window, cx| this.redo(&crate::bench::Redo, window, cx))))
-            .when(self.live.is_some(), |d| d.child(split()).child(tool("reset", IconName::RotateCcw, "Put the robot back to its start").label("To the start").on_click(cx.listener(|this, _, _, cx| this.reset(cx)))))
+            .when(!cfg!(target_family = "wasm"), |d| d.child(split()).child(tool("real", IconName::Usb, "Show the real robot too, in blue").label("Real robot").selected(self.listens)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(crate::arena::Event::Real)))))
+            .when(self.live.is_some() || self.real.is_some(), |d| d.child(split()).child(tool("reset", IconName::RotateCcw, "Put the robot back to its start").label("To the start").on_click(cx.listener(|this, _, _, cx| this.reset(cx)))))
     }
 
     /// What is beside the picture: things to add, the parts of the robot, and numbers.
