@@ -22,6 +22,8 @@ pub const EXTENSION: &str = "kicad_sch";
 const DEEPEST: usize = 60;
 /// Sheets in all, in case they contain each other.
 const MOST: usize = 200;
+/// No drawing gets there.
+const FAR: i64 = 1 << 40;
 /// Places are whole numbers of this many for a millimetre.
 const MM: f64 = 10_000.;
 /// The usual steps in KiCad. The first is for files that Solder wrote.
@@ -127,6 +129,57 @@ fn plain(name: &str) -> String {
         t = format!("{before}n{over}{after}");
     }
     t.trim().to_string()
+}
+
+/// The nets of a bus, from its name: `D[0..7]`, `SPI{SCK MOSI}` or a mix. `more` are short names
+/// for several nets. Each has its name on the sheet and the one inside the bus.
+#[derive(Clone, Debug, PartialEq)]
+struct Bus {
+    /// Numbered, so that another such bus fits by the order alone.
+    numbered: bool,
+    nets: Vec<(String, String)>,
+}
+
+/// The most nets in one bus.
+const WIDEST: usize = 1024;
+
+fn bus(text: &str, more: &HashMap<String, Vec<String>>) -> Option<Bus> {
+    // `~{…}`, `_{…}` and `^{…}` only say how it looks, and `{slash}` is a letter.
+    let opens = |i: usize| text[i..].starts_with('{') && !text[..i].ends_with(['~', '_', '^']) && !["{slash}", "{backslash}", "{brace}", "{space}", "{colon}", "{dblquote}", "{lt}", "{gt}", "{tab}", "{return}"].iter().any(|w| text[i..].starts_with(w));
+    let Some(start) = (0..text.len()).filter(|i| text.is_char_boundary(*i)).find(|i| opens(*i)) else {
+        let nets = numbered(text)?.into_iter().map(|n| (plain(&n), plain(&n))).collect();
+        return Some(Bus { numbered: true, nets });
+    };
+    let body = text[start + 1..].strip_suffix('}')?;
+    let (mut words, mut depth) = (vec![String::new()], 0);
+    for c in body.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && (c.is_whitespace() || c == ',') { words.push(String::new()) } else { words.last_mut()?.push(c) }
+    }
+    let before = plain(&text[..start]);
+    let mut nets = Vec::new();
+    for w in words.iter().filter(|w| !w.is_empty()) {
+        let inside = more.get(w.as_str()).cloned().unwrap_or_else(|| vec![w.clone()]);
+        for n in inside.iter().flat_map(|m| numbered(m).unwrap_or_else(|| vec![m.clone()])) {
+            let n = plain(&n);
+            nets.push((if before.is_empty() { n.clone() } else { format!("{before}.{n}") }, n));
+        }
+    }
+    (!nets.is_empty() && nets.len() <= WIDEST).then_some(Bus { numbered: false, nets })
+}
+
+/// `D[0..2]` is D0, D1 and D2.
+fn numbered(text: &str) -> Option<Vec<String>> {
+    let (before, rest) = text.split_once('[')?;
+    let (range, after) = rest.split_once(']')?;
+    let (a, b) = range.split_once("..")?;
+    let (a, b) = (a.trim().parse::<usize>().ok()?, b.trim().parse::<usize>().ok()?);
+    let (a, b) = (a.min(b), a.max(b));
+    (b - a < WIDEST).then(|| (a..=b).map(|i| format!("{before}{i}{after}")).collect())
 }
 
 // ---- What the file has ----
@@ -241,6 +294,11 @@ struct Inner {
     name: String,
     file: usize,
     pins: Vec<(String, Spot)>,
+    at: Spot,
+    /// Pins for a bus, as they are in the file, and then each net of them. Those have places far
+    /// away from everything, because KiCad draws them all at one.
+    buses: Vec<(String, Spot)>,
+    nets: Vec<(String, Spot)>,
 }
 
 #[derive(Default)]
@@ -252,6 +310,10 @@ struct Page {
     wires: Vec<(Spot, Spot)>,
     dots: Vec<Spot>,
     tags: Vec<Tag>,
+    /// Lines for a bus, their names as they are in the file, and then each net of those.
+    buses: Vec<(Spot, Spot)>,
+    bus_tags: Vec<Tag>,
+    bus_nets: Vec<Tag>,
     sheets: Vec<Inner>,
     texts: Vec<(String, Spot)>,
     title: String,
@@ -302,26 +364,31 @@ impl Nets {
         self.root(self.of[&at])
     }
 
-    fn of_page(p: &Page) -> Self {
+    fn of_lines(lines: &[(Spot, Spot)]) -> Self {
         let mut n = Self::default();
-        for (a, b) in &p.wires {
+        for (a, b) in lines {
             let (a, b) = (n.spot(*a), n.spot(*b));
             n.join(a, b);
         }
-        // Names and dots join a wire anywhere, but ends of wires and pins only its ends.
-        let on_wires = |n: &mut Self, at: Spot| {
-            let i = n.spot(at);
-            for w in p.wires.iter().filter(|w| at.on(**w)) {
-                let w = n.of[&w.0];
-                n.join(i, w);
-            }
-            i
-        };
-        for d in &p.dots {
-            on_wires(&mut n, *d);
+        n
+    }
+    /// Names and dots join a wire anywhere, but ends of wires and pins only its ends.
+    fn on_lines(&mut self, lines: &[(Spot, Spot)], at: Spot) -> usize {
+        let i = self.spot(at);
+        for w in lines.iter().filter(|w| at.on(**w)) {
+            let w = self.of[&w.0];
+            self.join(i, w);
+        }
+        i
+    }
+
+    fn of_page(p: &Page, more: &HashMap<String, Vec<String>>) -> Self {
+        let mut n = Self::of_lines(&p.wires);
+        for d in p.dots.iter().filter(|d| !p.buses.iter().any(|b| d.on(*b)) || p.wires.iter().any(|w| d.on(*w))) {
+            n.on_lines(&p.wires, *d);
         }
         for t in &p.tags {
-            let i = on_wires(&mut n, t.at);
+            let i = n.on_lines(&p.wires, t.at);
             let name = n.name(t.scope, &t.text);
             n.join(i, name);
         }
@@ -335,11 +402,66 @@ impl Nets {
         for (_, at) in p.sheets.iter().flat_map(|s| &s.pins) {
             n.spot(*at);
         }
+        n.join_buses(p, more);
         // A plain name joins a global one with the same text, on its own sheet.
         let both: Vec<(usize, usize)> = n.named.iter().filter(|(k, _)| k.0 == Scope::Local).filter_map(|(k, i)| Some((*i, *n.named.get(&(Scope::Global, k.1.clone()))?))).collect();
         both.into_iter().for_each(|(a, b)| n.join(a, b));
         n
     }
+
+    /// A bus is no more than names for many nets. Where two of them meet, each net joins its own.
+    fn join_buses(&mut self, p: &Page, more: &HashMap<String, Vec<String>>) {
+        let mut lines = Self::of_lines(&p.buses);
+        for d in p.dots.iter().filter(|d| p.buses.iter().any(|b| d.on(*b))) {
+            lines.on_lines(&p.buses, *d);
+        }
+        // Each net as its name in the bus and which one it is here.
+        let mut all: Vec<(usize, bool, Vec<(String, usize)>)> = Vec::new();
+        for t in &p.bus_tags {
+            let at = lines.on_lines(&p.buses, t.at);
+            let Some(b) = bus(&t.text, more) else { continue };
+            all.push((at, b.numbered, b.nets.iter().map(|(name, own)| (own.clone(), self.name(t.scope, name))).collect()));
+        }
+        // Names of the sheet itself come first, the longest before its parts.
+        all.sort_by_key(|b| std::cmp::Reverse(b.2.len()));
+        for s in &p.sheets {
+            let mut nets = s.nets.iter();
+            for (text, at) in &s.buses {
+                let at = lines.spot(*at);
+                let Some(b) = bus(text, more) else { continue };
+                all.push((at, b.numbered, b.nets.iter().zip(&mut nets).map(|((_, own), (_, far))| (own.clone(), self.spot(*far))).collect()));
+            }
+        }
+        let mut first: HashMap<usize, usize> = HashMap::new();
+        for i in 0..all.len() {
+            let f = *first.entry(lines.root(all[i].0)).or_insert(i);
+            if f == i {
+                continue;
+            }
+            let own: HashMap<&str, usize> = all[f].2.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+            let by_name = !(all[f].1 && all[i].1) || all[i].2.iter().all(|(n, _)| own.contains_key(n.as_str()));
+            let pairs: Vec<(usize, usize)> = all[i].2.iter().enumerate().filter_map(|(k, (n, i))| Some((*i, if by_name { *own.get(n.as_str())? } else { all[f].2.get(k)?.1 }))).collect();
+            pairs.into_iter().for_each(|(a, b)| self.join(a, b));
+        }
+    }
+}
+
+/// Two names for all sheets that meet on one of them, such as VCC and +5V, are one net on all.
+/// Gives each name the one that stands for it.
+fn one_name(pages: &[Page]) -> BTreeMap<String, String> {
+    let mut all = Nets::default();
+    for p in pages {
+        let mut here: HashMap<usize, usize> = HashMap::new();
+        for ((_, text), i) in p.nets.named.iter().filter(|(k, _)| k.0 == Scope::Global) {
+            let own = all.name(Scope::Global, text);
+            let first = *here.entry(p.nets.root(*i)).or_insert(own);
+            all.join(own, first);
+        }
+    }
+    let mut names: Vec<&String> = all.named.keys().map(|k| &k.1).collect();
+    names.sort_by_key(|n| (!is_ground(n), *n));
+    let mut best: HashMap<usize, &String> = HashMap::new();
+    names.into_iter().map(|n| (n.clone(), (*best.entry(all.root(all.named[&(Scope::Global, n.clone())])).or_insert(n)).clone())).collect()
 }
 
 struct Reader<'a> {
@@ -348,9 +470,41 @@ struct Reader<'a> {
     pages: Vec<Page>,
     files: HashMap<String, usize>,
     problems: Vec<Problem>,
+    /// Short names for several nets in a bus. They count on every sheet.
+    more: HashMap<String, Vec<String>>,
 }
 
 impl Reader<'_> {
+    /// All sheets from the first one on, with their nets.
+    fn all(text: &str, open: &mut dyn FnMut(&str) -> Option<String>) -> Result<(Vec<Page>, Vec<Problem>)> {
+        let mut r = Reader { open, pages: Vec::new(), files: HashMap::new(), problems: Vec::new(), more: HashMap::new() };
+        r.page(text, "Main".into(), "")?;
+        let Reader { mut pages, problems, more, .. } = r;
+        for p in &mut pages {
+            let mut far = 0;
+            for s in &mut p.sheets {
+                for (name, _) in s.buses.iter().filter_map(|(text, _)| bus(text, &more)).flat_map(|b| b.nets) {
+                    far += 1;
+                    s.nets.push((name, Spot(FAR + far, FAR)));
+                }
+            }
+            for t in &p.bus_tags {
+                p.bus_nets.extend(bus(&t.text, &more).into_iter().flat_map(|b| b.nets).map(|(text, _)| Tag { text, ..t.clone() }));
+            }
+            // One name stands for all of its kind on a sheet, and a wire may have it too.
+            let mut seen: HashSet<String> = p.tags.iter().filter(|t| t.scope == Scope::Local && t.kind.is_port()).map(|t| t.text.clone()).collect();
+            p.bus_nets.retain(|t| t.scope == Scope::Local && t.kind.is_port() && seen.insert(t.text.clone()));
+            p.nets = Nets::of_page(p, &more);
+        }
+        let one = one_name(&pages);
+        for p in &mut pages {
+            let mut here: HashMap<&String, usize> = HashMap::new();
+            let all: Vec<(usize, usize)> = p.nets.named.iter().filter(|(k, _)| k.0 == Scope::Global).map(|(k, i)| (*i, *here.entry(&one[&k.1]).or_insert(*i))).collect();
+            all.into_iter().for_each(|(a, b)| p.nets.join(a, b));
+        }
+        Ok((pages, problems))
+    }
+
     fn note(&mut self, text: String) {
         if !self.problems.iter().any(|p| p.message == text) {
             self.problems.push(Problem::warning(text));
@@ -364,7 +518,7 @@ impl Reader<'_> {
         let library: HashMap<&str, LibSymbol> = root.get("lib_symbols").into_iter().flat_map(|l| l.all("symbol")).map(|s| (s.text(1), lib_symbol(s))).collect();
         let mut p = Page { name, id: root.get("uuid").map_or("", |u| u.text(1)).into(), title: root.get("title_block").and_then(|t| t.get("title")).map_or("", |t| t.text(1)).into(), ..Page::default() };
         let quarter = |n: &Node| ((n.number(3) / 90.).round() as i64).rem_euclid(4) as u8;
-        let mut buses = false;
+        let none = HashMap::new();
         for n in root.list() {
             match n.head() {
                 "wire" => {
@@ -372,17 +526,20 @@ impl Reader<'_> {
                     p.wires.extend(ends.windows(2).filter(|w| w[0] != w[1]).map(|w| (w[0], w[1])));
                 }
                 "junction" => p.dots.extend(n.get("at").map(Node::spot)),
-                "bus" | "bus_entry" => buses = true,
+                "bus" => {
+                    let ends: Vec<Spot> = n.get("pts").into_iter().flat_map(|p| p.all("xy")).map(Node::spot).collect();
+                    p.buses.extend(ends.windows(2).filter(|w| w[0] != w[1]).map(|w| (w[0], w[1])));
+                }
+                "bus_alias" => {
+                    let inside = n.get("members").map_or(&[][..], |m| &m.list()[1..]);
+                    self.more.insert(n.text(1).into(), inside.iter().filter_map(|m| if let Node::Word(w) = m { Some(w.clone()) } else { None }).collect());
+                }
                 "text" => {
                     let at = n.get("at").map(Node::spot).unwrap_or_default();
                     p.texts.push((n.text(1).replace("{slash}", "/"), at));
                 }
                 kind @ ("label" | "global_label" | "hierarchical_label") => {
                     let (Some(at), text) = (n.get("at"), plain(n.text(1))) else { continue };
-                    if n.text(1).contains(['[']) || n.text(1).contains('{') && n.text(1).contains(' ') {
-                        buses = true;
-                        continue;
-                    }
                     let shape = match n.get("shape").map_or("", |s| s.text(1)) {
                         "input" => LabelKind::Input,
                         "output" => LabelKind::Output,
@@ -393,8 +550,14 @@ impl Reader<'_> {
                         "global_label" => (Scope::Global, shape),
                         _ => (Scope::Local, shape),
                     };
-                    if !text.is_empty() {
-                        p.tags.push(Tag { scope, kind, text, at: at.spot(), turn: (4 - quarter(at)) % 4 });
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let tag = Tag { scope, kind, text, at: at.spot(), turn: (4 - quarter(at)) % 4 };
+                    if bus(n.text(1), &none).is_some() {
+                        p.bus_tags.push(Tag { text: n.text(1).into(), ..tag });
+                    } else {
+                        p.tags.push(tag);
                     }
                 }
                 "symbol" => self.symbol(n, &library, &mut p),
@@ -402,16 +565,13 @@ impl Reader<'_> {
                     let either = |a, b| if n.property(a).is_empty() { n.property(b) } else { n.property(a) }.to_string();
                     let (name, file) = (either("Sheetname", "Sheet name"), either("Sheetfile", "Sheet file"));
                     let Some(inner) = self.sheet(&file, folder)? else { continue };
-                    let pins = n.all("pin").filter_map(|q| Some((plain(q.text(1)), q.get("at")?.spot()))).collect();
-                    p.sheets.push(Inner { id: n.get("uuid").map_or("", |u| u.text(1)).into(), name, file: inner, pins });
+                    let (buses, pins): (Vec<_>, Vec<_>) = n.all("pin").filter_map(|q| Some((q.text(1).to_string(), q.get("at")?.spot()))).partition(|q| bus(&q.0, &none).is_some());
+                    let pins = pins.into_iter().map(|(t, at)| (plain(&t), at)).collect();
+                    p.sheets.push(Inner { id: n.get("uuid").map_or("", |u| u.text(1)).into(), name, file: inner, pins, at: n.get("at").map(Node::spot).unwrap_or_default(), buses, nets: Vec::new() });
                 }
                 _ => {}
             }
         }
-        if buses {
-            self.note(format!("Buses are left out on the sheet {}. Wires with their own names stay connected", p.name));
-        }
-        p.nets = Nets::of_page(&p);
         self.pages[ix] = p;
         Ok(ix)
     }
@@ -878,7 +1038,7 @@ impl Maker<'_> {
 
         // What is where, so that no pin lands on another net.
         let mut there: HashMap<Point, usize> = HashMap::new();
-        for spot in page.nets.of.keys() {
+        for spot in page.nets.of.keys().filter(|s| s.1 != FAR) {
             there.insert(grid.at(*spot), page.nets.at(*spot));
         }
         for (a, b) in page.wires.iter().filter(|_| wired) {
@@ -893,7 +1053,13 @@ impl Maker<'_> {
                 }
             }
         }
-        let clear = |leg: &Leg, at: Point| there.get(&at).is_none_or(|n| *n == page.nets.at(match leg { Leg::Here(s) | Leg::Elsewhere(s) => *s }));
+        let there = std::cell::RefCell::new(there);
+        let clear = |leg: &Leg, at: Point| there.borrow().get(&at).is_none_or(|n| *n == page.nets.at(match leg { Leg::Here(s) | Leg::Elsewhere(s) => *s }));
+        let taken = |part: &Part, pins: &[super::symbols::Pin], legs: &[Leg]| {
+            for (pin, Leg::Here(s) | Leg::Elsewhere(s)) in pins.iter().zip(legs) {
+                there.borrow_mut().entry(part.place(pin.at)).or_insert(page.nets.at(*s));
+            }
+        };
 
         // Parts, each with the nets of its pins.
         let mut told = Vec::new();
@@ -921,7 +1087,8 @@ impl Maker<'_> {
             let library = Library::of(&self.s);
             let shape = library.get(&symbol).expect("it was found there");
             let mut part = Part { id: self.id(), symbol, name, value, params, ..Part::default() };
-            fit(&mut part, shape, &legs, grid, shape.id.contains(':').then_some((s.turn, s.mirror)), &clear);
+            fit(&mut part, shape, &legs, grid, shape.id.contains(':').then_some((s.turn, s.mirror)), &clear, None);
+            taken(&part, &shape.pins, &legs);
             ends.extend(legs.iter().enumerate().map(|(i, l)| (part.id, i, *l)));
             sheet.parts.push(part);
         }
@@ -937,6 +1104,11 @@ impl Maker<'_> {
                     None => told.push(format!("The pin {pin} of the sheet {} leads nowhere inside", inner.name)),
                 }
             }
+            for (pin, far) in &inner.nets {
+                if let Some(i) = texts.get(pin).and_then(|t| symbol.pins.iter().position(|p| p.name.eq_ignore_ascii_case(t))) {
+                    legs[i].get_or_insert(Leg::Elsewhere(*far));
+                }
+            }
             let own = word(&inner.name);
             let name = (1..).map(|n| if n == 1 { own.clone() } else { format!("{own}_{n}") }).find(|n| !refs.contains(&n.to_lowercase())).expect("one is free");
             refs.insert(name.to_lowercase());
@@ -944,7 +1116,9 @@ impl Maker<'_> {
             let known: Vec<(usize, Leg)> = legs.iter().enumerate().filter_map(|(i, l)| Some((i, (*l)?))).collect();
             let mut shape = symbol.clone();
             shape.pins = known.iter().map(|(i, _)| symbol.pins[*i].clone()).collect();
-            fit(&mut part, &shape, &known.iter().map(|k| k.1).collect::<Vec<_>>(), grid, Some((0, false)), &clear);
+            let ways: Vec<Leg> = known.iter().map(|k| k.1).collect();
+            fit(&mut part, &shape, &ways, grid, Some((0, false)), &clear, Some(grid.at(inner.at)));
+            taken(&part, &shape.pins, &ways);
             ends.extend(legs.iter().enumerate().filter_map(|(i, l)| Some((part.id, i, (*l)?))));
             sheet.parts.push(part);
         }
@@ -1005,6 +1179,12 @@ impl Maker<'_> {
                 sheet.labels.push(Label { id, kind, text: if kind == LabelKind::Ground { String::new() } else { text }, at: grid.at(t.at), turn });
                 labels.push((id, of));
             }
+            // The nets of a bus that leave the sheet stand in a row beside the drawing.
+            for (n, t) in page.bus_nets.iter().enumerate() {
+                let id = self.id();
+                sheet.labels.push(Label { id, kind: t.kind, text: self.local[ix].texts[&t.text].clone(), at: pt(-12, 3 * n as i32), turn: 2 });
+                labels.push((id, page.nets.root(page.nets.named[&(Scope::Local, t.text.clone())])));
+            }
             // The pins for a supply that nobody sees in KiCad.
             for (pin, at) in page.symbols.iter().flat_map(|s| &s.pins).filter(|(p, at)| p.supply && !used.contains(at)) {
                 let text = self.global.texts[&plain(&pin.name)].clone();
@@ -1043,13 +1223,13 @@ impl Maker<'_> {
             }
         } else {
             // The outside sees the ports of a sheet by their labels.
-            let mut ports: Vec<&Tag> = page.tags.iter().filter(|t| t.scope == Scope::Local && t.kind.is_port()).collect();
+            let mut ports: Vec<&Tag> = page.tags.iter().chain(&page.bus_nets).filter(|t| t.scope == Scope::Local && t.kind.is_port()).collect();
             ports.sort_by(|a, b| a.text.cmp(&b.text));
             ports.dedup_by(|a, b| a.text == b.text);
             for (n, t) in ports.into_iter().enumerate() {
                 let id = self.id();
                 sheet.labels.push(Label { id, kind: t.kind, text: self.local[ix].texts[&t.text].clone(), at: pt(-12, 3 * n as i32), turn: 2 });
-                labels.push((id, page.nets.at(t.at)));
+                labels.push((id, page.nets.root(page.nets.named[&(Scope::Local, t.text.clone())])));
             }
             for (part, pin, leg) in &ends {
                 let of = net(leg);
@@ -1107,7 +1287,7 @@ fn letter(unit: u32) -> char {
 }
 
 /// Turns and moves a part so that its pins are near those in KiCad, best in line with them.
-fn fit(part: &mut Part, symbol: &Symbol, legs: &[Leg], grid: Grid, fixed: Option<(u8, bool)>, clear: &dyn Fn(&Leg, Point) -> bool) {
+fn fit(part: &mut Part, symbol: &Symbol, legs: &[Leg], grid: Grid, fixed: Option<(u8, bool)>, clear: &dyn Fn(&Leg, Point) -> bool, usual: Option<Point>) {
     let ends: Vec<(Point, Point)> = legs.iter().zip(&symbol.pins).filter_map(|(l, p)| if let Leg::Here(s) = l { Some((grid.at(*s), p.at)) } else { None }).collect();
     let n = ends.len().max(1) as f32;
     let mut best: Option<((usize, i32, i32, u8, i32), u8, bool, Point)> = None;
@@ -1118,8 +1298,12 @@ fn fit(part: &mut Part, symbol: &Symbol, legs: &[Leg], grid: Grid, fixed: Option
         }
         let mut p = Part { turn, mirror, at: pt(0, 0), ..part.clone() };
         let (x, y) = ends.iter().map(|(there, own)| *there - p.place(*own)).fold((0., 0.), |(x, y), d| (x + d.x as f32 / n, y + d.y as f32 / n));
-        let middle = pt(x.round() as i32, y.round() as i32);
-        for (dx, dy) in (-4..=4).flat_map(|x| (-4..=4).map(move |y| (x, y))) {
+        // A sheet with nothing but buses has no pins to go by.
+        let (middle, around) = match usual {
+            Some(at) if ends.is_empty() => (at, 24),
+            _ => (pt(x.round() as i32, y.round() as i32), 4),
+        };
+        for (dx, dy) in (-around..=around).flat_map(|x| (-around..=around).map(move |y| (x, y))) {
             p.at = middle + pt(dx, dy);
             let (mut slanted, mut far) = (0, 0);
             for (there, own) in &ends {
@@ -1141,9 +1325,8 @@ fn fit(part: &mut Part, symbol: &Symbol, legs: &[Leg], grid: Grid, fixed: Option
 
 /// Makes a schematic from KiCad's. `open` gives the text of the files of its other sheets.
 pub fn import_kicad(text: &str, open: &mut dyn FnMut(&str) -> Option<String>) -> Result<Import> {
-    let mut r = Reader { open, pages: Vec::new(), files: HashMap::new(), problems: Vec::new() };
-    r.page(text, "Main".into(), "")?;
-    let Reader { pages, problems, .. } = r;
+    let (pages, mut problems) = Reader::all(text, open)?;
+    let one = one_name(&pages);
 
     // One step for all sheets, because they share the boxes.
     let own = pages.iter().flat_map(|p| &p.symbols).all(|s| s.lib.starts_with("Solder:"));
@@ -1166,7 +1349,12 @@ pub fn import_kicad(text: &str, open: &mut dyn FnMut(&str) -> Option<String>) ->
     // The real ground first, so that no other name takes its place.
     let mut order: Vec<&str> = count.keys().copied().collect();
     order.sort_by_key(|n| (!is_ground(n), *n));
-    order.into_iter().for_each(|n| { global.give(n); });
+    order.iter().filter(|n| one[**n] == **n).for_each(|n| { global.give(n); });
+    for (n, first) in one.iter().filter(|(n, first)| n != first) {
+        let text = global.texts[first].clone();
+        problems.push(Problem::warning(format!("{n} and {first} are one net, so both are called {text}")));
+        global.texts.insert(n.clone(), text);
+    }
     let local = pages.iter().map(|p| {
         let mut names = Names { taken: global.taken.clone(), ..Names::default() };
         let mut all: Vec<&str> = p.nets.named.keys().filter(|k| k.0 == Scope::Local).map(|k| k.1.as_str()).collect();
@@ -1182,11 +1370,11 @@ pub fn import_kicad(text: &str, open: &mut dyn FnMut(&str) -> Option<String>) ->
         }
         names
     }).collect();
-    let everywhere = count.iter().filter(|c| *c.1 > 1).map(|c| c.0.to_string()).collect();
+    let everywhere = count.iter().filter(|c| *c.1 > 1 || one.iter().any(|(a, b)| a != b && (a == c.0 || b == c.0))).map(|c| c.0.to_string()).collect();
     // The ports have to be there before the sheets that use them.
     for (i, p) in pages.iter().enumerate().skip(1) {
         let names: &Vec<Names> = &local;
-        s.sheets[i].labels = p.tags.iter().filter(|t| t.scope == Scope::Local && t.kind.is_port()).map(|t| Label { kind: t.kind, text: names[i].texts[&t.text].clone(), ..Label::default() }).collect();
+        s.sheets[i].labels = p.tags.iter().chain(&p.bus_nets).filter(|t| t.scope == Scope::Local && t.kind.is_port()).map(|t| Label { kind: t.kind, text: names[i].texts[&t.text].clone(), ..Label::default() }).collect();
     }
     let mut m = Maker { pages: &pages, s, next: 1, step, global, everywhere, local, problems: Vec::new(), boxes: HashMap::new() };
     // Inner sheets first: where their ports are decides about the pins of their symbols.
@@ -1204,7 +1392,6 @@ pub fn import_kicad(text: &str, open: &mut dyn FnMut(&str) -> Option<String>) ->
             ensure!(m.draw(i, false)?, "the sheet {} has pins of different nets at the same place", m.s.sheets[i].name);
         }
     }
-    let mut problems = problems;
     let mut seen = HashSet::new();
     problems.extend(m.problems.into_iter().filter(|p| seen.insert(p.clone())).map(Problem::warning));
     Ok(Import { schematic: m.s, problems })

@@ -8,18 +8,17 @@ type Joined = BTreeSet<BTreeSet<String>>;
 /// Which pins are joined through all sheets, as `R1.2`, by the rules in this file and before
 /// anything is drawn. KiCad itself compares it in `.github/workflows/kicad.yml`.
 fn by_the_rules(text: &str, open: &mut dyn FnMut(&str) -> Option<String>) -> Joined {
-    let mut r = Reader { open, pages: Vec::new(), files: HashMap::new(), problems: Vec::new() };
-    r.page(text, "Main".into(), "").unwrap();
-    let pages = r.pages;
+    let pages = Reader::all(text, open).unwrap().0;
+    let one = one_name(&pages);
     let mut nets: HashMap<String, BTreeSet<String>> = HashMap::new();
-    fn walk(pages: &[Page], i: usize, path: &str, outer: &HashMap<String, String>, nets: &mut HashMap<String, BTreeSet<String>>) {
+    fn walk(one: &BTreeMap<String, String>, pages: &[Page], i: usize, path: &str, outer: &HashMap<String, String>, nets: &mut HashMap<String, BTreeSet<String>>) {
         let p = &pages[i];
         let mut names: HashMap<usize, String> = HashMap::new();
         let mut all: Vec<_> = p.nets.named.iter().collect();
         all.sort();
         for ((scope, text), n) in all {
-            let is_port = p.tags.iter().any(|t| t.scope == Scope::Local && t.kind.is_port() && t.text == *text);
-            let name = if *scope == Scope::Global { Some(format!("global {text}")) } else { outer.get(text).filter(|_| is_port).cloned() };
+            let is_port = p.tags.iter().chain(&p.bus_nets).any(|t| t.scope == Scope::Local && t.kind.is_port() && t.text == *text);
+            let name = if *scope == Scope::Global { Some(format!("global {}", one[text])) } else { outer.get(text).filter(|_| is_port).cloned() };
             if let Some(name) = name {
                 names.entry(p.nets.root(*n)).or_insert(name);
             }
@@ -32,11 +31,11 @@ fn by_the_rules(text: &str, open: &mut dyn FnMut(&str) -> Option<String>) -> Joi
             }
         }
         for s in &p.sheets {
-            let ports = s.pins.iter().map(|(n, at)| (n.clone(), name(*at))).collect();
-            walk(pages, s.file, &format!("{path}/{}", s.id), &ports, nets);
+            let ports = s.pins.iter().chain(&s.nets).map(|(n, at)| (n.clone(), name(*at))).collect();
+            walk(one, pages, s.file, &format!("{path}/{}", s.id), &ports, nets);
         }
     }
-    walk(&pages, 0, &format!("/{}", pages[0].id), &HashMap::new(), &mut nets);
+    walk(&one, &pages, 0, &format!("/{}", pages[0].id), &HashMap::new(), &mut nets);
     nets.into_values().filter(|n| n.len() > 1).collect()
 }
 
@@ -129,6 +128,26 @@ impl Pen {
         let id = self.id();
         self.out += &format!("(junction (at {} {}) (diameter 0) (color 0 0 0 0) (uuid \"{id}\"))\n", Self::mm(x), Self::mm(y));
     }
+    fn bus(&mut self, points: &[(i32, i32)]) {
+        let before = self.out.len();
+        self.wire(points);
+        let new = self.out.split_off(before).replace("(wire ", "(bus ");
+        self.out += &new;
+    }
+    fn entry(&mut self, x: i32, y: i32) {
+        let id = self.id();
+        self.out += &format!("(bus_entry (at {} {}) (size 1.27 1.27) (stroke (width 0) (type default)) (uuid \"{id}\"))\n", Self::mm(x), Self::mm(y));
+    }
+    fn sheet(&mut self, name: &str, file: &str, x: i32, y: i32, pins: &[(&str, i32)]) -> String {
+        let id = self.id();
+        self.out += &format!("(sheet (at {} {}) (size 12.7 25.4) (stroke (width 0) (type solid)) (fill (color 0 0 0 0)) (uuid \"{id}\")\n(property \"Sheetname\" \"{name}\" (at 0 0 0) (effects (font (size 1.27 1.27))))\n(property \"Sheetfile\" \"{file}\" (at 0 0 0) (effects (font (size 1.27 1.27))))\n", Self::mm(x), Self::mm(y));
+        for (pin, down) in pins {
+            let pin_id = self.id();
+            self.out += &format!("(pin \"{pin}\" bidirectional (at {} {} 180) (effects (font (size 1.27 1.27)) (justify left)) (uuid \"{pin_id}\"))\n", Self::mm(x), Self::mm(y + down));
+        }
+        self.out += &format!("(instances (project \"p\" (path \"/ROOT\" (page \"2\")))))\n");
+        id
+    }
     fn file(self) -> String {
         let root = "00000000-0000-4000-9000-000000000000";
         let mut lib = String::new();
@@ -147,6 +166,54 @@ impl Pen {
         }
         format!("(kicad_sch (version 20231120) (generator \"eeschema\") (generator_version \"8.0\")\n(uuid \"{root}\")\n(paper \"A2\")\n(lib_symbols\n{lib})\n{}(sheet_instances (path \"/\" (page \"1\"))))\n", self.out.replace("ROOT", root))
     }
+}
+
+/// Buses by number, by name and with a short name, into two sheets that call them otherwise, and
+/// a supply with two names.
+fn buses() -> [(String, String); 3] {
+    let mut top = Pen::default();
+    let row = |pen: &mut Pen, first: usize, x: i32, y: i32, nets: &[&str]| {
+        for (i, net) in nets.iter().enumerate() {
+            let y = y + 8 * i as i32;
+            pen.part("Device:R", &format!("R{}", first + i), "1k", 1, x, y, 90, "");
+            pen.wire(&[(x + 3, y), (x + 7, y)]);
+            pen.label("label", net, x + 4, y);
+            pen.entry(x + 7, y);
+            pen.part("power:GND", &format!("#PWR0{}", first + i), "GND", 1, x - 3, y, 0, "");
+        }
+    };
+    row(&mut top, 1, 20, 20, &["D0", "D1", "D2", "D3"]);
+    top.bus(&[(28, 21), (28, 45), (60, 45)]);
+    top.label("label", "D[0..3]", 40, 45);
+    row(&mut top, 5, 20, 80, &["SPI.SCK", "SPI.MOSI", "SPI.CS1", "SPI.CS2"]);
+    top.bus(&[(28, 81), (28, 105), (60, 105)]);
+    top.label("label", "SPI{SCK MOSI CS[1..2]}", 40, 105);
+    // From one sheet to the other, without a name.
+    top.bus(&[(60, 48), (50, 48), (50, 108), (60, 108)]);
+    // Both names of the supply.
+    top.part("power:+5V", "#PWR020", "+5V", 1, 100, 20, 0, "");
+    top.part("power:+5V", "#PWR021", "VCC", 1, 110, 20, 0, "");
+    top.wire(&[(100, 20), (110, 20)]);
+    top.part("Device:R", "R9", "1k", 1, 100, 23, 0, "");
+    let one = top.sheet("One", "one.kicad_sch", 60, 40, &[("Q[0..3]", 5), ("X[1..2]", 8)]);
+    let two = top.sheet("Two", "two.kicad_sch", 60, 100, &[("LINK{SPIX}", 5), ("Y[7..8]", 8)]);
+    let inner = |first: usize, id: &str, sheet: &str, nets: &[&str], supply: &str, labels: &[(&str, i32)]| {
+        let mut pen = Pen { n: first as u32 * 1000, ..Pen::default() };
+        row(&mut pen, first, 20, 20, nets);
+        for (text, y) in labels {
+            pen.bus(&[(28, *y), (40, *y)]);
+            pen.label("hierarchical_label", text, 40, *y);
+        }
+        pen.part("Device:R", &format!("R{}", first + 9), "1k", 1, 100, 23, 0, "");
+        pen.part("power:+5V", &format!("#PWR0{}", first + 9), supply, 1, 100, 20, 0, "");
+        let text = pen.file().replacen("4000-9000-000000000000\")\n(paper", &format!("4000-9000-{first:012}\")\n(bus_alias \"SPIX\" (members \"SCK\" \"MOSI\" \"CS[1..2]\"))\n(paper"), 1);
+        (sheet.to_string(), text.replace("(path \"/00000000-0000-4000-9000-000000000000\"", &format!("(path \"/00000000-0000-4000-9000-000000000000/{id}\"")))
+    };
+    [
+        ("main".into(), top.file()),
+        inner(30, &one, "one.kicad_sch", &["Q0", "Q1", "Q2", "Q3", "X1", "X2"], "+5V", &[("Q[0..3]", 21), ("X[1..2]", 53)]),
+        inner(50, &two, "two.kicad_sch", &["LINK.SCK", "LINK.MOSI", "LINK.CS1", "LINK.CS2", "Y7", "Y8"], "VCC", &[("LINK{SPIX}", 21), ("Y[7..8]", 53)]),
+    ]
 }
 
 /// Every symbol in all twelve ways that KiCad can write, with a name at each pin.
@@ -272,6 +339,28 @@ fn a_circuit_of_kicad_is_the_same_here() {
     assert_eq!(Schematic::from_text(&i.schematic.to_text()).unwrap(), i.schematic);
 }
 
+#[test]
+fn buses_join_their_nets_one_by_one() {
+    let names = |text: &str| bus(text, &HashMap::from([("USB".to_string(), vec!["D+".to_string(), "D-".to_string()])])).map(|b| b.nets.into_iter().map(|n| n.0).collect::<Vec<_>>().join(" "));
+    assert_eq!(names("A[7..5]n").as_deref(), Some("A5n A6n A7n"));
+    assert_eq!(names("P{USB, ~{RST} A[0..1]}").as_deref(), Some("P.D+ P.D- P.nRST P.A0 P.A1"));
+    assert_eq!(names("{USB}").as_deref(), Some("D+ D-"));
+    for plain in ["~{RESET}", "SWD.~{RESET}", "A{slash}B", "A[3]", "A[0..99999999]", "A[0..", "A{", "é[", "{}"] {
+        assert_eq!(names(plain), None, "{plain}");
+    }
+
+    let files = buses();
+    let rules = by_the_rules(&files[0].1, &mut |n| files.iter().find(|f| f.0 == n).map(|f| f.1.clone()));
+    let net = |pin: &str| rules.iter().find(|n| n.contains(pin)).map(|n| n.iter().cloned().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    for (pin, all) in [("R1.2", "R1.2 R30.2"), ("R4.2", "R33.2 R4.2"), ("R5.2", "R5.2 R50.2"), ("R8.2", "R53.2 R8.2"), ("R34.2", "R34.2 R54.2"), ("R35.2", "R35.2 R55.2"), ("R9.1", "R39.1 R59.1 R9.1")] {
+        assert_eq!(net(pin), all);
+    }
+    // The same in what was drawn.
+    let made = from(&files);
+    assert!(!made.problems.iter().any(|p| p.message.contains("instead of wires")), "{:?}", made.problems);
+    assert_eq!(joined(&made.schematic), rules);
+}
+
 /// KiCad's simulator has its values in fields of their own.
 #[test]
 fn sources_and_values_of_the_simulator_are_read() {
@@ -332,6 +421,12 @@ fn what_kicad_compares() {
             let made = from(&[("a.kicad_sch".into(), text)]).schematic;
             std::fs::write(to.join("solder.svg"), crate::schematic::draw::svg(&made, 0, false)).unwrap();
         }
+        let (to, files) = (std::path::Path::new(&to).join("read-buses"), buses());
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(to.join("read-buses.kicad_sch"), &files[0].1).unwrap();
+        files[1..].iter().for_each(|(name, text)| std::fs::write(to.join(name), text).unwrap());
+        std::fs::write(to.join("nets.json"), serde_json::to_string(&by_the_rules(&files[0].1, &mut |n| files.iter().find(|f| f.0 == n).map(|f| f.1.clone()))).unwrap()).unwrap();
+        std::fs::write(to.join("solder.svg"), crate::schematic::draw::svg(&from(&files).schematic, 0, false)).unwrap();
     }
     let Some(demos) = std::env::var_os("SOLDER_KICAD_DEMOS") else { return };
     let mut folders = vec![std::path::PathBuf::from(demos)];

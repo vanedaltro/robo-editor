@@ -12,11 +12,14 @@ import sys
 
 def nets(text):
     """The pins on each net of a netlist, as REF.PIN."""
+    # Solder leaves out the parts that are marked as not fitted.
+    comps = re.split(r"\(comp\s", text[:text.index("(nets")])[1:]
+    out_of_it = {re.search(r'\(ref\s+"((?:[^"\\]|\\.)*)"\)', c)[1] for c in comps if re.search(r'\(property\s+\(name\s+"dnp"\)', c)}
     part = text[text.index("(nets"):]
     out = set()
     for net in re.split(r"\(net\s", part)[1:]:
         nodes = re.findall(r'\(node\s+\(ref\s+"((?:[^"\\]|\\.)*)"\)\s+\(pin\s+"((?:[^"\\]|\\.)*)"\)', net)
-        nodes = frozenset(f"{ref}.{pin}" for ref, pin in nodes if not ref.startswith("#"))
+        nodes = frozenset(f"{ref}.{pin}" for ref, pin in nodes if not ref.startswith("#") and ref not in out_of_it)
         if len(nodes) > 1:
             out.add(nodes)
     return out
