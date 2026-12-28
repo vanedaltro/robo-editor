@@ -78,7 +78,7 @@
   <div>
     <h2>Your code meets your circuit</h2>
     <p>The desktop app compiles your real Arduino C++ or esp-hal Rust and runs it against a circuit solver. Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.</p>
-    <p>Breadboards, transistors, servos, stepper and brushless motors with their drivers, distance, line and motion sensors, displays, LED strips, logic chips and more are on the parts list. Describe a missing part in a small file, and share it.</p>
+    <p>Breadboards, transistors, servos, stepper and brushless motors with their drivers, distance, line and motion sensors, displays, LED strips, logic chips, op-amps, the 555 timer, coils and more are on the parts list. Describe a missing part in a small file, and share it.</p>
   </div>
   <div>
     <h3>It tells you before the smoke does</h3>
@@ -94,10 +94,10 @@
 <section id="world" class="wide">
   <div class="lead">
     <h2>Give the robot a world</h2>
-    <p>Build a floor with walls, ramps, lines and lamps, as a plan or in 3D. The motors of your simulated circuit drive the robot through it, and its sensors see what is around it. Your sketch reads the same pins as on the bench.</p>
+    <p>Build a floor with walls, ramps, lines and lamps, as a plan or in 3D. The motors of your simulated circuit drive the robot through it, and its sensors see what is around it. A simulated ESP32-CAM looks at it too, and gives your code the picture.</p>
   </div>
-  <img src="img/world.png" width="1700" height="1000" loading="lazy" alt="A small green robot follows a black line around a track in a walled room, seen in 3D, with the beam of its distance sensor, its sensor readings on the left and the measured distance as a curve below">
-  <p class="small">Pick up the running robot and put it elsewhere, or start with the Line follower template in the browser demo. The robot is one stiff body: it slides and climbs, but has no arms yet and does not tip over.</p>
+  <img src="img/camera.png" width="1700" height="1000" loading="lazy" alt="A small green robot follows a black line around a walled floor, seen in 3D, and a small picture shows the line as its camera sees it">
+  <p class="small">Start with the Camera robot template in the browser demo. In the desktop app, your real robot can move beside the simulated one. Neither has been tried on real hardware yet. The robot is one stiff body: it slides and climbs, but has no arms and does not tip over.</p>
 </section>
 
 <section id="tests" class="wide">
@@ -112,10 +112,19 @@
 <section id="trouble" class="wide">
   <div class="lead">
     <h2>Break it before the floor does</h2>
-    <p>Loosen a wire, drain the battery, block a motor or make a sensor noisy while the simulation runs, and see what your program does. Solder also tells how long the battery lasts, with sleep counted in.</p>
+    <p>Loosen a wire, drain the battery, block a motor or make a sensor noisy while the simulation runs, and see what your program does. Or let Solder fail each wire, sensor and motor once, and tell you which failures your robot does not survive.</p>
   </div>
   <img src="img/trouble.png" width="1700" height="1000" loading="lazy" alt="A simulated motor held in place: it stands still at full power and draws far more current, the battery shows how long it would last, and the speed curve falls to zero">
-  <p class="small">Solder can also draw what your real robot did behind the simulated curves and find motor settings that fit. That was tried with recordings from the simulator, not yet with a real motor. Batteries and loose contacts follow simple models.</p>
+  <p class="small">Solder also tells how long the battery lasts, with sleep counted in. It can draw what your real robot did behind the simulated curves and find motor settings that fit. That was tried with recordings from the simulator, not yet with a real motor. Batteries and loose contacts follow simple models.</p>
+</section>
+
+<section id="rewind" class="wide">
+  <div class="lead">
+    <h2>Go back to when it went wrong</h2>
+    <p>Did the robot leave the line while you looked away? Drag the time bar back. The circuit, the pins, the curves and your variables show what they were at that moment, while the simulation runs on.</p>
+  </div>
+  <img src="img/rewind.png" width="1700" height="1000" loading="lazy" alt="The time bar pulled back to second 16 of 58: the motor circuit, its curves and the values of the program's variables at that moment">
+  <p class="small">The last minute is kept in fine steps, and what lies further back in coarser ones. It shows global variables of Arduino sketches, not those inside functions. In the desktop app and the browser demo.</p>
 </section>
 
 <section id="signals" class="wide">
@@ -150,6 +159,15 @@
   <p class="small">Frequency response, sweeps, FFT and measurements are there too, in the desktop app and in the terminal. Verilog, SystemVerilog, Verilog-A and Verilog-AMS files get colours and mistakes in the editor. Simulating needs ngspice, which is free. In the browser demo you can draw schematics, but not simulate them.</p>
 </section>
 
+<section id="wiring" class="wide">
+  <div class="lead">
+    <h2>From the drawing to the real wires</h2>
+    <p>Draw a schematic or bring one from KiCad, and Solder builds it on a breadboard with real parts and jumper wires. Then it shows you what to plug in, one wire at a time, with the battery last.</p>
+  </div>
+  <img src="img/wiring.png" width="1700" height="1000" loading="lazy" alt="Step 14 of 21 of wiring a motor: a blue wire from the motor driver to a hole next to GPIO26 is highlighted, and the wires that come later are faint">
+  <p class="small">Solder does not check what you really plugged in, so compare it with the drawing before you connect power. Parts that the breadboard does not have, such as transformers, are left out, and it tells you which.</p>
+</section>
+
 <section id="board" class="pairs">
   <h2>From the first line to the real board</h2>
   <div>
@@ -181,8 +199,8 @@
     <p>Simulated Arduino sketches talk to real servers: web requests, MQTT and secure connections that check who answers. This needs the desktop or terminal app.</p>
   </div>
   <div>
-    <h3>Take it to KiCad</h3>
-    <p>One click draws the breadboard as a schematic. The desktop and terminal apps write it for KiCad 8 or later, with the same connections.</p>
+    <h3>To KiCad and back</h3>
+    <p>One click draws the breadboard as a schematic. The desktop and terminal apps write it for KiCad 8 or later, and open schematics from KiCad 6 or later.</p>
   </div>
   <div>
     <h3>Know what to buy</h3>
@@ -291,7 +309,7 @@
     </div>
   </div>
   <!-- app language -->
-  <p>Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1 and C3 SuperMini.</p>
+  <p>Boards with a pinout: ESP32 DevKit V1, DevKitC V4, S3 DevKitC-1, XIAO ESP32-S3, C3 DevKitM-1, C3 SuperMini and ESP32-CAM.</p>
 </section>
 </main>
 
