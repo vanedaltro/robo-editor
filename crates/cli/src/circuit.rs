@@ -412,7 +412,7 @@ impl App {
         };
         let name = match c.part(id) {
             Some(p) if p.kind == Kind::Board => {
-                return self.say("The ESP32 board stays in the circuit. To use another one, set the board of the project.", Tone::Hint);
+                return self.say("The board stays in the circuit. To use another one, set the board of the project.", Tone::Hint);
             }
             Some(p) => part_title(p),
             None => "the wire".into(),

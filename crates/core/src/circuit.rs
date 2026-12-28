@@ -177,7 +177,7 @@ macro_rules! spec {
 }
 
 pub static SPECS: &[Spec] = &[
-    spec!(Board, "ESP32 board", "", &[], (0., 0., 0., 0.), &[], None),
+    spec!(Board, "Board", "", &[], (0., 0., 0., 0.), &[], None),
     spec!(Breadboard, "Breadboard", "Basics", &[], (-1., -1., 30., 18.), &[], None),
     spec!(LongBreadboard, "Long breadboard", "Basics", &[], (-1., -1., 63., 18.), &[], None),
     spec!(Battery, "Battery", "Basics", &[("+", 0, 0), ("-", 0, 2)], (-6., -1., -0.4, 3.), &[],

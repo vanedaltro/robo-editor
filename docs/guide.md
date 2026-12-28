@@ -222,7 +222,7 @@ What is different from a real one:
 - Volts on AREF are not used, `Wire1` is missing, and `Servo.h` does not take the PWM from pins 9 and 10 as it does on an Uno.
 - Debugging on the board, the helper for live pins, reading the chip, and measuring with a second board need an ESP32. Debugging in the simulator works for all.
 
-**Not tried yet:** no program made with Solder has run on a real Arduino board. The numbers come from the data sheets and from Arduino's own files.
+**Tested:** each project template that suits a board is compiled with Arduino's own compiler for it, on every change. **Not tried yet:** no program made with Solder has run on a real Arduino board. The numbers come from the data sheets and from Arduino's own files.
 
 ### Libraries
 
