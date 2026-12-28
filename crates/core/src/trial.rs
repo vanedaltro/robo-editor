@@ -227,7 +227,7 @@ impl Suite {
             name: name.into(), seconds, starts: 1, steps: Vec::new(), overloads_allowed: false, extra: Extra::new(),
             expect: expect.iter().map(|e| e.to_string()).collect(),
         };
-        let follows = circuit.parts.iter().any(|p| matches!(p.kind, Kind::LineSensor | Kind::LineArray));
+        let follows = circuit.parts.iter().any(|p| matches!(p.kind, Kind::LineSensor | Kind::LineArray | Kind::Camera));
         let controls = |a: &str| params.iter().any(|p| p.name == a);
         let (tests, goal) = if drives && follows {
             let mut on = test("Stays on the line", 20., &["always robot.line < 40", "finally robot.driven > 1", "never robot.touches"]);

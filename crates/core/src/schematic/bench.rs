@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn every_template_is_drawn_with_its_connections() {
         for board in BOARDS {
-            for t in Template::ALL {
+            for t in Template::ALL.into_iter().filter(|t| t.fits(board)) {
                 let c = Circuit::starter(t, board);
                 let s = drawn(&c, board);
                 fine(&s);

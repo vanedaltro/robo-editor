@@ -84,6 +84,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("libraries/Adafruit_Sensor.h", include_str!("../sim/libraries/Adafruit_Sensor.h")),
     ("libraries/Adafruit_MPU6050.h", include_str!("../sim/libraries/Adafruit_MPU6050.h")),
     ("libraries/Adafruit_NeoPixel.h", include_str!("../sim/libraries/Adafruit_NeoPixel.h")),
+    ("libraries/esp_camera.h", include_str!("../sim/libraries/esp_camera.h")),
     ("libraries/solder_laser.h", include_str!("../sim/libraries/solder_laser.h")),
     ("libraries/VL53L0X.h", include_str!("../sim/libraries/VL53L0X.h")),
     ("libraries/Adafruit_VL53L0X.h", include_str!("../sim/libraries/Adafruit_VL53L0X.h")),

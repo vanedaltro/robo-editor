@@ -29,6 +29,7 @@ impl Workspace {
                 .child(div().text_xs().text_color(muted).child(t.description()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.welcome.template = t;
+                    this.welcome.board = t.board(this.welcome.board);
                     if DEMO {
                         // Visitors look at one after the other, without a robot to name.
                         this.welcome.name.update(cx, |i, cx| i.set_value(t.slug(), window, cx));

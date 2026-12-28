@@ -238,10 +238,7 @@ impl Mesh {
         }
     }
 
-    /// Everything there is. `placed` has the robot where it is now, or it stands at its start.
-    pub fn of(scene: &Scene, circuit: &Circuit, placed: Option<&Placed>, chosen: Option<Item>, trail: &[(f64, f64)], paint: &Paint) -> Self {
-        let picked = chosen;
-        let chosen = match chosen { Some(Item::Thing(id) | Item::Point(id, _)) => Some(id), _ => None };
+    fn bare(scene: &Scene, chosen: Option<u32>, paint: &Paint) -> Self {
         let mut m = Mesh::default();
         let room = Room::new(scene);
         let (w, d) = room.size;
@@ -282,6 +279,18 @@ impl Mesh {
                 }
             }
         }
+        m
+    }
+
+    /// The room without the robot, as its camera sees it.
+    pub fn room(scene: &Scene, paint: &Paint) -> Self {
+        Self::bare(scene, None, paint)
+    }
+
+    /// Everything there is. `placed` has the robot where it is now, or it stands at its start.
+    pub fn of(scene: &Scene, circuit: &Circuit, placed: Option<&Placed>, chosen: Option<Item>, trail: &[(f64, f64)], paint: &Paint) -> Self {
+        let picked = chosen;
+        let mut m = Self::bare(scene, match chosen { Some(Item::Thing(id) | Item::Point(id, _)) => Some(id), _ => None }, paint);
         for p in trail.windows(2) {
             m.flat(p[0], p[1], 1.5e-3, 5e-4, paint.beam, How::Bright);
         }
@@ -382,6 +391,10 @@ impl Mesh {
                         self.tube(&eye, 8. * MM, 11. * MM, 0xc4c9ca, 0x4a4f50);
                     }
                 }
+                Kind::Camera => {
+                    self.cuboid(&part(-5., 0., -9.), v3(3., 20., 18.) * MM, tint(0x1c1f22));
+                    self.tube(&at.then(&Pose { at: v3(-4., 0., 0.) * MM, turn: Quat::about(v3(0., 1., 0.), FRAC_PI_2) }), 4. * MM, 5. * MM, 0x30353a, 0x6fb7e8);
+                }
                 Kind::LaserSensor => self.cuboid(&part(-1., 0., -6.), v3(2.5, 18., 12.) * MM, tint(0x6b3fa0)),
                 Kind::LineSensor => self.cuboid(&part(0., 0., 0.), v3(12., 14., 6.) * MM, tint(0x2b56a0)),
                 Kind::LineArray => self.cuboid(&part(0., 0., 0.), v3(12., 76., 6.) * MM, tint(0x2b56a0)),
@@ -403,15 +416,25 @@ impl Mesh {
     /// A picture of this size as red, green, blue and opacity. Each dot is the mean of
     /// `fine` times `fine` smaller ones.
     pub fn picture(&self, camera: &Camera, paint: &Paint, size: (usize, usize), fine: usize) -> Vec<u8> {
+        self.shot(camera.eye(), camera.axes(), Camera::SLOPE, camera, paint, size, fine)
+    }
+
+    /// From a camera at `eye` that looks along its x. `slope` is half the height at a distance of 1.
+    pub fn seen_from(&self, eye: &Pose, slope: f64, paint: &Paint, size: (usize, usize)) -> Vec<u8> {
+        let axis = |x: f64, y: f64, z: f64| eye.turn.turn(v3(x, y, z));
+        let camera = Camera { target: eye.at, around: 0., above: 0., away: 1., flat: false };
+        self.shot(eye.at, (axis(0., -1., 0.), axis(0., 0., 1.), axis(1., 0., 0.)), slope, &camera, paint, size, 1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shot(&self, eye: V3, (right, up, into): (V3, V3, V3), slope: f64, camera: &Camera, paint: &Paint, size: (usize, usize), fine: usize) -> Vec<u8> {
         let fine = fine.clamp(1, 4);
         let (w, h) = (size.0.clamp(1, 4096) * fine, size.1.clamp(1, 4096) * fine);
         let mut color = vec![paint.sky; w * h];
         // Nearness, so that nothing is 0 and larger is closer.
         let mut near = vec![0f32; w * h];
         let mut shaded = vec![false; w * h];
-        let (right, up, into) = camera.axes();
-        let eye = camera.eye();
-        let k = h as f64 / 2. / Camera::SLOPE;
+        let k = h as f64 / 2. / slope;
         // What is seen through or lies on others comes after them.
         for round in [How::Solid, How::Shadow, How::Glass(0.)] {
             for t in &self.0 {

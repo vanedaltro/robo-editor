@@ -27,6 +27,10 @@ pub struct Placed {
     pub senses: HashMap<u32, Sense>,
     /// How far each servo has turned, in degrees.
     pub servos: HashMap<u32, f64>,
+    /// The cameras on the robot, and where they look along x.
+    pub eyes: Vec<(u32, Pose)>,
+    /// What they see, only with a camera.
+    pub scene: Option<Arc<Scene>>,
 }
 
 impl Placed {
@@ -35,6 +39,10 @@ impl Placed {
         for m in &scene.robot.mounts {
             let Some(kind) = kinds.get(&m.part) else { continue };
             let at = p.motion.robot.then(&mount(scene, m.part, &p.servos));
+            if *kind == Kind::Camera {
+                p.eyes.push((m.part, at));
+                continue;
+            }
             let (seen, ray) = sense(*kind, room, m.part, &at, &p.motion.robot, p.motion.spin);
             p.senses.extend(seen.map(|s| (m.part, s)));
             p.rays.extend(ray);
@@ -49,7 +57,9 @@ impl Placed {
 
     /// The robot at its start, with what its sensors notice there.
     pub fn start(scene: &Scene, circuit: &Circuit) -> Self {
-        Self::look(scene, &Room::new(scene), &kinds(circuit), Rover::new(scene).motion(), HashMap::new())
+        let mut p = Self::look(scene, &Room::new(scene), &kinds(circuit), Rover::new(scene).motion(), HashMap::new());
+        p.scene = (!p.eyes.is_empty()).then(|| Arc::new(scene.clone()));
+        p
     }
 
     /// What a sensor says, for people: "43 cm".
@@ -83,7 +93,7 @@ pub fn builtin(scene: &Scene) -> Box<dyn Mechanics> {
 }
 
 struct Stage {
-    scene: Scene,
+    scene: Arc<Scene>,
     room: Room,
     mechanics: Box<dyn Mechanics>,
     /// Shaft angles of motors that hold their speed, to follow every step they make.
@@ -145,6 +155,7 @@ impl World {
         self.inner.set_shafts(&speeds);
         let servos = frame.parts.iter().filter(|(id, _)| self.kinds.get(id) == Some(&Kind::Servo)).map(|(id, s)| (*id, s.angle as f64)).collect();
         let mut placed = Placed::look(&stage.scene, &stage.room, &self.kinds, motion, servos);
+        placed.scene = (!placed.eyes.is_empty()).then(|| stage.scene.clone());
         for m in &self.mishaps {
             let Mishap::Noisy(id, amount) = m else { continue };
             match (placed.senses.get_mut(id), self.kinds.get(id)) {
@@ -166,7 +177,7 @@ impl World {
 /// Where a part sits on the robot, with its servo turned as given.
 pub fn mount(scene: &Scene, part: u32, servos: &HashMap<u32, f64>) -> Pose {
     let Some(m) = scene.robot.mounts.iter().find(|m| m.part == part) else { return Pose::default() };
-    let own = Pose { at: v3(m.at[0] * MM, m.at[1] * MM, m.at[2] * MM), turn: Quat::about(V3::UP, m.heading.to_radians()) };
+    let own = Pose { at: v3(m.at[0] * MM, m.at[1] * MM, m.at[2] * MM), turn: Quat::about(V3::UP, m.heading.to_radians()).then(Quat::about(v3(0., 1., 0.), m.tilt.to_radians())) };
     // A servo cannot sit on another one.
     match m.on.and_then(|s| scene.robot.mounts.iter().find(|o| o.part == s && o.part != part)) {
         Some(s) => {
@@ -196,9 +207,9 @@ impl Engine for World {
             (Some(scene), Some(stage)) => {
                 stage.room = Room::new(&scene);
                 stage.mechanics.set_scene(&scene);
-                stage.scene = scene;
+                stage.scene = Arc::new(scene);
             }
-            (Some(scene), None) => self.stage = Some(Stage { room: Room::new(&scene), mechanics: (self.make)(&scene), scene, last: HashMap::new() }),
+            (Some(scene), None) => self.stage = Some(Stage { room: Room::new(&scene), mechanics: (self.make)(&scene), scene: Arc::new(scene), last: HashMap::new() }),
             (None, _) => {
                 self.stage = None;
                 self.bumped.clear();

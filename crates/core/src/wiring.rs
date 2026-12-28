@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn what_hands_can_build_is_the_same_circuit() {
         for board in crate::board::BOARDS {
-            for template in Template::ALL {
+            for template in Template::ALL.into_iter().filter(|t| t.fits(board)) {
                 let c = Circuit::starter(template, board);
                 let r = real(&c, board);
                 // The legs that were joined are still joined, and no others.

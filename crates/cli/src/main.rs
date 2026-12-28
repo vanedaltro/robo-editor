@@ -323,6 +323,7 @@ fn create(path: PathBuf, template: &str, board: &str) -> Result<bool> {
     };
     let board: &'static Board = board::by_id(board)
         .with_context(|| format!("no board called {board}. `solder-cli list` shows them"))?;
+    let board = if board.id == "esp32-devkit-v1" { template.board(board) } else { board };
     let project = project::create(parent, name, template, board)?;
     println!("Created {}. Open it with: solder-cli {}", template.name(), project.root.display());
     Ok(true)

@@ -156,6 +156,10 @@ pub struct Wheel {
     pub extra: Extra,
 }
 
+fn level(v: &f64) -> bool {
+    *v == 0.
+}
+
 fn tyre() -> f64 {
     26.
 }
@@ -171,6 +175,9 @@ pub struct Mount {
     /// Degrees to the left of straight ahead.
     #[serde(default)]
     pub heading: f64,
+    /// Degrees down from level.
+    #[serde(default, skip_serializing_if = "level")]
+    pub tilt: f64,
     /// The servo it turns with. At 90 degrees it looks along `heading`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<u32>,
@@ -185,7 +192,7 @@ pub fn drives(kind: Kind) -> bool {
 
 /// Parts that notice something of the surroundings, or carry one that does.
 pub fn senses(kind: Kind) -> bool {
-    matches!(kind, Kind::Ultrasonic | Kind::LaserSensor | Kind::LineSensor | Kind::LineArray | Kind::MotionSensor | Kind::LightSensor | Kind::Button | Kind::Servo)
+    matches!(kind, Kind::Ultrasonic | Kind::LaserSensor | Kind::LineSensor | Kind::LineArray | Kind::MotionSensor | Kind::LightSensor | Kind::Button | Kind::Servo | Kind::Camera)
 }
 
 /// A short name for a part on the robot.
@@ -197,6 +204,7 @@ pub fn short(kind: Kind) -> &'static str {
         Kind::LineArray => "Lines",
         Kind::MotionSensor => "Motion",
         Kind::LightSensor => "Light",
+        Kind::Camera => "Camera",
         Kind::Button => "Bumper",
         k => k.spec().name,
     }
@@ -230,7 +238,7 @@ impl Scene {
 
     /// The world that a template comes with.
     pub fn starter(template: Template, circuit: &Circuit) -> Option<Self> {
-        if template != Template::LineFollower {
+        if !matches!(template, Template::LineFollower | Template::CameraRobot) {
             return None;
         }
         let mut s = Self::of(circuit);
@@ -287,10 +295,12 @@ impl Scene {
                 },
                 Kind::LineSensor | Kind::LineArray => ([front + 5., aside * 20., 4.], 0., None),
                 Kind::Button => ([front, aside * 40., r.body.clearance + 15.], 0., None),
+                Kind::Camera => ([front, aside * 30., top + 12.], 0., None),
                 Kind::LightSensor => ([front - 10., aside * 40., top], 0., None),
                 _ => ([r.body.ahead, 0., top], 0., None),
             };
-            r.mounts.push(Mount { part: p.id, at, heading, on, extra: Extra::new() });
+            let tilt = if p.kind == Kind::Camera { 35. } else { 0. };
+            r.mounts.push(Mount { part: p.id, at, heading, tilt, on, extra: Extra::new() });
         }
         before != (r.wheels.len(), r.mounts.len())
     }

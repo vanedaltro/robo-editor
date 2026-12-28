@@ -597,6 +597,12 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 pen.text((*x as f32, -1.05), 0.42, white(), *name);
             }
         }
+        Kind::Camera => {
+            pen.rect(-1.7, -1.7, 1.7, 1.7, 0.3, hex(0x1c1f22));
+            pen.dot((0., 0.), 1.1, hex(0x30353a));
+            pen.dot((0., 0.), 0.7, hex(0x10151a));
+            pen.dot((-0.25, -0.25), 0.22, hex(0x6fb7e8));
+        }
         Kind::LineArray => {
             let (l, t, r, b) = part.kind.spec().body;
             // Light ground with the line on it, seen past the board's edge.

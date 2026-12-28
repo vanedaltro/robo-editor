@@ -502,7 +502,7 @@ mod tests {
     fn samples() -> Vec<(String, Schematic)> {
         let board = by_id("esp32-devkit-v1").unwrap();
         let mut all: Vec<(String, Schematic)> = examples::EXAMPLES.iter().map(|e| (e.slug.to_string(), (e.build)())).collect();
-        all.extend(Template::ALL.into_iter().map(|t| (format!("{t:?}"), from_circuit(&Circuit::starter(t, board), board))));
+        all.extend(Template::ALL.into_iter().filter(|t| t.fits(board)).map(|t| (format!("{t:?}"), from_circuit(&Circuit::starter(t, board), board))));
         all.push(("all-ways".into(), all_ways()));
         all.push(("nested".into(), nested()));
         all

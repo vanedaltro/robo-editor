@@ -10,6 +10,7 @@
 pub mod check;
 pub mod draw;
 pub mod edit;
+pub mod eye;
 pub mod math;
 pub mod mechanics;
 pub mod place;

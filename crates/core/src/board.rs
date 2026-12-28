@@ -262,6 +262,11 @@ impl Board {
         if self.chip == Chip::Esp32S3 { 8 } else { 4 }
     }
 
+    /// A camera is part of the board, and takes most of its pins.
+    pub fn has_camera(&self) -> bool {
+        self.id == "esp32-cam"
+    }
+
     pub fn has_pad(&self, gpio: u8) -> bool {
         self.left.iter().chain(self.right).any(|p| *p == Pad::Io(gpio))
     }
@@ -318,6 +323,25 @@ pub static BOARDS: &[Board] = &[
         led: Led::None,
         suggested: ESP32_SUGGESTED,
         blurb: "Espressif's reference board. Exposes the flash pins, so mind GPIO 6-11.",
+    },
+    Board {
+        id: "esp32-cam",
+        name: "ESP32-CAM (AI Thinker)",
+        chip: Chip::Esp32,
+        pio: "esp32cam",
+        fqbn: "esp32:esp32:esp32cam",
+        needs_cdc_flags: false,
+        usb_on_top: false,
+        left: &[V5, Gnd, Io(12), Io(13), Io(15), Io(14), Io(2), Io(4)],
+        right: &[V3, Io(16), Io(0), Gnd, V3, Io(3), Io(1), Gnd],
+        led: Led::Plain { gpio: 33, active_low: true },
+        // Only 13 and 14 are free of surprises: the others matter at the start, are taken by the
+        // flash light or belong to the memory for pictures.
+        suggested: Suggested {
+            pwm: 13, dir_a: 15, dir_b: 2, enc_a: 12, enc_b: 4,
+            servo: 14, analog: 14, trig: 13, echo: 12, led: 4, sda: 14, scl: 15,
+        },
+        blurb: "Has a camera and a bright LED, but no USB: it needs a programmer, and few pins are free.",
     },
     Board {
         id: "esp32-s3-devkitc-1",
@@ -425,6 +449,10 @@ mod tests {
     fn suggested_pins_are_exposed_and_safe() {
         for b in BOARDS {
             let s = b.suggested;
+            if b.has_camera() {
+                assert!([s.pwm, s.servo].iter().all(|p| b.has_pad(*p) && b.chip.strapping(*p).is_none()));
+                continue;
+            }
             for p in [s.pwm, s.dir_a, s.dir_b, s.enc_a, s.enc_b, s.servo, s.trig, s.echo, s.led, s.sda, s.scl] {
                 assert!(b.has_pad(p), "{}: GPIO{p} has no pad", b.id);
                 assert!(b.chip.strapping(p).is_none(), "{}: GPIO{p} straps", b.id);

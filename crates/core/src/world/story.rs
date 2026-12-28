@@ -131,7 +131,11 @@ pub fn describe(s: &Scene, circuit: &Circuit, part: &dyn Fn(u32) -> String) -> V
 }
 
 fn eyes<'a>(scene: &'a Scene, circuit: &'a Circuit) -> impl Iterator<Item = u32> + 'a {
-    scene.robot.mounts.iter().map(|m| m.part).filter(|m| circuit.part(*m).is_some_and(|p| matches!(p.kind, Kind::LineSensor | Kind::LineArray)))
+    let is = move |m: &u32, camera: bool| circuit.part(*m).is_some_and(|p| if camera { p.kind == Kind::Camera } else { matches!(p.kind, Kind::LineSensor | Kind::LineArray) });
+    let parts = move || scene.robot.mounts.iter().map(|m| m.part);
+    // A robot without them may follow the line with its camera.
+    let camera = !parts().any(|m| is(&m, false));
+    parts().filter(move |m| is(m, camera))
 }
 
 /// Whether the robot has sensors for a line.
@@ -139,7 +143,7 @@ pub fn follows(scene: &Scene, circuit: &Circuit) -> bool {
     eyes(scene, circuit).next().is_some()
 }
 
-/// How far the middle of the robot's line sensors is from the nearest line, in metres.
+/// How far the middle of the robot's line sensors, or else its camera, is from the nearest line, in metres.
 pub fn off_line(scene: &Scene, circuit: &Circuit, placed: &Placed, lines: &[Tape]) -> Option<f64> {
     let eyes: Vec<_> = eyes(scene, circuit).map(|e| placed.motion.robot.then(&super::place::mount(scene, e, &placed.servos)).at).collect();
     let n = eyes.len() as f64;
