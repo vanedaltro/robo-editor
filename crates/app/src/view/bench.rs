@@ -230,6 +230,17 @@ fn draw_part(pen: &mut Pen, part: &Part, board: &Board, live: &Live) {
                 pen.rect(x - 0.12, -0.45, x + 0.12, 0.45, 0., hex(c));
             }
         }
+        Kind::Coil => {
+            pen.line(&[(0., 0.), (4., 0.)], 0.16, lead);
+            pen.rect(0.7, -0.6, 3.3, 0.6, 0.3, hex(0x2f3a33));
+            for i in 0..8 {
+                let x = 0.98 + i as f32 * 0.29;
+                pen.line(&[(x - 0.05, 0.56), (x + 0.05, -0.56)], 0.17, hex(0xc7743a));
+            }
+            let (n, unit) = if part.value >= 1000. { (part.value / 1000., "mH") } else { (part.value, "µH") };
+            pen.rect(1.05, -0.27, 2.95, 0.27, 0.1, hex(INK));
+            pen.text((2., 0.), 0.42, white(), format!("{} {unit}", format_value(n)));
+        }
         Kind::Diode => {
             pen.line(&[(0., 0.), (4., 0.)], 0.16, lead);
             pen.rect(0.9, -0.45, 3.1, 0.45, 0.1, hex(INK));
