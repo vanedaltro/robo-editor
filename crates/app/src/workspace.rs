@@ -562,6 +562,19 @@ impl Workspace {
                 }
                 return;
             }
+            #[cfg(not(target_family = "wasm"))]
+            if let Happened::Kicad = event {
+                let Some(path) = this.tabs.iter().find(|t| t.schematic.as_ref() == Some(schem)).map(|t| t.path.clone()) else { return };
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                match schematic::kicad::export(schem.read(cx).stage.ed.schematic(), &name, path.parent().unwrap_or(Path::new(""))) {
+                    Ok(made) => {
+                        this.refresh_tree(cx);
+                        window.push_notification(Notification::success(format!("Open {} in KiCad 8 or later.", made.display())), cx);
+                    }
+                    Err(e) => this.notify_error(format!("Cannot export: {e:#}"), window, cx),
+                }
+                return;
+            }
             if let Some(tab) = this.tabs.iter_mut().find(|t| t.schematic.as_ref() == Some(schem)) {
                 let s = schem.read(cx);
                 // A handmade file may be written in another way, which is no change.
@@ -656,6 +669,23 @@ impl Workspace {
         let folder = self.project.as_ref().map_or(self.welcome.parent.clone(), |p| p.root.clone());
         let made = example.map_or_else(Schematic::default, |e| (e.build)());
         match create_schematic(&folder, example.map_or("circuit", |e| e.slug), &made) {
+            Ok(path) => {
+                self.refresh_tree(cx);
+                self.open_file(&path, None, window, cx);
+            }
+            Err(e) => self.notify_error(format!("{e:#}"), window, cx),
+        }
+    }
+
+    /// Draws what is on the breadboard as a new schematic of the project.
+    pub fn draw_breadboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        let made = schematic::from_circuit(&self.bench.circuit, self.board());
+        if made.sheets[0].is_empty() {
+            self.notify_error("There is nothing on the breadboard yet.", window, cx);
+            return;
+        }
+        match create_schematic(&folder, "circuit", &made) {
             Ok(path) => {
                 self.refresh_tree(cx);
                 self.open_file(&path, None, window, cx);

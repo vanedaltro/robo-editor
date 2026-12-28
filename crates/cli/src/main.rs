@@ -119,6 +119,15 @@ enum Command {
         #[arg(long, value_name = "PERCENT")]
         within: Option<f64>,
     },
+    /// List the parts to buy, for the circuit of a project or for a schematic
+    Parts {
+        /// A project, or a .schem file
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// As a table for a spreadsheet
+        #[arg(long)]
+        csv: bool,
+    },
     /// Run the sketch on a simulated ESP32 wired as in circuit.json
     Simulate {
         #[arg(default_value = ".")]
@@ -264,6 +273,7 @@ fn run(args: Args) -> Result<bool> {
         Command::Compare { folder, with, matches, write, within } => reality::run(&open(folder)?, with, matches, write, within),
         Command::Simulate { folder, seconds, breaks } => batch::simulate(&open(folder)?, seconds, &breaks),
         Command::Debug { folder, breaks, probe, simulate } => debug::run(&open(folder)?, &breaks, probe.as_deref(), simulate),
+        Command::Parts { path, csv } => batch::parts(path, csv),
         Command::World { folder, new } => world::run(&open(folder)?, new),
         Command::Test { folder, only, new } => trial::test(&open(folder)?, new, &only),
         Command::Tune { folder, goal, tries, values, write } => trial::tune(&open(folder)?, goal, tries, values, write),

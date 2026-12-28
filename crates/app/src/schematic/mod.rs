@@ -44,6 +44,9 @@ pub enum Happened {
     Changed,
     /// The user wants a file of this, under this name to start with.
     Export { name: &'static str, text: Cell<Option<gpui::Task<Option<String>>>> },
+    /// The user wants a folder with this for KiCad.
+    #[cfg(not(target_family = "wasm"))]
+    Kicad,
 }
 
 /// The line for adding parts by typing.
@@ -670,6 +673,11 @@ impl Schem {
     pub fn export_drawing(&mut self, dark: bool, cx: &mut Context<Self>) {
         let svg = solder_core::schematic::draw::svg(self.stage.ed.schematic(), self.stage.ed.sheet_index(), dark);
         cx.emit(Happened::Export { name: "schematic.svg", text: Cell::new(Some(gpui::Task::ready(Some(svg)))) });
+    }
+    /// What to buy, for a spreadsheet.
+    pub fn export_parts(&mut self, cx: &mut Context<Self>) {
+        let text = solder_core::shopping::spreadsheet(&solder_core::shopping::schematic(self.stage.ed.schematic()));
+        cx.emit(Happened::Export { name: "parts.csv", text: Cell::new(Some(gpui::Task::ready(Some(text)))) });
     }
     pub fn export_netlist(&mut self, cx: &mut Context<Self>) {
         let text = self.stage.ed.netlist().text.clone();

@@ -3,6 +3,7 @@
 use crate::batch::Interrupted;
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
+use solder_core::circuit::Circuit;
 use solder_core::pins::Severity;
 use solder_core::schematic::{self, LabelKind, Netlist, Schematic, examples};
 use solder_core::spice::measure::Measure;
@@ -25,6 +26,21 @@ pub enum Command {
     Import {
         file: PathBuf,
         /// The schematic to write [default: the same name with .schem]
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Write a schematic for KiCad 8 or later, into a new folder
+    Kicad {
+        file: PathBuf,
+        /// The folder to write [default: the name of the schematic with -kicad]
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Draw the circuit on the breadboard of a project as a schematic
+    Breadboard {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// The schematic to write [default: circuit.schem in the project]
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -96,6 +112,24 @@ pub fn run(command: Command) -> Result<bool> {
                 bail!("{} has no parts. A SPICE file has one part on each line, such as R1 in out 1k", file.display());
             }
             save(&i.schematic, &output.unwrap_or_else(|| file.with_extension("schem")))
+        }
+        Command::Kicad { file, output } => {
+            let Input::Drawing(s) = read(&file)? else { bail!("{} is SPICE code. `solder-cli spice import` makes a schematic from it", file.display()) };
+            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            let made = match output {
+                Some(to) => schematic::kicad::export_to(&s, &name, &to)?,
+                None => schematic::kicad::export(&s, &name, file.parent().unwrap_or(Path::new("")))?,
+            };
+            println!("Created {}", made.display());
+            Ok(true)
+        }
+        Command::Breadboard { folder, output } => {
+            let project = crate::batch::open(&folder)?;
+            let s = schematic::from_circuit(&Circuit::load(&project.root, project.board)?, project.board);
+            if s.sheets[0].is_empty() {
+                bail!("nothing is on the breadboard yet");
+            }
+            save(&s, &output.unwrap_or_else(|| project.root.join("circuit.schem")))
         }
         Command::Example { name: None, .. } => {
             for e in examples::EXAMPLES {

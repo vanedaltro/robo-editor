@@ -84,7 +84,7 @@ pub fn shapes(symbol: &Symbol, part: &Part) -> Vec<Shape> {
 }
 
 /// Where the name and the value of a part go: beside it, or above and below if a pin is in the way.
-fn captions(part: &Part, symbol: &Symbol) -> [(f32, f32, Side); 2] {
+pub(super) fn captions(part: &Part, symbol: &Symbol) -> [(f32, f32, Side); 2] {
     let (l, t, r, b) = symbol.turned_body(part);
     let (cx, cy) = ((l + r) / 2., (t + b) / 2.);
     if symbol.id.contains(':') || symbol.pins.len() > 5 {
