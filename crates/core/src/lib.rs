@@ -60,6 +60,7 @@ pub mod strip;
 pub mod syntax;
 pub mod telemetry;
 pub mod toolchain;
+pub mod rewind;
 pub mod trial;
 pub mod tune;
 pub mod world;

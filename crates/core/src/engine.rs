@@ -201,6 +201,8 @@ pub struct Frame {
     pub pins: BTreeMap<u8, Activity>,
     /// The robot in its world, if it has one. Engines leave it empty.
     pub place: Option<Arc<Placed>>,
+    /// The sketch's global variables, where the simulator can see them. Engines leave it empty.
+    pub values: Arc<Vec<(Arc<str>, f64)>>,
 }
 
 impl Frame {

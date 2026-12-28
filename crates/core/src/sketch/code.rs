@@ -374,6 +374,16 @@ pub struct Program {
     pub files: Vec<String>,
     /// Files from this number on are Solder's own.
     pub own: u16,
+    /// The global variables of the sketch that hold a number, in their order.
+    pub numbers: Vec<Number>,
+}
+
+/// A number that can be looked at from outside.
+pub struct Number {
+    pub name: std::sync::Arc<str>,
+    pub at: u32,
+    pub cell: super::types::Cell,
+    pub num: super::types::Num,
 }
 
 #[cfg(test)]

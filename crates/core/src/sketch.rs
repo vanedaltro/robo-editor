@@ -226,6 +226,21 @@ impl Vm {
         self.machine.advance(dt, sensed, bus)
     }
 
+    /// What the sketch's global variables hold now, by name.
+    pub fn numbers(&self) -> Vec<(std::sync::Arc<str>, f64)> {
+        use types::Num;
+        let m = &self.machine;
+        m.program.numbers.iter().map(|n| {
+            let v = m.mem.get(n.cell, n.at);
+            (n.name.clone(), match n.num {
+                Num::F32 => f64::from(f32::from_bits(v as u32)),
+                Num::F64 => f64::from_bits(v),
+                Num::S32 | Num::S64 => v as i64 as f64,
+                Num::U32 | Num::U64 => v as f64,
+            })
+        }).collect()
+    }
+
     /// Seconds that the chip still sleeps, once it has slept for a while.
     pub fn sleeps(&self) -> Option<f64> {
         self.machine.nap.as_ref().filter(|n| n.slept > 1.).and_then(|n| n.left())

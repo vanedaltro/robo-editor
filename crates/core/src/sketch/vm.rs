@@ -92,7 +92,7 @@ impl Task {
 }
 
 pub struct Machine {
-    program: Arc<Program>,
+    pub program: Arc<Program>,
     pub mem: Memory,
     pub hw: Hardware,
     /// The first is for the handlers of interrupts, the second for setup() and loop().
