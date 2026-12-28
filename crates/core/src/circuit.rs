@@ -54,6 +54,7 @@ pub enum Kind {
     OpAmp,
     Comparator,
     Timer,
+    Coil,
     LaserSensor,
     LcdI2c,
     Lcd,
@@ -157,6 +158,11 @@ const TARGET: &[Value] = &[
     Value { label: "Reflection", unit: "%", min: 3., max: 100., default: 88., live: true },
     Value { label: "Noise", unit: "%", min: 0., max: 300., default: 100., live: true },
 ];
+/// What a coil's data sheet says besides its inductance.
+const COIL: &[Value] = &[
+    Value { label: "Resistance", unit: "Ω", min: 0.01, max: 200., default: 0.2, live: true },
+    Value { label: "Most current", unit: "A", min: 0.02, max: 20., default: 1., live: true },
+];
 const TWO: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 4, 0)];
 const THREE: &[(&str, i32, i32)] = &[("1", 0, 0), ("2", 1, 0), ("3", 2, 0)];
 /// Boards of text displays with two rows, and with four.
@@ -179,6 +185,7 @@ pub static SPECS: &[Spec] = &[
     spec!(Resistor, "Resistor", "Basics", TWO, (0.7, -0.5, 3.3, 0.5), &[], v("Resistance", "Ω", 1., 1e6, 220., false)),
     spec!(Capacitor, "Capacitor", "Basics", &[("+", 0, 0), ("-", 1, 0)], (-0.6, -2.6, 1.6, -0.4), &[],
         v("Capacitance", "µF", 0.1, 4700., 470., false)),
+    spec!(Coil, "Coil", "Basics", TWO, (0.6, -0.8, 3.4, 0.6), &[], v("Inductance", "µH", 1., 1e5, 100., false)),
     spec!(Diode, "Diode", "Basics", &[("A", 0, 0), ("K", 4, 0)], (0.9, -0.5, 3.1, 0.5), &[
         m("1N4007", &[], Device::Diode { vf: 0.75 }),
         m("1N5819 Schottky", &[], Device::Diode { vf: 0.35 }),
@@ -366,6 +373,7 @@ impl Kind {
             Kind::LineArray => LINE_WIDTH,
             Kind::LaserSensor => TARGET,
             Kind::Generator => crate::generator::DIALS,
+            Kind::Coil => COIL,
             Kind::Battery => crate::power::DIALS,
             Kind::DcMotor => crate::motor::DIALS,
             Kind::EncoderMotor => crate::motor::ENCODER_DIALS,

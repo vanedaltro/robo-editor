@@ -157,6 +157,7 @@ fn real(f: &Flat, board: &Board, drawn: bool, notes: &mut Vec<String>) -> Found 
     match p.symbol.as_str() {
         "resistor" => made(new(Kind::Resistor), &["1", "2"], number, notes),
         "capacitor" | "polarized" => made(new(Kind::Capacitor), &["+", "-"], number.map(|v| v * 1e6), notes),
+        "inductor" => made(new(Kind::Coil), &["1", "2"], number.map(|v| v * 1e6), notes),
         "potentiometer" => {
             if number.is_none_or(|v| (v / 10e3 - 1.).abs() > 0.01) {
                 notes.push(format!("{name} has 10 kΩ here instead of {}", p.value));
@@ -351,7 +352,7 @@ fn is_leg(pin: &str, leg: &str) -> bool {
 /// Whether it stands in the holes. The others lie beside the breadboard, with wires to them.
 fn plugs(kind: Kind) -> bool {
     use Kind::*;
-    matches!(kind, Resistor | Capacitor | Diode | Led | Buzzer | Button | Potentiometer | LightSensor | Npn | Pnp | NMosfet | PMosfet | NJfet | PJfet | Regulator | MotorDriver | StepperDriver | Gates | ShiftRegister | OpAmp | Comparator | Timer)
+    matches!(kind, Resistor | Coil | Capacitor | Diode | Led | Buzzer | Button | Potentiometer | LightSensor | Npn | Pnp | NMosfet | PMosfet | NJfet | PJfet | Regulator | MotorDriver | StepperDriver | Gates | ShiftRegister | OpAmp | Comparator | Timer)
 }
 
 /// Holes that are joined inside a breadboard: which board, which column or none for a rail,
@@ -901,19 +902,19 @@ mod tests {
     #[test]
     fn what_is_different_is_said() {
         let board = by_id("esp32-devkit-v1").unwrap();
-        let s = import("Many\nV1 in 0 3.3\nVS sig 0 SIN(1 0.5 2k)\nR1 in out 10meg\nC1 out 0 10n\nL1 out x 1m\nQ1 x sig 0 2N3904\nVM x y 0\nR2 y in 1k\n.model 2N3904 NPN\n.end\n").schematic;
+        let s = import("Many\nV1 in 0 3.3\nVS sig 0 SIN(1 0.5 2k)\nR1 in out 10meg\nC1 out 0 10n\nI1 out x 1m\nQ1 x sig 0 2N3904\nVM x y 0\nR2 y in 1k\n.model 2N3904 NPN\n.end\n").schematic;
         let b = build(&s, board);
         let all = b.notes.join("\n");
-        for part in ["V1 is the 3V3 pin of the ESP32", "R1 has 1 MΩ here instead of 10 MΩ", "C1 has 100 nF here instead of 10 nF", "L1 is left out", "Q1 is a 2N2222 here"] {
+        for part in ["V1 is the 3V3 pin of the ESP32", "R1 has 1 MΩ here instead of 10 MΩ", "C1 has 100 nF here instead of 10 nF", "I1 is left out", "Q1 is a 2N2222 here"] {
             assert!(all.contains(part), "{part} is not in\n{all}");
         }
-        assert!(!b.parts.iter().any(|p| p.0 == "L1" || p.0 == "V1" || p.0 == "VM"));
+        assert!(!b.parts.iter().any(|p| p.0 == "I1" || p.0 == "V1" || p.0 == "VM"));
         // The meter is no more than a wire.
         let (nets, c) = (b.circuit.nets(board), &b.circuit);
         let leg = |name: &str, leg: &str| { let p = c.part(b.parts.iter().find(|p| p.0 == name).unwrap().1).unwrap(); nets.of(p.id, p.terminal(leg, board).unwrap()) };
         assert_eq!(leg("Q1", "C"), leg("R2", "1"));
-        let empty = to_circuit(&import("Only a coil\nL1 a 0 1m\n.end\n").schematic, board).unwrap_err();
-        assert!(empty.to_string().contains("L1 is left out"), "{empty}");
+        let empty = to_circuit(&import("Only a source\nI1 a 0 1m\n.end\n").schematic, board).unwrap_err();
+        assert!(empty.to_string().contains("I1 is left out"), "{empty}");
     }
 
     /// Four op-amps take two chips, a 555 finds its legs, and all of it comes back.
@@ -946,7 +947,7 @@ mod tests {
         assert_eq!(kicad::tests::joined(&from_circuit(&b.circuit, board)).len(), kicad::tests::joined(&drawn).len());
         assert!(b.parts.iter().filter(|p| p.1 == ids[0]).map(|p| p.0.clone()).eq([format!("U{}A", ids[0]), format!("U{}B", ids[0])]));
         // The examples of the schematic editor, on the breadboard.
-        for (slug, kind) in [("active-filter", Kind::OpAmp), ("timer-555", Kind::Timer)] {
+        for (slug, kind) in [("active-filter", Kind::OpAmp), ("timer-555", Kind::Timer), ("buck-converter", Kind::Coil)] {
             let b = build(&(examples::EXAMPLES.iter().find(|e| e.slug == slug).unwrap().build)(), board);
             assert!(b.circuit.parts.iter().any(|p| p.kind == kind), "{slug}: {:?}", b.notes);
             assert!(!b.notes.iter().any(|n| n.starts_with("U1 is left out")), "{:?}", b.notes);

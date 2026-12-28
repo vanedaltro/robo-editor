@@ -271,6 +271,16 @@ You are told about a missing supply, an overloaded output, more than 3.3 V on a 
 
 Not simulated: how fast an op-amp can be, its small input errors, and noise. Draw it [as a schematic](#as-a-schematic) to see its bandwidth with ngspice.
 
+### Coils and switching converters
+
+A **coil** is under Basics, newer than Solder 0.7.0. Set its inductance, its resistance and the most current that it is made for.
+
+- **Converters work:** switch a MOSFET with PWM at 20 to 100 kHz, add a diode, a coil and a capacitor, and you get a higher or lower voltage. Close the loop in your sketch with `analogRead`. Solder follows one period in detail and works out how the others add up, so this does not make the simulation slow.
+- **Without a diode**, the coil makes a high voltage when its current is cut off. You are told, before it destroys a real transistor.
+- **Too much current** gets a warning. A real coil saturates there.
+
+The scope shows the volts at the switch. At more than a few kilohertz of PWM, it leaves out how the current and the capacitor's voltage ripple. Not simulated: losses in the core, how long a transistor takes to switch, and coils that share a core.
+
 ### Batteries and sleep
 
 How long does your robot run on its battery? Set the battery's **Capacity** in mAh, and while you simulate, Solder shows its current and how long it lasts. It counts with the average current since the start, so let the program go through everything it does once.
@@ -461,9 +471,9 @@ solder-cli spice build amp.kicad_sch robot    # from KiCad, for the project in t
 
 - Parts that share a connection share a row of holes where they can. The rails carry ground and the supply that is used most.
 - At the end, Solder compares every connection with the drawing.
-- Resistors, capacitors, diodes, LEDs, transistors, potentiometers, switches, batteries, op-amps, comparators, the 555, sine and pulse sources find their real part. Two op-amps with the same supply share a chip. So do the modules in a drawing of the breadboard, and boxes with the same pins as a module that Solder has.
+- Resistors, capacitors, coils, diodes, LEDs, transistors, potentiometers, switches, batteries, op-amps, comparators, the 555, sine and pulse sources find their real part. Two op-amps with the same supply share a chip. So do the modules in a drawing of the breadboard, and boxes with the same pins as a module that Solder has.
 - **The ESP32:** a net that is called after a pin, such as `GPIO4`, goes to that pin. Without an ESP32 in the drawing, a source of 3.3 V or 5 V to ground becomes its supply pin. Mind how much current that pin can give.
-- **What is different is said:** another transistor of the same kind, a value outside the range of the simulated part, or a part that the breadboard does not have yet, such as a coil. Those are left out.
+- **What is different is said:** another transistor of the same kind, a value outside the range of the simulated part, or a part that the breadboard does not have, such as a transformer. Those are left out.
 
 Part numbers stay where they can: `R2` becomes `resistor2`. Then [build it for real](#build-it-for-real), one wire at a time.
 

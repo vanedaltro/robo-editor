@@ -380,7 +380,7 @@ impl Engine for World {
         if self.states.values().any(|s| s.rpm.abs() > 0.5) || self.circuit.parts.iter().any(|p| p.kind == Kind::Generator) {
             return false;
         }
-        if !self.analog.is_empty() && self.circuit.parts.iter().any(|p| p.kind == Kind::Capacitor) {
+        if self.coils.values().any(|a| a.abs() > 1e-6) || !self.analog.is_empty() && self.circuit.parts.iter().any(|p| p.kind == Kind::Capacitor) {
             return false;
         }
         for (id, (used, time)) in &mut self.used {
@@ -462,6 +462,11 @@ pub struct World {
     nodes: usize,
     guess: Vec<f64>,
     states: HashMap<u32, PartState>,
+    /// Amps in each coil, from its first leg to its second.
+    coils: HashMap<u32, f64>,
+    /// While a period of PWM is solved: the most amps in each coil and volts across it.
+    peaks: HashMap<u32, (f64, f64)>,
+    lap: Lap,
     /// Volts of each capacitor: the part, and which of its own elements it is.
     capacitors: HashMap<(u32, usize), f64>,
     /// Winding current at this point of the PWM period.
@@ -490,13 +495,16 @@ pub struct World {
     senses: HashMap<u32, Sense>,
     /// How each brushed motor is built.
     motors: HashMap<u32, Brushed>,
+    /// Whether the last solution had no semiconductors in it.
+    linear: bool,
     /// Batteries with the charge they have left, and motors that something holds.
     weak: HashMap<u32, f64>,
     stuck: std::collections::HashSet<u32>,
     probes: Vec<End>,
     /// Capacitor volts and winding amps as `trace` left them. It follows every
     /// edge, so between them its values swing around those of `step`.
-    fine: Option<(HashMap<(u32, usize), f64>, HashMap<u32, f64>)>,
+    #[allow(clippy::type_complexity)]
+    fine: Option<(HashMap<(u32, usize), f64>, HashMap<u32, f64>, HashMap<u32, f64>)>,
     logic: Logic,
     analog: Analog,
     /// As `trace` left them.
@@ -538,6 +546,9 @@ pub struct World {
 struct Stride {
     /// While such small steps are made. Capacitors then remember their current as well.
     fine: bool,
+    /// While periods of PWM are followed. Solutions are then for the middle of each piece, so
+    /// that a current that ripples loses no energy by the way it is calculated.
+    middle: bool,
     /// Seconds of the next step, as far as is known.
     next: f64,
     /// An output jumps within so many seconds from here.
@@ -546,8 +557,25 @@ struct Stride {
     since: f64,
     /// How often the circuit may still be solved in this step.
     left: usize,
+    /// Volts across what is a coil in each coil, for the same purpose. Only without semiconductors.
+    volts: HashMap<u32, f64>,
     /// Amps into each capacitor. Without one, its next step only looks at the end.
     amps: HashMap<u32, f64>,
+}
+
+/// Something that goes on from one period of PWM into the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Store {
+    Coil(u32),
+    Capacitor(u32),
+    Winding(u32),
+}
+
+/// How the end of a period depends on its start, kept because it changes slowly.
+#[derive(Clone, Debug, Default)]
+struct Lap {
+    stores: Vec<Store>,
+    slopes: Vec<f64>,
 }
 
 /// The weight of the end of a small step against its start. A half would be most exact, and
@@ -573,6 +601,9 @@ impl World {
             nodes: 0,
             guess: Vec::new(),
             states: HashMap::new(),
+            coils: HashMap::new(),
+            peaks: HashMap::new(),
+            lap: Lap::default(),
             capacitors: HashMap::new(),
             windings: HashMap::new(),
             tracing: false,
@@ -590,6 +621,7 @@ impl World {
             shafts: HashMap::new(),
             senses: HashMap::new(),
             motors: HashMap::new(),
+            linear: false,
             weak: HashMap::new(),
             stuck: Default::default(),
             probes: Vec::new(),
@@ -668,6 +700,9 @@ impl World {
             self.fed = if feed == Feed::V3 { 3.3 } else { 5. };
         }
         self.used.retain(|id, _| circuit.part(*id).is_some());
+        self.coils.retain(|id, _| circuit.part(*id).is_some());
+        circuit.parts.iter().filter(|p| p.kind == Kind::Coil).for_each(|p| { self.coils.entry(p.id).or_insert(0.); });
+        self.lap = Lap::default();
         self.guess = Vec::new();
         self.states.retain(|id, _| circuit.part(*id).is_some());
         self.shown.retain(|id, _| circuit.part(*id).is_some());
@@ -974,6 +1009,10 @@ impl World {
                 (Kind::LightSensor, _) => {
                     els.push(El::Resistor(n("1"), n("2"), 1e6 * (5e-4f64).powf((p.value / 100.).clamp(0., 1.))));
                 }
+                (Kind::Coil, _) => {
+                    let (volts, ohms) = self.coil(p, h.unwrap_or(dt));
+                    els.push(El::Supply(n("1"), n("2"), volts, ohms));
+                }
                 (Kind::Capacitor, _) if self.stride.fine => {
                     let (volts, ohms) = self.companion(p, dt);
                     els.push(El::Supply(n("+"), n("-"), volts, ohms));
@@ -1248,7 +1287,7 @@ impl World {
             (self.fine, self.traced_analog) = (None, None);
             return seen;
         }
-        let moving = |p: &Part| matches!(p.kind, Kind::Capacitor | Kind::DcMotor | Kind::EncoderMotor) || matches!(p.kind, Kind::Own(own) if own.has_capacitor());
+        let moving = |p: &Part| matches!(p.kind, Kind::Capacitor | Kind::Coil | Kind::DcMotor | Kind::EncoderMotor) || matches!(p.kind, Kind::Own(own) if own.has_capacitor());
         // The sketch lives one step behind the circuit, and so does what it reports.
         if !(dt * 0.5..=dt * 8.).contains(&(self.behind - dt)) {
             self.behind = 2. * dt;
@@ -1262,8 +1301,8 @@ impl World {
         let most = if linear(&self.elements(dt, Some(dt)).0) { 400. } else { 60. } * (dt / 0.01).max(0.3);
         let (fine, sharp) = (moving && edges as f64 <= most, edges as f64 <= most / 3.);
         if fine {
-            let (c, w) = self.fine.take().unwrap_or_else(|| (self.capacitors.clone(), self.windings.clone()));
-            self.fine = Some((std::mem::replace(&mut self.capacitors, c), std::mem::replace(&mut self.windings, w)));
+            let (c, w, l) = self.fine.take().unwrap_or_else(|| (self.capacitors.clone(), self.windings.clone(), self.coils.clone()));
+            self.fine = Some((std::mem::replace(&mut self.capacitors, c), std::mem::replace(&mut self.windings, w), std::mem::replace(&mut self.coils, l)));
         } else {
             self.fine = None;
         }
@@ -1351,7 +1390,8 @@ impl World {
         self.tracing = false;
         self.traced = Some(std::mem::replace(&mut self.logic, now));
         self.traced_analog = Some(std::mem::replace(&mut self.analog, outs));
-        if let Some((c, w)) = &mut self.fine {
+        if let Some((c, w, l)) = &mut self.fine {
+            std::mem::swap(&mut self.coils, l);
             std::mem::swap(&mut self.capacitors, c);
             std::mem::swap(&mut self.windings, w);
         }
@@ -1381,6 +1421,15 @@ impl World {
                 Kind::Capacitor => {
                     let charge = across("+", "-");
                     self.capacitors.insert((p.id, 0), charge);
+                    continue;
+                }
+                Kind::Coil => {
+                    let (volts, ohms) = self.coil(p, h);
+                    let across = across("1", "2");
+                    let amps = self.ends_with(p, (across - volts) / ohms);
+                    self.coils.insert(p.id, amps);
+                    let peak = self.peaks.entry(p.id).or_default();
+                    *peak = (peak.0.max(amps.abs()), peak.1.max(across.abs()));
                     continue;
                 }
                 Kind::DcMotor => across("+", "-"),
@@ -1413,12 +1462,20 @@ impl World {
     pub fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
         let mut ends = self.pieces(0., dt);
         self.recorded = None;
-        let fine = !self.analog.is_empty() && (!ends.is_empty() || self.circuit.parts.iter().any(|p| p.kind == Kind::Capacitor));
+        self.peaks.clear();
+        // PWM into a coil is followed by its periods.
+        let switched = !self.coils.is_empty() && pins.values().any(|p| matches!(p, Pin::Drive { duty, .. } if (0.002..0.998).contains(duty)));
+        let fine = !switched && (!self.coils.is_empty() || !self.analog.is_empty() && (!ends.is_empty() || self.circuit.parts.iter().any(|p| p.kind == Kind::Capacitor)));
         if fine {
             if ends.is_empty() {
                 ends.push(dt);
             }
             (self.stride.fine, self.stride.left) = (true, SOLUTIONS);
+        } else {
+            self.stride.next = 0.;
+            (self.stride.due, self.stride.since) = (None, 0.);
+            self.stride.amps.clear();
+            self.stride.volts.clear();
         }
         let mut seen: Vec<Reading> = Vec::new();
         if ends.is_empty() {
@@ -1443,6 +1500,20 @@ impl World {
             let before = if fine { self.charges(end - start) } else { Vec::new() };
             let (frame, sensed) = self.advance_all(pins, end - start);
             if fine {
+                let straight = self.linear;
+                for p in self.circuit.parts.iter().filter(|p| p.kind == Kind::Coil) {
+                    let (volts, ohms) = self.coil(p, end - start);
+                    let across = volt(&self.guess, self.n(p, "1")) - volt(&self.guess, self.n(p, "2"));
+                    let amps = (across - volts) / ohms;
+                    let peak = self.peaks.entry(p.id).or_default();
+                    *peak = (peak.0.max(amps.abs()), peak.1.max(across.abs()));
+                    self.coils.insert(p.id, amps);
+                    if straight {
+                        self.stride.volts.insert(p.id, across - Self::winding(p) * amps);
+                    } else {
+                        self.stride.volts.clear();
+                    }
+                }
                 self.stride.amps = before.into_iter().map(|(id, volts, ohms)| (id, (self.capacitors.get(&(id, 0)).copied().unwrap_or(0.) - volts) / ohms)).collect();
                 self.stride.since += end - start;
                 if !self.probes.is_empty() {
@@ -1480,7 +1551,7 @@ impl World {
             self.stride.fine = false;
             self.recorded = Some(seen).filter(|s| !s.is_empty());
             if self.stride.left == 0 {
-                let part = self.circuit.parts.iter().find(|p| matches!(p.device(), Device::Analog(_))).map_or(0, |p| p.id);
+                let part = self.circuit.parts.iter().find(|p| p.kind == Kind::Coil || matches!(p.device(), Device::Analog(_))).map_or(0, |p| p.id);
                 alerts.push((part, "This circuit switches faster than the simulation can follow, so its times are not right.".into()));
             }
         }
@@ -1515,6 +1586,122 @@ impl World {
         (frame, sensed)
     }
 
+    fn winding(p: &Part) -> f64 {
+        p.dials().first().map_or(0.2, |d| d.1)
+    }
+
+    /// A coil for a step of `h`, as volts behind ohms.
+    fn coil(&self, p: &Part, h: f64) -> (f64, f64) {
+        let (stiff, amps, ohms) = (p.value * 1e-6 / h.max(1e-10), self.coils.get(&p.id).copied().unwrap_or(0.), Self::winding(p));
+        match self.stride.volts.get(&p.id).filter(|_| self.stride.fine) {
+            Some(volts) => (-(amps * stiff / END + (1. - END) / END * volts), stiff / END + ohms),
+            None if self.stride.middle => (-amps * 2. * stiff, 2. * stiff + ohms),
+            None => (-amps * stiff, stiff + ohms),
+        }
+    }
+
+    /// The amps that a coil ends with, from those that the solution has for it.
+    fn ends_with(&self, p: &Part, solved: f64) -> f64 {
+        let from = self.coils.get(&p.id).copied().unwrap_or(0.);
+        let end = 2. * solved - from;
+        if !self.stride.middle {
+            solved
+        } else if end * from < 0. && (solved * from > 0. || solved.abs() < 0.02 * from.abs()) {
+            // A diode stops it at zero.
+            0.
+        } else {
+            end
+        }
+    }
+
+    fn stored(&self, s: Store) -> f64 {
+        match s {
+            Store::Coil(id) => self.coils.get(&id),
+            Store::Capacitor(id) => self.capacitors.get(&(id, 0)),
+            Store::Winding(id) => self.windings.get(&id),
+        }.copied().unwrap_or(0.)
+    }
+
+    fn store(&mut self, all: &[Store], x: &[f64]) {
+        for (s, x) in all.iter().zip(x) {
+            match *s {
+                Store::Coil(id) => self.coils.insert(id, *x),
+                Store::Capacitor(id) => self.capacitors.insert((id, 0), *x),
+                Store::Winding(id) => self.windings.insert(id, *x),
+            };
+        }
+    }
+
+    /// One period of `t` seconds from `x`. Returns what is stored at its end.
+    fn period(&mut self, pins: &BTreeMap<u8, Pin>, cuts: &[f64], t: f64, all: &[Store], x: &[f64]) -> Vec<f64> {
+        self.store(all, x);
+        for w in cuts.windows(2) {
+            let h = (w[1] - w[0]) * t;
+            let guess = std::mem::take(&mut self.guess);
+            let s = self.solve(pins, h, Some(h), (w[0] + w[1]) / 2., &guess).1;
+            self.settle(&s.v, h);
+            self.guess = s.v;
+        }
+        all.iter().map(|s| self.stored(*s)).collect()
+    }
+
+    /// Finds what coils and capacitors hold `dt` seconds from now, when a period of PWM is much
+    /// shorter than that. What one period adds is what each of them adds, so this is the
+    /// solution of `x = now + dt / t * (end of a period from x - x)`.
+    fn envelope(&mut self, pins: &BTreeMap<u8, Pin>, cuts: &[f64], t: f64, dt: f64) -> (Vec<Store>, Vec<f64>) {
+        let all: Vec<Store> = self.circuit.parts.iter().filter_map(|p| match p.kind {
+            Kind::Coil => Some(Store::Coil(p.id)),
+            Kind::Capacitor => Some(Store::Capacitor(p.id)),
+            _ if motor::is_dc(p.kind) => Some(Store::Winding(p.id)),
+            _ => None,
+        }).collect();
+        let (n, periods) = (all.len(), (dt / t).max(1.));
+        let old: Vec<f64> = all.iter().map(|s| self.stored(*s)).collect();
+        let (logic, analog) = (self.logic.clone(), self.analog.clone());
+        let mut x = old.clone();
+        let mut lap = std::mem::take(&mut self.lap);
+        let mut fresh = lap.stores != all;
+        let mut last = f64::MAX;
+        for _ in 0..12 {
+            let end = self.period(pins, cuts, t, &all, &x);
+            let miss: Vec<f64> = (0..n).map(|i| x[i] - old[i] - periods * (end[i] - x[i])).collect();
+            if fresh {
+                lap = Lap { stores: all.clone(), slopes: vec![0.; n * n] };
+                for k in 0..n {
+                    let mut y = x.clone();
+                    let step = (x[k].abs() * 1e-3).max(1e-3);
+                    y[k] += step;
+                    let other = self.period(pins, cuts, t, &all, &y);
+                    (0..n).for_each(|i| lap.slopes[i * n + k] = (other[i] - end[i]) / step);
+                }
+            }
+            let mut s = System::new(n);
+            for i in 0..n {
+                for k in 0..n {
+                    s.g[i * n + k] = f64::from(u8::from(i == k)) * (1. + periods) - periods * lap.slopes[i * n + k];
+                }
+                s.i[i] = -miss[i];
+            }
+            if !s.solve() {
+                break;
+            }
+            // No more than a few volts or amps at once, because a diode bends everything.
+            let far = s.i.iter().map(|d| d.abs()).fold(0., f64::max);
+            let share = if far > 5. { 5. / far } else { 1. };
+            x.iter_mut().zip(&s.i).for_each(|(x, d)| *x += d * share);
+            if far < 2e-4 {
+                break;
+            }
+            // The slopes are from another place if they do not lead there quickly.
+            fresh = far > last * 0.2 || last == f64::MAX && far > 0.05;
+            last = far;
+        }
+        self.lap = lap;
+        (self.logic, self.analog) = (logic, analog);
+        self.store(&all, &x);
+        (all, x)
+    }
+
     /// A capacitor in small steps, as volts behind ohms.
     fn companion(&self, p: &Part, h: f64) -> (f64, f64) {
         let (farad, volts) = (p.value * 1e-6, self.capacitors.get(&(p.id, 0)).copied().unwrap_or(0.));
@@ -1536,6 +1723,7 @@ impl World {
             // The current after the jump has nothing to do with the one before.
             self.stride.since = 0.;
             self.stride.amps.clear();
+            self.stride.volts.clear();
             return if due >= room - 1e-10 { to } else { start + due };
         }
         // Rather wrong than slow.
@@ -1555,7 +1743,13 @@ impl World {
                 let old = self.capacitors.get(&(p.id, 0)).copied().unwrap_or(0.);
                 (volt(&v, self.n(p, "+")) - volt(&v, self.n(p, "-")) - old).abs()
             }).fold(0., f64::max);
-            (jumps, moved / scale / 0.08)
+            // The amps that a coil takes make sense against those it had or gets, down to a milliamp.
+            let turned = self.circuit.parts.iter().filter(|p| p.kind == Kind::Coil).map(|p| {
+                let (volts, ohms) = self.coil(p, h);
+                let (old, new) = (self.coils.get(&p.id).copied().unwrap_or(0.), (volt(&v, self.n(p, "1")) - volt(&v, self.n(p, "2")) - volts) / ohms);
+                (new - old).abs() / old.abs().max(new.abs()).max(1e-3)
+            }).fold(0., f64::max);
+            (jumps, (moved / scale / 0.08).max(turned / 0.15))
         };
         let mut h = if next > 0. { next.max(SMALLEST).min(room) } else { room };
         loop {
@@ -1579,6 +1773,7 @@ impl World {
                 if from == 0. {
                     self.stride.since = 0.;
                     self.stride.amps.clear();
+                    self.stride.volts.clear();
                     return if until >= room - 1e-10 { to } else { start + until };
                 }
                 self.stride.due = Some(until - from);
@@ -1612,13 +1807,14 @@ impl World {
             Pin::Drive { duty, hz } if (0.002..0.998).contains(duty) => Some(*hz),
             _ => None,
         });
-        let period = hz.reduce(f64::max).filter(|_| self.has_motor).map(|hz| 1. / hz.max(1.));
+        let period = hz.reduce(f64::max).filter(|_| self.has_motor || !self.coils.is_empty()).map(|hz| 1. / hz.max(1.));
+        let swings = period.filter(|_| !self.coils.is_empty());
         if let Some(t) = period {
             // Behind a single switch the current may stop at any moment, which needs a closer look.
             let widest = self.circuit.parts.iter().filter(|p| motor::is_dc(p.kind) && !self.bridged(p)).map(|p| {
                 let m = self.motors.get(&p.id).copied().unwrap_or_default();
                 (0.2 * m.henry / m.ohms / t).clamp(0.08, 0.34)
-            }).fold(0.34, f64::min);
+            }).fold(if swings.is_some() { 0.08 } else { 0.34 }, f64::min);
             let long: Vec<(f64, f64)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
             for (a, b) in long {
                 let parts = ((b - a) / widest).ceil() as i32;
@@ -1627,6 +1823,13 @@ impl World {
             cuts.sort_by(f64::total_cmp);
         }
 
+        let held = swings.map(|t| {
+            (self.stride.fine, self.stride.middle) = (true, true);
+            let held = self.envelope(pins, &cuts, t, dt);
+            self.peaks.clear();
+            held
+        });
+
         let mut average = Vec::new();
         let mut amps: HashMap<u32, f64> = HashMap::new();
         let mut pin_amps: BTreeMap<u8, f64> = BTreeMap::new();
@@ -1634,7 +1837,7 @@ impl World {
         let (mut given, inner) = (0., self.board_supply().0);
         let (mut settled, mut restless) = (true, None);
         // A tick spans many periods, so only the steady one matters. Repeating finds it.
-        for _ in 0..if period.is_some() { 3 } else { 1 } {
+        for _ in 0..if period.is_some() && swings.is_none() { 3 } else { 1 } {
             let first = self.windings.clone();
             (average, amps, pin_amps, rail_amps, given) = (Vec::new(), HashMap::new(), BTreeMap::new(), 0., 0.);
             self.logic.unload();
@@ -1643,7 +1846,8 @@ impl World {
                 let (span, middle) = (w[1] - w[0], (w[0] + w[1]) / 2.);
                 let h = period.map(|t| t * span);
                 let guess = std::mem::take(&mut self.guess);
-                let (els, s) = self.solve(pins, dt, h, middle, &guess);
+                let (els, s) = self.solve(pins, h.filter(|_| swings.is_some()).unwrap_or(dt), h, middle, &guess);
+                self.linear = linear(&els);
                 average.resize(s.v.len(), 0.);
                 settled &= s.settled;
                 self.logic.weigh(&s.v, span);
@@ -1675,6 +1879,10 @@ impl World {
                     let i = match (p.kind, p.device()) {
                         (Kind::Led, Device::Led { vf, .. }) => {
                             junction(across("A", "K"), 0.01 / (vf / (2. * VT)).exp(), 2. * VT).0
+                        }
+                        (Kind::Coil, _) => {
+                            let (volts, ohms) = self.coil(p, h.unwrap_or(dt));
+                            (across("1", "2") - volts) / ohms
                         }
                         (Kind::DcMotor, _) => (across("+", "-") - back) / ohms,
                         (Kind::EncoderMotor, _) => (across("M+", "M-") - back) / ohms,
@@ -1710,18 +1918,21 @@ impl World {
                         (Kind::Npn | Kind::Pnp, _) => collector_amps(&els, &s.v, self.n(p, "C")),
                         _ => 0.,
                     };
-                    if matches!(p.kind, Kind::DcMotor | Kind::EncoderMotor) {
+                    if matches!(p.kind, Kind::DcMotor | Kind::EncoderMotor) && swings.is_none() {
                         let from = self.windings.get(&p.id).copied().unwrap_or(0.);
                         let end = h.map_or(i, |h| self.wound(p, from, i, h));
                         self.windings.insert(p.id, end);
                     }
                     *amps.entry(p.id).or_default() += i * span;
                 }
+                if let Some(t) = swings {
+                    self.settle(&s.v, t * span);
+                }
                 self.guess = s.v;
             }
             // Between periods the current closes in on its steady value by a known
             // factor, so jump there. A current that stopped within the period is steady.
-            if let Some(t) = period {
+            if let Some(t) = period.filter(|_| swings.is_none()) {
                 for (id, end) in &mut self.windings {
                     let m = self.motors.get(id).copied().unwrap_or_default();
                     let step = 1. - lag(&m, t).1;
@@ -1782,6 +1993,10 @@ impl World {
             self.advance(p, pins, &average, amps.get(&p.id).copied().unwrap_or(0.), dt, &mut frame, &mut sensed);
         }
         self.circuit.parts = parts;
+        if let Some((all, x)) = held {
+            (self.stride.fine, self.stride.middle) = (false, false);
+            self.store(&all, &x);
+        }
         let takes = self.board_supply().1 + rail_amps.max(0.);
         let level = match self.sleep { Sleep::Awake => 1., Sleep::Light => 0.5, Sleep::Deep => 0. };
         if board_id > 0 {
@@ -1865,6 +2080,16 @@ impl World {
                 self.capacitors.insert((p.id, 0), across);
             }
             Kind::Generator => s.volts = across(self, "OUT", "GND") as f32,
+            Kind::Coil => {
+                s.volts = across(self, "1", "2") as f32;
+                let (most, volts) = self.peaks.get(&p.id).copied().unwrap_or_default();
+                let limit = p.dials().get(1).map_or(1., |d| d.1);
+                if volts > 60. {
+                    frame.alerts.push((p.id, format!("This coil makes {} V when its current is cut off, which destroys the part that switches it. Put a diode across the coil, or to where the current can go on.", if volts > 1000. { "over 1000".into() } else { format!("{volts:.0}") })));
+                } else if most > limit {
+                    frame.alerts.push((p.id, format!("This coil gets up to {most:.2} A and is made for {limit} A. A real one saturates there, and the current runs away.")));
+                }
+            }
             Kind::Battery => {
                 s.volts = across(self, "+", "-") as f32;
                 let used = self.used.entry(p.id).or_default();
@@ -2526,6 +2751,88 @@ mod tests {
             out.push(f.gpio[&34] > 1.5);
         }
         assert_eq!(out, [true, true, true, false, false, false, true]);
+    }
+
+    /// The usual ways to change a voltage with a coil, switched at 50 kHz.
+    #[test]
+    fn converters_with_coils_give_the_volts_of_their_formulas() {
+        // Up from 5 V, and down from 12 V with a load that hangs from the supply, so that the
+        // switch is at ground in both.
+        for (up, supply, duty, ohms, henry, want) in [(true, 5., 0.5, 100., 220., 9.6), (true, 5., 0.65, 200., 220., 13.8), (false, 12., 0.4, 20., 220., 4.6), (false, 12., 0.7, 20., 220., 8.3)] {
+            let mut t = Bench::new();
+            let (v, l, q, d, c, r) = (t.add(Kind::Battery, 0, supply), t.add(Kind::Coil, 0, henry), t.add(Kind::NMosfet, 0, 0.), t.add(Kind::Diode, 1, 0.), t.add(Kind::Capacitor, 0, 100.), t.add(Kind::Resistor, 0, ohms));
+            t.wire((v, "-"), (t.esp, "GND"));
+            t.wire((q, "G"), (t.esp, "GPIO25"));
+            t.wire((q, "S"), (t.esp, "GND"));
+            if up {
+                for (a, b) in [((v, "+"), (l, "1")), ((l, "2"), (q, "D")), ((d, "A"), (q, "D")), ((d, "K"), (c, "+")), ((c, "-"), (t.esp, "GND")), ((r, "1"), (c, "+")), ((r, "2"), (t.esp, "GND"))] {
+                    t.wire(a, b);
+                }
+            } else {
+                for (a, b) in [((v, "+"), (c, "+")), ((c, "-"), (l, "1")), ((l, "2"), (q, "D")), ((d, "A"), (q, "D")), ((d, "K"), (v, "+")), ((r, "1"), (c, "+")), ((r, "2"), (c, "-"))] {
+                    t.wire(a, b);
+                }
+            }
+            t.c.part_mut(l).unwrap().set_dial(1, 5.);
+            t.pins.insert(25, Pin::Drive { duty, hz: 50_000. });
+            let began = std::time::Instant::now();
+            let f = t.run(0.5);
+            let volts = f64::from(f.parts[&c].volts);
+            assert!((volts / want - 1.).abs() < 0.04, "{up} {duty}: {volts} V and not {want}, {:?}, {:?}", f.parts[&l], f.alerts);
+            // What goes in comes out, but for the losses.
+            let share = f64::from(f.parts[&c].volts).powi(2) / ohms / (supply * f64::from(f.parts[&v].amps));
+            assert!((0.88..0.99).contains(&share), "{up} {duty}: {share}");
+            assert!(f.alerts.iter().all(|a| a.0 == r), "{:?}", f.alerts);
+            println!("{up} {duty}: {volts:.2} V, {share:.3}, {:?} for 50 steps", began.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_coil_without_a_diode_is_dangerous() {
+        for diode in [false, true] {
+            let mut t = Bench::new();
+            let (l, q, d) = (t.add(Kind::Coil, 0, 1e4), t.add(Kind::NMosfet, 0, 0.), t.add(Kind::Diode, 0, 0.));
+            let r = t.add(Kind::Resistor, 0, 50.);
+            for (a, b) in [((r, "1"), (t.esp, "5V")), ((r, "2"), (l, "1")), ((l, "2"), (q, "D")), ((q, "S"), (t.esp, "GND")), ((q, "G"), (t.esp, "GPIO25"))] {
+                t.wire(a, b);
+            }
+            if diode {
+                t.wire((d, "A"), (q, "D"));
+                t.wire((d, "K"), (t.esp, "5V"));
+            }
+            let mut w = World::new(t.c.clone(), t.b);
+            t.pins.insert(25, HIGH);
+            let on = (0..5).map(|_| w.step(&t.pins, 0.01).0).last().unwrap();
+            assert!((on.parts[&l].amps - 0.0995).abs() < 0.003, "{:?}", on.parts[&l]);
+            assert!(on.alerts.is_empty(), "{:?}", on.alerts);
+            t.pins.insert(25, LOW);
+            let off: Vec<Frame> = (0..5).map(|_| w.step(&t.pins, 0.01).0).collect();
+            assert_eq!(off.iter().any(|f| f.alerts.iter().any(|a| a.1.contains("current is cut off"))), !diode, "{:?}", off[0].alerts);
+            assert!(off[4].parts[&l].amps.abs() < 1e-3);
+        }
+    }
+
+    /// A coil and a capacitor swing at their own frequency, as the scope shows.
+    #[test]
+    fn a_coil_and_a_capacitor_swing() {
+        let mut t = Bench::new();
+        let (l, c, r) = (t.add(Kind::Coil, 0, 1e4), t.add(Kind::Capacitor, 0, 1.), t.add(Kind::Resistor, 0, 10.));
+        for (a, b) in [((r, "1"), (t.esp, "GPIO25")), ((r, "2"), (l, "1")), ((l, "2"), (c, "+")), ((c, "-"), (t.esp, "GND"))] {
+            t.wire(a, b);
+        }
+        let mut w = World::new(t.c.clone(), t.b);
+        w.set_probes(&[End { part: c, terminal: t.c.part(c).unwrap().terminal("+", t.b).unwrap() }]);
+        t.pins.insert(25, LOW);
+        w.step(&t.pins, 0.01);
+        t.pins.insert(25, HIGH);
+        w.step(&t.pins, 0.01);
+        let seen: Vec<(f64, f64)> = w.trace(&t.pins, &[], 0.01).iter().map(|r| (r.at, r.volts[0].unwrap())).collect();
+        // 40.2 ohms with the pin and the coil: a period of 630 us, and 4.6 V at the first top.
+        let top = seen.iter().copied().fold((0., 0.), |a, b| if b.1 > a.1 { b } else { a });
+        let damp: f64 = 40.2 / 2. / 0.01;
+        let own = (1e8 - damp * damp).sqrt();
+        let want = 3.3 * (1. + (-damp * std::f64::consts::PI / own).exp());
+        assert!((top.1 - want).abs() < 0.12 && (top.0 * own / std::f64::consts::PI - 1.).abs() < 0.05, "{top:?} and not {want} at {}", std::f64::consts::PI / own);
     }
 
     /// Hertz and the share of the time that a pin is high, by the edges the sketch gets.

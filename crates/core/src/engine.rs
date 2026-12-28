@@ -125,7 +125,7 @@ impl PartState {
         let current = |a: f32| if a.abs() < 1e-4 && a.abs() > 5e-8 { format!("{:.1} µA", a * 1e6) } else if a.abs() < 0.1 { format!("{:.1} mA", a * 1000.) } else { format!("{a:.2} A") };
         Some(match kind {
             Kind::Led if self.burnt => "burned out".into(),
-            Kind::Led | Kind::Resistor | Kind::Diode => current(self.amps),
+            Kind::Led | Kind::Resistor | Kind::Diode | Kind::Coil => current(self.amps),
             Kind::Npn | Kind::Pnp | Kind::NMosfet | Kind::PMosfet | Kind::NJfet | Kind::PJfet | Kind::Generator => current(self.amps),
             Kind::Battery if self.level <= 0. => "empty".into(),
             Kind::Battery if self.angle > 0. => format!("{}, lasts {}", current(self.amps), power::lasts(self.angle as f64)),

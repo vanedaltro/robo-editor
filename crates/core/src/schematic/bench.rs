@@ -51,6 +51,7 @@ pub fn from_circuit(c: &Circuit, board: &Board) -> Schematic {
         match (p.kind, p.device()) {
             (Kind::Resistor, _) => put("resistor", "R", show(p.value), &[], &["1", "2"]),
             (Kind::Capacitor, _) => put(if p.value < 1. { "capacitor" } else { "polarized" }, "C", show(p.value * 1e-6), &[], &["+", "-"]),
+            (Kind::Coil, _) => put("inductor", "L", show(p.value * 1e-6), &[], &["1", "2"]),
             (Kind::Battery, _) => put("vdc", "V", show(p.value), &[], &["+", "-"]),
             (Kind::Button, _) => put("switch", "SW", "open".into(), &[], &["1", "2"]),
             (Kind::Potentiometer, _) => put("potentiometer", "RV", "10k".into(), &[("pos", show(1. - (p.value / 100.).clamp(0., 1.)))], &["1", "W", "2"]),
