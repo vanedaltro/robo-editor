@@ -775,6 +775,33 @@ impl Circuit {
         legs.into_iter().rev().chain(boards.into_iter().rev()).find_map(hit)
     }
 
+    /// Moves a part to the first free place right of or below everything else.
+    pub fn set_aside(&mut self, id: u32, board: &Board) {
+        let Some(mut p) = self.part(id).cloned() else { return };
+        for (y, x) in (0..24).flat_map(|r| (0..14).map(move |c| (8 + r * 5, 36 + c * 8))) {
+            (p.x, p.y) = (x, y);
+            if self.is_free(&p, board) {
+                break;
+            }
+        }
+        if let Some(place) = self.part_mut(id) {
+            *place = p;
+        }
+    }
+
+    /// Whether nothing else is where this part is or would be, with a little space around it.
+    pub fn is_free(&self, p: &Part, board: &Board) -> bool {
+        // Legs stick out of the body of some parts.
+        let outline = |p: &Part| {
+            (0..p.terminal_count(board)).map(|t| p.position(t, board)).fold(p.bounds(board), |o, (x, y)| {
+                let (x, y) = (x as f32, y as f32);
+                (o.0.min(x), o.1.min(y), o.2.max(x), o.3.max(y))
+            })
+        };
+        let a = outline(p);
+        self.parts.iter().filter(|q| q.id != p.id).map(outline).all(|b| a.0 >= b.2 + 1. || b.0 >= a.2 + 1. || a.1 >= b.3 + 1. || b.1 >= a.3 + 1.)
+    }
+
     /// The parts that move with `id`: a breadboard carries whatever is plugged into it.
     pub fn carried(&self, id: u32, board: &Board) -> Vec<u32> {
         let Some(base) = self.part(id).filter(|p| p.kind.columns().is_some()) else { return vec![id] };
@@ -915,6 +942,8 @@ impl Circuit {
             }
         };
         match template {
+            // The builder adds its parts.
+            Template::Robot => {}
             Template::Blink | Template::Web | Template::RustBlink => {
                 if template == Template::Blink && !matches!(board.led, Led::None) {
                     return c;

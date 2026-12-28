@@ -242,17 +242,31 @@ impl Scene {
             return None;
         }
         let mut s = Self::of(circuit);
+        s.add_track();
+        s.furnish();
+        s.robot.at = [1000., 240.];
+        Some(s)
+    }
+
+    pub fn has_line(&self) -> bool {
+        self.things.iter().any(|t| matches!(t.shape, Shape::Line { .. }))
+    }
+
+    /// A line around the floor for robots that follow one, in the middle of a floor of 2 by 1.5 m.
+    pub fn add_track(&mut self) -> u32 {
         // A bean: round, with one bend the other way.
         let track = (0..60).map(|i| {
             let a = i as f64 * std::f64::consts::TAU / 60.;
             [(680. * a.cos()).round(), (400. * a.sin() + 110. * (2. * a).cos()).round()]
         }).collect();
-        s.add(Shape::Line { points: track, width: line(), closed: true, reflection: dark() }, [1000., 750.], 0.);
-        s.add(Shape::Box { length: 160., width: 120., height: 100., reflection: 60. }, [1000., 700.], 20.);
-        s.add(Shape::Post { diameter: 80., height: 150., reflection: 85. }, [180., 1330.], 0.);
-        s.add(Shape::Post { diameter: 80., height: 150., reflection: 85. }, [1820., 1330.], 0.);
-        s.robot.at = [1000., 240.];
-        Some(s)
+        self.add(Shape::Line { points: track, width: line(), closed: true, reflection: dark() }, [1000., 750.], 0.)
+    }
+
+    /// A few things to drive around, clear of that line.
+    pub fn furnish(&mut self) {
+        self.add(Shape::Box { length: 160., width: 120., height: 100., reflection: 60. }, [1000., 700.], 20.);
+        self.add(Shape::Post { diameter: 80., height: 150., reflection: 85. }, [180., 1330.], 0.);
+        self.add(Shape::Post { diameter: 80., height: 150., reflection: 85. }, [1820., 1330.], 0.);
     }
 
     /// Gives motors and sensors that have no place yet one that is usual for them.
