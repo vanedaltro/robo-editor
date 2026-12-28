@@ -299,7 +299,7 @@ impl Scene {
                 Kind::LightSensor => ([front - 10., aside * 40., top], 0., None),
                 _ => ([r.body.ahead, 0., top], 0., None),
             };
-            let tilt = if p.kind == Kind::Camera { 35. } else { 0. };
+            let tilt = if p.kind == Kind::Camera { 45. } else { 0. };
             r.mounts.push(Mount { part: p.id, at, heading, tilt, on, extra: Extra::new() });
         }
         before != (r.wheels.len(), r.mounts.len())

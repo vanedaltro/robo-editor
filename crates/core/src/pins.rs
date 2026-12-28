@@ -136,6 +136,9 @@ re!(WIRELESS, r"\b(?:WiFi|esp_now_\w+|esp_wifi_\w+|esp_radio|esp_wifi)\b|<(?:WiF
 
 /// Scans C++ and Rust sources. Named constants resolve across files, so pins
 /// kept in a `config.h` are found too.
+/// What the ESP32-CAM connects to its camera.
+const CAMERA_PINS: [u8; 15] = [0, 5, 18, 19, 21, 22, 23, 25, 26, 27, 32, 34, 35, 36, 39];
+
 pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
     let masked: Vec<(&Path, &str, String)> =
         files.iter().map(|(p, s)| (p.as_path(), s.as_str(), mask(s))).collect();
@@ -267,7 +270,7 @@ pub fn analyze(files: &[(PathBuf, String)], board: &Board) -> Report {
     let numbers = |list: &str| list.split(',').filter_map(|n| n.trim().trim_start_matches("GPIO_NUM_").parse().ok()).collect::<Vec<u8>>();
     report.listed = masked.iter().flat_map(|(_, _, m)| ARRAY.captures_iter(m).flat_map(|c| numbers(&c[1])).collect::<Vec<_>>()).collect();
     report.i2c = i2c;
-    report.issues = lint(&report.uses, report.wireless, board);
+    report.issues = lint(&report.uses, report.wireless, files.iter().any(|f| f.1.contains("esp_camera.h")), board);
     report
 }
 
@@ -360,7 +363,7 @@ fn rust_binding(m: &str, at: usize) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn lint(uses: &[PinUse], wireless: bool, board: &Board) -> Vec<Issue> {
+fn lint(uses: &[PinUse], wireless: bool, camera: bool, board: &Board) -> Vec<Issue> {
     let chip = board.chip;
     let mut issues: Vec<Issue> = Vec::new();
     let mut by_pin: BTreeMap<u8, Vec<&PinUse>> = BTreeMap::new();
@@ -424,6 +427,9 @@ fn lint(uses: &[PinUse], wireless: bool, board: &Board) -> Vec<Issue> {
         };
         if let Some(why) = chip.strapping(gpio).filter(|_| !onboard_led) {
             report(first, Severity::Warning, format!("GPIO{gpio} is a strapping pin: {why}."));
+        }
+        if board.has_camera() && CAMERA_PINS.contains(&gpio) && camera {
+            report(first, Severity::Error, format!("GPIO{gpio} belongs to the camera of this board. Use GPIO13 or GPIO14, or GPIO2, 12 or 15 with care."));
         }
         let (tx, rx) = chip.uart0();
         if (gpio == tx || gpio == rx) && uses.iter().any(|u| u.role != Role::Uart) {
@@ -543,6 +549,15 @@ mod tests {
         assert!(messages(&run("esp32-devkitc-v4", "pinMode(6, OUTPUT);"))[0].contains("flash"));
         assert!(run("esp32-c3-devkitm-1", "pinMode(6, OUTPUT);").issues.is_empty());
         assert!(messages(&run("esp32-c3-devkitm-1", "pinMode(25, OUTPUT);"))[0].contains("does not exist"));
+    }
+
+    #[test]
+    fn the_pins_of_the_camera_are_not_free() {
+        let cam = crate::board::by_id("esp32-cam").unwrap();
+        let said = |code: &str| messages(&analyze(&[("a.cpp".into(), code.into())], cam)).join("; ");
+        assert!(said("#include \"esp_camera.h\"\nvoid setup() { pinMode(26, OUTPUT); }").contains("belongs to the camera"));
+        assert_eq!(said("void setup() { pinMode(26, OUTPUT); }"), "");
+        assert_eq!(said("#include \"esp_camera.h\"\nvoid setup() { pinMode(13, OUTPUT); }"), "");
     }
 
     #[test]

@@ -88,6 +88,13 @@ impl Render for Arena {
             if m.slips.contains(&true) { text += "   wheels slip" }
             div().absolute().bottom(px(10.)).right(px(10.)).px_2().py_0p5().rounded(theme.radius).bg(theme.popover).text_xs().font_family(crate::theme::MONO).child(text)
         });
+        let seen = self.seen.clone().map(|p| {
+            v_flex().absolute().bottom(px(38.)).right(px(10.)).rounded(theme.radius).overflow_hidden().border_1().border_color(theme.border).bg(theme.popover).text_xs()
+                .child(div().px_2().py_0p5().child("What the camera sees"))
+                .child(canvas(|_, _, _| {}, move |b, _, window, _| {
+                    let _ = window.paint_image(b, b, Corners::default(), p, 0, false);
+                }).w(px(224.)).h(px(168.)))
+        });
         let real = (self.listens || self.real.is_some()).then(|| {
             let text = match &self.real {
                 Some(r) => {
@@ -105,6 +112,7 @@ impl Render for Arena {
             .child(bar)
             .when(!hint.is_empty(), |d| d.child(div().absolute().top(px(54.)).left(px(12.)).px_2().py_0p5().rounded(theme.radius).bg(theme.popover).text_xs().child(hint)))
             .child(messages)
+            .children(seen)
             .children(real)
             .children(speed)
             .into_any_element()

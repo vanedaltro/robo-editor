@@ -29,7 +29,7 @@ Next are the points below, in this order.
 11. **Rewind the simulation:** begun, for the next version. [Go back to the moment the robot left the line](docs/guide.md#rewind), and see the pins, voltages, curves and variables as they were then. Next for it: variables inside functions, and the terminal app.
 12. **Guided wiring:** begun, for the next version. [One wire at a time to plug in on the real breadboard](docs/guide.md#build-it-for-real). Next for it: the connected ESP32 checks what it can.
 13. **Live twin:** begun, for the next version. [The real robot moves in the 3D world next to the simulated one](docs/world.md#the-real-robot-beside-it). Next for it: a try with a real robot, and without the USB cable.
-14. **ESP32-CAM:** a simulated camera that sees the 3D world, to try vision code without hardware.
+14. **ESP32-CAM:** begun, for the next version. [A simulated camera sees the 3D world](docs/world.md#a-camera-on-the-robot), and an example robot follows the line with it. Next for it: a try on a real board, and the web server that streams its picture.
 
 ## Later
 

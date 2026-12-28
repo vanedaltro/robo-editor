@@ -12,6 +12,7 @@ use gpui_component::input::{InputEvent, InputState};
 use solder_core::circuit::Circuit;
 use solder_core::clock::Instant;
 use solder_core::disk;
+use solder_core::world::eye;
 use solder_core::world::draw::{Camera, DARK, Mesh};
 use solder_core::world::edit::{self, Editor, Item, pick};
 use solder_core::world::scene::Shape;
@@ -50,6 +51,8 @@ enum Drag {
     Wall([f64; 2], [f64; 2]),
 }
 
+/// How many dots the picture of the robot's camera has here.
+const SEEN: (usize, usize) = (320, 240);
 /// A picture that takes longer is not smooth when it moves.
 const SLOW: Duration = Duration::from_millis(14);
 /// How many places of the robot's way are kept.
@@ -86,6 +89,8 @@ pub struct Arena {
     pub refused: Option<String>,
     /// The last picture, and how large it is in pixels.
     picture: Option<(Arc<RenderImage>, (usize, usize))>,
+    /// What the robot's camera sees.
+    pub seen: Option<Arc<RenderImage>>,
     pub stale: bool,
     /// How long a fine picture took.
     cost: Duration,
@@ -99,7 +104,7 @@ impl Arena {
         Self {
             ed: None, circuit: Circuit::default(), unreadable: None, live: None, still: None, trail: Vec::new(), real: None, listens: false, plan: false, follow: false, cameras: [camera; 2],
             refit: Cell::new(true), tool: None, drawn: Vec::new(), drag: None, hover: None, bounds: Rc::default(), focus: cx.focus_handle(), fields: Vec::new(),
-            form: None, refused: None, picture: None, stale: true, cost: Duration::ZERO,
+            form: None, refused: None, picture: None, seen: None, stale: true, cost: Duration::ZERO,
         }
     }
 
@@ -404,6 +409,13 @@ impl Arena {
         let frame = image::Frame::new(image::RgbaImage::from_raw(size.0 as u32, size.1 as u32, dots)?);
         let new = Arc::new(RenderImage::new(vec![frame]));
         if let Some((old, _)) = self.picture.replace((new.clone(), size)) {
+            cx.drop_image(old, Some(window));
+        }
+        let seen = self.placed().and_then(|p| eye::picture(p, SEEN)).and_then(|mut dots| {
+            dots.chunks_exact_mut(4).for_each(|c| c.swap(0, 2));
+            image::RgbaImage::from_raw(SEEN.0 as u32, SEEN.1 as u32, dots)
+        }).map(|i| Arc::new(RenderImage::new(vec![image::Frame::new(i)])));
+        if let Some(old) = std::mem::replace(&mut self.seen, seen) {
             cx.drop_image(old, Some(window));
         }
         self.stale = false;

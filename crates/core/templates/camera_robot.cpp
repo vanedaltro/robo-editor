@@ -12,8 +12,8 @@ const int MOTOR_LEFT = {{pwm}};
 const int MOTOR_RIGHT = {{servo}};
 
 float speed = 100;  // @tune 0..200 step 5
-float kp = 70;      // @tune 0..200
-float kd = 40;      // @tune 0..200
+float kp = 50;      // @tune 0..200
+float kd = 20;      // @tune 0..200
 int contrast = 50;  // @tune 10..150
 
 // How the camera is connected inside the ESP32-CAM.
