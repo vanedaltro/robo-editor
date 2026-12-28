@@ -30,6 +30,7 @@
     <a href="#simulate">Simulate</a>
     <a href="#world">World</a>
     <a href="#tests">Tests</a>
+    <a href="#trouble">Trouble</a>
     <a href="#signals">Signals</a>
     <a href="#machines">State machines</a>
     <a href="#schematics">Schematics</a>
@@ -108,6 +109,15 @@
   <p class="small">In this picture the average speed error fell from 7.41 to 4.29 rpm. The values are the best for the simulated robot, so try them on the real one too. Rust programs can be tested, but not tuned.</p>
 </section>
 
+<section id="trouble" class="wide">
+  <div class="lead">
+    <h2>Break it before the floor does</h2>
+    <p>Loosen a wire, drain the battery, block a motor or make a sensor noisy while the simulation runs, and see what your program does. Solder also tells how long the battery lasts, with sleep counted in.</p>
+  </div>
+  <img src="img/trouble.png" width="1700" height="1000" loading="lazy" alt="A simulated motor held in place: it stands still at full power and draws far more current, the battery shows how long it would last, and the speed curve falls to zero">
+  <p class="small">Solder can also draw what your real robot did behind the simulated curves and find motor settings that fit. That was tried with recordings from the simulator, not yet with a real motor. Batteries and loose contacts follow simple models.</p>
+</section>
+
 <section id="signals" class="wide">
   <div class="lead">
     <h2>A scope for the price of a spare ESP32</h2>
@@ -165,6 +175,18 @@
   <div>
     <h3>Debug</h3>
     <p>Stop the simulator on a condition or when a pin changes, and the circuit and motors stop too. See and change values in the code. Real chips work over JTAG, tested only on emulated ones so far.</p>
+  </div>
+  <div>
+    <h3>Reach the network</h3>
+    <p>Simulated Arduino sketches talk to real servers: web requests, MQTT and secure connections that check who answers. This needs the desktop or terminal app.</p>
+  </div>
+  <div>
+    <h3>Take it to KiCad</h3>
+    <p>One click draws the breadboard as a schematic. The desktop and terminal apps write it for KiCad 8 or later, with the same connections.</p>
+  </div>
+  <div>
+    <h3>Know what to buy</h3>
+    <p>A list of the parts in your circuit, counted by kind, for a spreadsheet.</p>
   </div>
 </section>
 
