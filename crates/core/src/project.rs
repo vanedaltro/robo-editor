@@ -449,7 +449,8 @@ impl Template {
 
 /// A template without what only the ESP32's core has.
 fn plain(text: &str, b: &Board) -> String {
-    let text = text.to_string();
+    // Built from a checkout on Windows, the lines may end in another way.
+    let text = text.replace("\r\n", "\n");
     if b.chip.is_esp() {
         return text;
     }
@@ -635,6 +636,17 @@ mod tests {
                 assert!(!r.uses.is_empty(), "{t:?} uses no pins on {}", b.id);
                 assert!(r.issues.is_empty(), "{t:?} on {}: {:?}", b.id, r.issues);
             }
+        }
+    }
+
+    #[test]
+    fn templates_fit_arduino_boards_with_any_line_ends() {
+        let uno = board::by_id("arduino-uno").unwrap();
+        for text in [include_str!("../templates/rover.cpp"), include_str!("../templates/level.cpp"), include_str!("../templates/motor_pid.cpp")] {
+            let unix = text.replace("\r\n", "\n");
+            let made = plain(&unix.replace('\n', "\r\n"), uno);
+            assert_eq!(made, plain(&unix, uno));
+            assert!(!["setPeriodHertz", "SDA_PIN", "printf", "1k over 2k"].iter().any(|w| made.contains(w)), "{made}");
         }
     }
 

@@ -57,6 +57,7 @@ class EEPROMClass {
   void update(int at, uint8_t v) { put(at, v); }
   template <class T> T &get(int at, T &to) {
     if (within(at, sizeof(T))) memcpy((void *)&to, &bytes[at], sizeof(T));
+    else memset((void *)&to, 0xff, sizeof(T));
     return to;
   }
   template <class T> const T &put(int at, const T &v) {
