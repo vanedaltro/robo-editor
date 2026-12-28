@@ -858,7 +858,7 @@ solder-cli spice check rc-low-pass.schem      # mistakes, with their place
 solder-cli spice run rc-low-pass.schem --ac "dec 20 10 1meg" --plot "db(v(out))" --measure high-corner
 solder-cli spice run rc-low-pass.schem --tran "5u 5m" --step "R1 1k 3k 1k" --csv
 solder-cli spice netlist rc-low-pass.schem    # its SPICE code
-solder-cli spice import filter.cir            # makes filter.schem from SPICE code
+solder-cli spice import filter.cir            # makes filter.schem from SPICE code, or from a KiCad schematic
 solder-cli spice breadboard                   # makes circuit.schem from the project's breadboard
 solder-cli spice kicad filter.schem           # a folder with the same for KiCad
 ```
@@ -879,7 +879,26 @@ solder-cli spice kicad filter.schem           # a folder with the same for KiCad
 
 **KiCad schematic** in the menu of the export button writes a new folder beside the schematic, such as `filter-kicad`. Open the file with the name of your schematic in KiCad 8 or later. Symbols, wires, names, supplies and sheets inside sheets come along, and every part keeps its connections. An older export is never replaced, because you may have worked on it.
 
-To make a board from it, give each part a footprint in KiCad first, and compare the pins with the data sheet. Diodes and LEDs have the numbers that KiCad's footprints use, 1 for the cathode. Transistors, chips and modules have the names of their pins instead of numbers, because the order differs between makers: KiCad complains about these until you set them, and does not connect a wrong one silently. Sources such as V1 are left off the board, so add a connector for your supply. The way back, from KiCad to Solder, is not there yet.
+To make a board from it, give each part a footprint in KiCad first, and compare the pins with the data sheet. Diodes and LEDs have the numbers that KiCad's footprints use, 1 for the cathode. Transistors, chips and modules have the names of their pins instead of numbers, because the order differs between makers: KiCad complains about these until you set them, and does not connect a wrong one silently. Sources such as V1 are left off the board, so add a connector for your supply.
+
+### Schematics from KiCad
+
+Solder reads the schematics of KiCad 6 and later. This is newer than Solder 0.7.0. In the desktop app, press the circuit button beside a `.kicad_sch` file in the list of files, or open one from anywhere with the button for opening a circuit. In the terminal:
+
+```sh
+solder-cli spice import amplifier.kicad_sch      # makes amplifier.schem beside it
+solder-cli spice run amplifier.kicad_sch --op    # simulates it as it is
+```
+
+The drawing stays as it is, with its wires, names, supplies, notes and sheets inside sheets. The file of KiCad is only read.
+
+- **Parts that Solder knows** become its own: resistors, capacitors, inductors, diodes, LEDs, transistors, op-amps, comparators, the 555, potentiometers, switches, batteries and the sources of KiCad's simulator. `4k7`, `0,1µF/50V` and `1M` get the value that they have in KiCad.
+- **All others** become boxes with their pins at the same places. Give such a box a model before you simulate.
+- Solder has models for common diodes and transistors only. For another one it uses an ordinary part of the same kind, and says so.
+- Solder compares its connections with KiCad's rules. If wires would join something else here, that sheet gets names at the pins instead.
+- Two names for one supply, such as VCC and +5V on the same wire, become one name on all sheets. Solder says which.
+- **Buses** become names at the wires and pins. A sheet that a bus goes into gets a pin for each net of it.
+- Parts marked as not fitted are left out. Solder says so.
 
 ### Schematics in the terminal
 
@@ -959,7 +978,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
 - Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
-- Schematics have no buses. They were used by hand on macOS only; on Linux and Windows the tests simulate them with ngspice. Verilog-A was tried only with a stand-in for OpenVAF.
+- Schematics have no buses of their own; those of KiCad become names. They were used by hand on macOS only; on Linux and Windows the tests simulate them with ngspice. Verilog-A was tried only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.

@@ -387,7 +387,8 @@ fn draw_board(board: &'static Board, workspace: &Workspace, live: Option<&Live>,
         if board.usb_on_top {
             d.child(usb().mt(px(-22.))).child(module).child(antenna)
         } else {
-            d.child(v_flex().gap_2().child(antenna).child(module)).child(usb().mb(px(-22.)))
+            // The ESP32-CAM has none.
+            d.child(v_flex().gap_2().child(antenna).child(module)).when(!board.has_camera(), |d| d.child(usb().mb(px(-22.))))
         }
     });
     h_flex()

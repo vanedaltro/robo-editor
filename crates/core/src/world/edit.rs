@@ -89,11 +89,12 @@ fn numbers(s: &mut Scene, item: Option<Item>) -> Vec<Access<'_>> {
             None => Vec::new(),
         },
         Some(Item::Mount(part)) => match s.robot.mounts.iter_mut().find(|m| m.part == part) {
-            Some(Mount { at: [x, y, z], heading, .. }) => vec![
+            Some(Mount { at: [x, y, z], heading, tilt, .. }) => vec![
                 with(("x", "Ahead", "mm", -2000., 2000.), x),
                 with(("y", "Left", "mm", -2000., 2000.), y),
                 with(("z", "Height", "mm", -100., 2000.), z),
                 with(("heading", "Turned", "°", -360., 360.), heading),
+                with(("tilt", "Tilted down", "°", -90., 90.), tilt),
             ],
             None => Vec::new(),
         },

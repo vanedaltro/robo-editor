@@ -43,6 +43,7 @@ pub enum Kind {
     Regulator,
     LineSensor,
     LineArray,
+    Camera,
     Stepper,
     StepperDriver,
     GearedStepper,
@@ -235,6 +236,8 @@ pub static SPECS: &[Spec] = &[
         ("VCC", 0, 0), ("GND", 1, 0), ("LEDON", 2, 0), ("1", 3, 0), ("2", 4, 0), ("3", 5, 0), ("4", 6, 0), ("5", 7, 0), ("6", 8, 0),
         ("7", 9, 0), ("8", 10, 0),
     ], (-9.7, -5.6, 19.7, -0.5), &[], v("Line position", "mm", -45., 45., 0., true)),
+    // It sits in the socket of the board, so there is nothing to wire.
+    spec!(Camera, "Camera OV2640", "Inputs", &[], (-2., -2., 2., 2.), &[], None),
     spec!(Npn, "NPN transistor", "Transistors", THREE, LEGGED, &[
         m("2N2222", &["E", "B", "C"], Device::Bjt { beta: 150., darlington: false }),
         m("BC547", &["C", "B", "E"], Device::Bjt { beta: 300., darlington: false }),
@@ -860,7 +863,7 @@ impl Circuit {
                 let gnd = End { part: d, terminal: 10 };
                 c.connect(End { part: bat, terminal: 1 }, gnd, black);
             }
-            Template::LineFollower => {
+            Template::LineFollower | Template::CameraRobot => {
                 let d = c.add(Kind::MotorDriver, 36, 5);
                 let (left, right) = (c.add(Kind::DcMotor, 50, 8), c.add(Kind::DcMotor, 58, 8));
                 let bat = c.add(Kind::Battery, 40, 17);
@@ -875,6 +878,10 @@ impl Circuit {
                 }
                 join(&mut c, (bat, "+"), (d, "VM"), red);
                 c.connect(End { part: bat, terminal: 1 }, End { part: d, terminal: 10 }, black);
+                if template == Template::CameraRobot {
+                    c.add(Kind::Camera, 24, 3);
+                    return c;
+                }
                 // Middle, left and right, in the order in which a robot gets them.
                 for (x, y, pin) in [(8, 30, s.dir_b), (1, 30, s.dir_a), (15, 30, s.enc_a)] {
                     let eye = c.add(Kind::LineSensor, x, y);

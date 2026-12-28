@@ -681,7 +681,7 @@ mod tests {
     #[test]
     fn starters_are_clean() {
         for b in BOARDS {
-            for t in Template::ALL {
+            for t in Template::ALL.into_iter().filter(|t| t.fits(b)) {
                 let ext = if t == Template::RustBlink { "main.rs" } else { "main.cpp" };
                 let code = pins::analyze(&[(ext.into(), t.main_source(b))], b);
                 let f = check(&Circuit::starter(t, b), b, &code);

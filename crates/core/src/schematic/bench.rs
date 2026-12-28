@@ -163,7 +163,7 @@ pub fn from_circuit(c: &Circuit, board: &Board) -> Schematic {
                 if boxes.insert(key, name.clone()).is_none() {
                     let ports: String = (1..=pins.len()).map(|i| format!(" p{i}")).collect();
                     lines.push(format!(".subckt {name}{ports}{inside}\n.ends {name}"));
-                    s.symbols.push(Imported { name: name.clone(), pins: shown, params: Vec::new(), file: String::new(), module: false });
+                    s.symbols.push(Imported { name: name.clone(), pins: shown, params: Vec::new(), file: String::new(), module: false, places: Vec::new(), body: None });
                 }
                 let part = Part { symbol: format!("sub:{name}"), name: format!("U{}", p.id), ..Part::default() };
                 items.push(Item { part, nets: pins.iter().map(|(_, net)| net_name(*net)).collect() });
@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn every_template_is_drawn_with_its_connections() {
         for board in BOARDS {
-            for t in Template::ALL {
+            for t in Template::ALL.into_iter().filter(|t| t.fits(board)) {
                 let c = Circuit::starter(t, board);
                 let s = drawn(&c, board);
                 fine(&s);
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn every_kind_and_model_can_be_drawn() {
         let board = by_id("esp32-devkit-v1").unwrap();
-        for spec in SPECS.iter().filter(|s| s.kind != Kind::Board && s.kind.columns().is_none()) {
+        for spec in SPECS.iter().filter(|s| s.kind != Kind::Board && s.kind.columns().is_none() && !s.terminals.is_empty()) {
             for model in 0..spec.models.len().max(1) {
                 let mut c = Circuit::new(board);
                 let b = c.board_part().unwrap().id;

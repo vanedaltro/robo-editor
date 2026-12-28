@@ -16,6 +16,7 @@ pub mod draw;
 pub mod edit;
 pub mod editor;
 pub mod examples;
+pub mod from_kicad;
 pub mod import;
 pub mod kicad;
 pub mod models;
@@ -29,6 +30,7 @@ pub use apply::apply;
 pub use bench::from_circuit;
 pub use check::{Finding, check};
 pub use editor::Editor;
+pub use from_kicad::import_kicad;
 pub use import::import;
 pub use netlist::{Netlist, Target, netlist};
 pub use nets::{Connections, connections};
@@ -44,7 +46,7 @@ use std::path::Path;
 /// The ending of schematic files.
 pub const EXTENSION: &str = "schem";
 /// Higher than this was written by a newer Solder.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 /// A place on the grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -297,6 +299,12 @@ pub struct Imported {
     /// A Verilog-A module and not a `.subckt`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub module: bool,
+    /// Where its pins are, if another program drew it. Otherwise they stand in two rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<Point>,
+    /// Left, top, right and bottom of its box then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<[i32; 4]>,
 }
 
 impl Imported {
@@ -353,7 +361,7 @@ impl Schematic {
         }
         let text = |t: &str| serde_json::to_string(t).expect("text");
         // Older versions of Solder can read it as long as nothing in it is new to them.
-        let format = if self.sheets.iter().flat_map(|s| &s.labels).any(|l| l.kind == LabelKind::Junction) { FORMAT } else { 1 };
+        let format = if self.symbols.iter().any(|s| !s.places.is_empty()) { FORMAT } else if self.sheets.iter().flat_map(|s| &s.labels).any(|l| l.kind == LabelKind::Junction) { 2 } else { 1 };
         let mut out = format!("{{\n  \"solder_schematic\": {format},\n  \"title\": {},\n", text(&self.title));
         let analyses: Vec<String> = self.analyses.iter().map(|s| format!("{}{}", if s.on { "" } else { "* " }, s.analysis)).collect();
         list(&mut out, "  ", "analyses", &analyses, false);

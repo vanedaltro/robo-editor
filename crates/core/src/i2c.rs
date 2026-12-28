@@ -75,6 +75,9 @@ pub struct Bus {
     clock: (f64, f64, Instant),
     /// The same clock at the last transaction.
     asked: f64,
+    /// Whether the circuit has a camera, and where it is in the robot's world.
+    camera: bool,
+    place: Option<std::sync::Arc<crate::world::Placed>>,
 }
 
 fn net(p: &Part, name: &str, nets: &Nets, board: &Board) -> usize {
@@ -113,13 +116,14 @@ pub fn address(p: &Part, nets: &Nets, pads: &Pads, board: &Board) -> Option<u8> 
 impl Bus {
     pub fn new(circuit: &Circuit, board: &'static Board) -> Self {
         let none = Pads { gpio: BTreeMap::new(), gnd: None, v3: None, v5: None };
-        let mut bus = Self { board, pads: none, modules: Vec::new(), gpio: BTreeMap::new(), driven: BTreeMap::new(), since: Instant::now(), clock: (0., 0., Instant::now()), asked: 0. };
+        let mut bus = Self { board, pads: none, modules: Vec::new(), gpio: BTreeMap::new(), driven: BTreeMap::new(), since: Instant::now(), clock: (0., 0., Instant::now()), asked: 0., camera: false, place: None };
         bus.set_circuit(circuit);
         bus
     }
 
     /// Takes edits while running. Chips that remain keep their registers.
     pub fn set_circuit(&mut self, circuit: &Circuit) {
+        self.camera = circuit.parts.iter().any(|p| p.kind == Kind::Camera);
         let nets = circuit.nets(self.board);
         self.pads = pads(circuit, &nets, self.board);
         let mut old = std::mem::take(&mut self.modules);
@@ -216,6 +220,7 @@ impl Bus {
         self.clock = (self.clock.0 + self.clock.1, dt, Instant::now());
         let now = self.clock.0;
         let place = frame.place.clone();
+        self.place.clone_from(&place);
         for m in &mut self.modules {
             if let Some(Sense::Dials(dials)) = place.as_ref().and_then(|p| p.senses.get(&m.part)) {
                 let dial = |i: usize| dials.iter().find(|d| d.0 == i).map_or(0., |d| d.1);
@@ -308,6 +313,12 @@ impl Bus {
     }
 
     /// One transaction: writes, then reads after a repeated start.
+    /// No chip has this address, so the camera's pictures come over it.
+    pub const CAMERA: &str = "1000";
+    pub fn see(&self, ask: &[u8], want: usize) -> (u8, Vec<u8>) {
+        crate::world::eye::answer(self.place.as_deref(), self.camera, ask, want)
+    }
+
     pub fn transfer(&mut self, sda: u8, scl: u8, address: u8, data: &[u8], want: usize) -> (u8, Vec<u8>) {
         // Without a pad there can be no wire, so nobody hears the pin.
         let (Some(&d), Some(&c)) = (self.pads.gpio.get(&sda), self.pads.gpio.get(&scl)) else {
@@ -385,8 +396,8 @@ impl Bus {
         let [number, sda, scl, address, want, data] = w[..] else { return None };
         let data: Option<Vec<u8>> =
             (0..data.len() / 2).map(|i| u8::from_str_radix(data.get(2 * i..2 * i + 2)?, 16).ok()).collect();
-        let want = want.parse::<u16>().ok()? as usize;
-        let (result, bytes) = self.transfer(sda.parse().ok()?, scl.parse().ok()?, address.parse().ok()?, &data?, want);
+        let want = want.parse::<u32>().ok()? as usize;
+        let (result, bytes) = if address == Self::CAMERA { self.see(&data?, want) } else { self.transfer(sda.parse().ok()?, scl.parse().ok()?, address.parse().ok()?, &data?, want.min(65535)) };
         Some(format!("{number} {result} {}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
     }
 }

@@ -681,12 +681,13 @@ pub fn call(v: &mut Machine, t: &mut State, n: Native, x: u32, a: &mut [u64], bu
         // ---- I2C and displays ----
         Native::bus => {
             let data = v.mem.read(p(3), p(4))?.to_vec();
-            let want = p(6).min(1024);
+            let camera = a[2] == 1000;
+            let want = p(6).min(if camera { 640 * 480 * 3 } else { 1024 });
             let line = |i: usize| u8::try_from(a[i] as i64).ok();
-            let (result, back) = match (line(0), line(1), line(2)) {
+            let (result, back) = if camera { bus.see(&data, want as usize) } else { match (line(0), line(1), line(2)) {
                 (Some(sda), Some(scl), Some(address)) => bus.transfer(sda, scl, address, &data, want as usize),
                 _ => (NO_ANSWER, Vec::new()),
-            };
+            } };
             if result == 0 && want > 0 {
                 v.mem.write(p(5), &back)?;
             }

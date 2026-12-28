@@ -173,7 +173,7 @@ pub fn import(text: &str) -> Import {
                 inside += 1;
                 directives.push(c.text.clone());
                 if let Some(sub) = parse::subcircuit(&c.text).filter(|_| inside == 1) {
-                    s.symbols.push(Imported { name: sub.name, pins: sub.ports, params: sub.params, file: String::new(), module: false });
+                    s.symbols.push(Imported { name: sub.name, pins: sub.ports, params: sub.params, file: String::new(), module: false, places: Vec::new(), body: None });
                 }
             }
             _ if matches!(word.as_str(), ".ends" | ".eom") => {
@@ -202,7 +202,7 @@ pub fn import(text: &str) -> Import {
     for (_, e) in parsed.iter().filter(|(_, e)| e.letter() == 'X') {
         let known = s.symbols.iter().any(|i| i.name.eq_ignore_ascii_case(&e.value)) || models::find(&e.value).is_some_and(|m| m.kind == "x");
         if !known {
-            s.symbols.push(Imported { name: e.value.clone(), pins: (1..=e.nodes.len()).map(|n| n.to_string()).collect(), params: Vec::new(), file: String::new(), module: false });
+            s.symbols.push(Imported { name: e.value.clone(), pins: (1..=e.nodes.len()).map(|n| n.to_string()).collect(), params: Vec::new(), file: String::new(), module: false, places: Vec::new(), body: None });
         }
     }
     let library = Library::of(&s);
@@ -254,7 +254,7 @@ pub(super) fn draw(s: &mut Schematic, items: &mut [Item], directives: Vec<String
 pub fn symbols_in(text: &str, file: &str) -> Vec<Imported> {
     if file.to_lowercase().ends_with(".va") {
         let all = crate::spice::veriloga::modules(text);
-        return all.into_iter().map(|m| Imported { name: m.name, pins: m.ports, params: m.params, file: file.into(), module: true }).collect();
+        return all.into_iter().map(|m| Imported { name: m.name, pins: m.ports, params: m.params, file: file.into(), module: true, places: Vec::new(), body: None }).collect();
     }
     let (mut inside, mut out) = (0, Vec::new());
     for c in parse::cards(text, false) {
@@ -262,7 +262,7 @@ pub fn symbols_in(text: &str, file: &str) -> Vec<Imported> {
             ".subckt" | ".macro" => {
                 // Those inside another one cannot be used from outside.
                 if inside == 0 && let Some(s) = parse::subcircuit(&c.text) {
-                    out.push(Imported { name: s.name, pins: s.ports, params: s.params, file: file.into(), module: false });
+                    out.push(Imported { name: s.name, pins: s.ports, params: s.params, file: file.into(), module: false, places: Vec::new(), body: None });
                 }
                 inside += 1;
             }

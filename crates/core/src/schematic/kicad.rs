@@ -280,8 +280,10 @@ impl Writer<'_> {
                     // The other way round, unless it is mirrored: KiCad mirrors what was turned already.
                     let turn = if p.mirror { 90 * (p.turn as i32 % 4) } else { (360 - 90 * (p.turn as i32 % 4)) % 360 };
                     let places = draw::captions(p, symbol).map(|(x, y, side)| ((x + move_by.x as f32) as f64, (y + move_by.y as f32) as f64, side));
+                    // For reading it again: the caption is not all that it has.
+                    let own = if p.value.is_empty() && p.params.is_empty() { String::new() } else { serde_json::to_string(&(&p.value, &p.params)).expect("plain data") };
                     let pins: Vec<String> = (0..symbol.pins.len()).map(|i| pin_number(symbol, i)).collect();
-                    self.instance(&symbol_name(symbol), at(p.at), turn, p.mirror, real, &names, &value, places, &pins, &p.id.to_string());
+                    self.instance(&symbol_name(symbol), at(p.at), turn, p.mirror, real, &names, &value, places, &pins, &p.id.to_string(), &own);
                 }
             }
         }
@@ -297,7 +299,7 @@ impl Writer<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn instance(&mut self, symbol: &str, (x, y): (f64, f64), turn: i32, mirror: bool, real: bool, names: &[(String, String)], value: &str, places: [(f64, f64, Side); 2], pins: &[String], key: &str) {
+    fn instance(&mut self, symbol: &str, (x, y): (f64, f64), turn: i32, mirror: bool, real: bool, names: &[(String, String)], value: &str, places: [(f64, f64, Side); 2], pins: &[String], key: &str, own: &str) {
         let yes = |b: bool| if b { "yes" } else { "no" };
         self.out += &format!("(symbol (lib_id {}) (at {} {} {turn}){} (unit 1) (exclude_from_sim no) (in_bom {}) (on_board {}) (dnp no)\n(uuid \"{}\")\n",
             quoted(&format!("Solder:{symbol}")), mm(x), mm(y), if mirror { " (mirror y)" } else { "" }, yes(real), yes(real), self.id(key));
@@ -313,8 +315,8 @@ impl Writer<'_> {
             let hide = if text.starts_with('#') { " (hide yes)" } else { "" };
             self.out += &format!("(property \"{what}\" {} (at {} {} {upright}) {})\n", quoted(text), mm(x), mm(y), effects(1.27, side, hide));
         }
-        for what in ["Footprint", "Datasheet"] {
-            self.out += &format!("(property \"{what}\" \"\" (at {} {} 0) {})\n", mm(x), mm(y), effects(1.27, Side::Centre, " (hide yes)"));
+        for (what, text) in [("Footprint", ""), ("Datasheet", ""), ("Solder", own)].into_iter().filter(|w| w.0 != "Solder" || !w.1.is_empty()) {
+            self.out += &format!("(property \"{what}\" {} (at {} {} 0) {})\n", quoted(text), mm(x), mm(y), effects(1.27, Side::Centre, " (hide yes)"));
         }
         for p in pins {
             self.out += &format!("(pin {} (uuid \"{}\"))", quoted(p), self.id(&format!("{key} pin {p}")));
@@ -330,7 +332,7 @@ impl Writer<'_> {
         let side = if dx > 0.5 { Side::Left } else if dx < -0.5 { Side::Right } else { Side::Centre };
         let names: Vec<(String, String)> = self.all.places[self.ix].iter().enumerate().map(|(i, path)| (path.clone(), format!("#PWR{:02}{:02}{n:03}", self.ix, i))).collect();
         let place = (at.0 + dx, at.1 + dy, side);
-        self.instance(&power_name(name), at, turn, false, false, &names, name, [place, place], &["1".into()], &key.to_string());
+        self.instance(&power_name(name), at, turn, false, false, &names, name, [place, place], &["1".into()], &key.to_string(), "");
     }
 
     fn head(&mut self, name: &str, prefix: &str, value: &str, power: bool, named: bool) {
@@ -402,7 +404,7 @@ fn sheet_id(within: usize, part: u32) -> String {
     id("sheet", &format!("{within} {part}"))
 }
 
-fn symbol_name(s: &Symbol) -> String {
+pub(super) fn symbol_name(s: &Symbol) -> String {
     tidy(&s.id)
 }
 fn power_name(name: &str) -> String {
@@ -410,7 +412,7 @@ fn power_name(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::board::by_id;
     use crate::circuit::Circuit;
@@ -419,7 +421,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     /// Which pins are joined through all sheets, as `R1.2`, under the names that KiCad gets.
-    fn joined(s: &Schematic) -> BTreeSet<BTreeSet<String>> {
+    pub(crate) fn joined(s: &Schematic) -> BTreeSet<BTreeSet<String>> {
         let mut all = Uses { s, places: vec![Vec::new(); s.sheets.len()], names: HashMap::new(), taken: BTreeSet::new() };
         all.visit(0, "/", 0);
         let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -499,10 +501,10 @@ mod tests {
         s
     }
 
-    fn samples() -> Vec<(String, Schematic)> {
+    pub(crate) fn samples() -> Vec<(String, Schematic)> {
         let board = by_id("esp32-devkit-v1").unwrap();
         let mut all: Vec<(String, Schematic)> = examples::EXAMPLES.iter().map(|e| (e.slug.to_string(), (e.build)())).collect();
-        all.extend(Template::ALL.into_iter().map(|t| (format!("{t:?}"), from_circuit(&Circuit::starter(t, board), board))));
+        all.extend(Template::ALL.into_iter().filter(|t| t.fits(board)).map(|t| (format!("{t:?}"), from_circuit(&Circuit::starter(t, board), board))));
         all.push(("all-ways".into(), all_ways()));
         all.push(("nested".into(), nested()));
         all

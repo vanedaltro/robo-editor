@@ -322,6 +322,7 @@ pub enum Template {
     Blink,
     MotorPid,
     LineFollower,
+    CameraRobot,
     Rover,
     Sensor,
     Web,
@@ -330,10 +331,11 @@ pub enum Template {
 }
 
 impl Template {
-    pub const ALL: [Template; 8] = [
+    pub const ALL: [Template; 9] = [
         Template::Blink,
         Template::MotorPid,
         Template::LineFollower,
+        Template::CameraRobot,
         Template::Rover,
         Template::Sensor,
         Template::Web,
@@ -341,11 +343,22 @@ impl Template {
         Template::RustBlink,
     ];
 
+    /// Whether the board has what this needs. The ESP32-CAM has a camera, and few free pins.
+    pub fn fits(self, board: &Board) -> bool {
+        if board.has_camera() { matches!(self, Template::Blink | Template::Web | Template::CameraRobot) } else { self != Template::CameraRobot }
+    }
+
+    /// The board to begin with when that one does not fit.
+    pub fn board(self, wish: &'static Board) -> &'static Board {
+        if self.fits(wish) { wish } else { board::BOARDS.iter().find(|b| self.fits(b)).unwrap_or(wish) }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Template::Blink => "Blink",
             Template::MotorPid => "Motor speed control",
             Template::LineFollower => "Line follower",
+            Template::CameraRobot => "Camera robot",
             Template::Rover => "Rover head",
             Template::Sensor => "Analog sensor",
             Template::Web => "WiFi switch",
@@ -359,6 +372,7 @@ impl Template {
             Template::Blink => "Checks that your board, cable and tools work.",
             Template::MotorPid => "DC motor with encoder and a PID loop you tune live.",
             Template::LineFollower => "A robot that drives around a track in its own 3D world.",
+            Template::CameraRobot => "An ESP32-CAM that follows the line with its camera alone.",
             Template::Rover => "Ultrasonic sensor on a servo that finds a clear path.",
             Template::Sensor => "Reads, smooths and plots a voltage.",
             Template::Web => "Switches an LED from your phone.",
@@ -376,6 +390,7 @@ impl Template {
             Template::Blink => "blink",
             Template::MotorPid => "motor-speed",
             Template::LineFollower => "line-follower",
+            Template::CameraRobot => "camera-robot",
             Template::Rover => "rover-head",
             Template::Sensor => "analog-sensor",
             Template::Web => "wifi-switch",
@@ -389,6 +404,7 @@ impl Template {
             Template::Blink => return blink(b),
             Template::MotorPid => include_str!("../templates/motor_pid.cpp"),
             Template::LineFollower => include_str!("../templates/line_follower.cpp"),
+            Template::CameraRobot => include_str!("../templates/camera_robot.cpp"),
             Template::Rover => include_str!("../templates/rover.cpp"),
             Template::Sensor => include_str!("../templates/sensor.cpp"),
             Template::Web => include_str!("../templates/web.cpp"),
@@ -449,6 +465,9 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
     if !valid_name(name) {
         bail!("Use letters, digits, - and _ in the name, starting with a letter.");
     }
+    if !template.fits(board) {
+        bail!("{} does not work on the {}. Try the {}.", template.name(), board.name, template.board(board).name);
+    }
     let root = parent.join(name);
     fs::create_dir_all(parent).with_context(|| format!("Cannot create {}", parent.display()))?;
     fs::create_dir(&root).with_context(|| format!("Cannot create {}", root.display()))?;
@@ -496,9 +515,9 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
     if let Some(scene) = Scene::starter(template, &circuit) {
         files.push((Scene::FILE, scene.to_text()));
     }
-    if matches!(template, Template::LineFollower | Template::MotorPid) {
+    if matches!(template, Template::LineFollower | Template::CameraRobot | Template::MotorPid) {
         let params = crate::tune::find(Path::new(""), &template.main_source(board));
-        let mut suite = Suite::first(&circuit, template == Template::LineFollower, &params);
+        let mut suite = Suite::first(&circuit, template != Template::MotorPid, &params);
         if let Some(t) = suite.tune.as_mut().filter(|_| template == Template::MotorPid) {
             // The speed that is asked for is no setting to improve.
             t.values = ["kp", "ki", "kd"].map(String::from).to_vec();
@@ -525,7 +544,7 @@ mod tests {
     fn every_template_is_clean_on_every_board() {
         let dir = tempfile::tempdir().unwrap();
         for b in BOARDS {
-            for t in Template::ALL {
+            for t in Template::ALL.into_iter().filter(|t| t.fits(b)) {
                 let p = create(dir.path(), &format!("{}-{}", b.id, t.slug()), t, b).unwrap();
                 assert_eq!((p.kind, p.board.id), (t.kind(), b.id));
                 let sources = p.sources();

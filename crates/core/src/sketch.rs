@@ -131,6 +131,8 @@ const LIBRARY: &[(&str, &str)] = &[
     ("solder_laser.h", include_str!("../sim/libraries/solder_laser.h")),
     ("VL53L0X.h", include_str!("../sim/libraries/VL53L0X.h")),
     ("Adafruit_VL53L0X.h", include_str!("../sim/libraries/Adafruit_VL53L0X.h")),
+    ("esp_err.h", include_str!("../sim/esp_err.h")),
+    ("esp_camera.h", include_str!("../sim/libraries/esp_camera.h")),
     ("SolderLcd.h", include_str!("../sim/libraries/SolderLcd.h")),
     ("LiquidCrystal.h", include_str!("../sim/libraries/LiquidCrystal.h")),
     ("LiquidCrystal_I2C.h", include_str!("../sim/libraries/LiquidCrystal_I2C.h")),
@@ -145,7 +147,7 @@ fn defines(board: &Board) -> String {
     };
     let led = if let Led::Plain { gpio, .. } = board.led { gpio } else { 2 };
     format!(
-        "ESP32 1\nARDUINO 10819\nARDUINO_ARCH_ESP32 1\nCONFIG_IDF_TARGET_{chip} 1\nLED_BUILTIN {led}\n\
+        "SOLDER_QUICK 1\nESP32 1\nARDUINO 10819\nARDUINO_ARCH_ESP32 1\nCONFIG_IDF_TARGET_{chip} 1\nLED_BUILTIN {led}\n\
          SOLDER_SDA {sda}\nSOLDER_SCL {scl}\nSOLDER_I2C_PORTS {ports}\n"
     )
 }

@@ -54,6 +54,26 @@ Steps and speeds count up when the wheel rolls forward. While both drive, Solder
 - The robot needs its USB cable for this so far.
 - This was tried with wheel steps from the simulated robot, not with a real one yet.
 
+## A camera on the robot
+
+An ESP32-CAM can look around in this world, so you can write code that sees without the hardware. This is newer than Solder 0.7.0.
+
+Start with the **Camera robot** template: it follows the line with its camera alone. For your own project, choose the board **ESP32-CAM (AI Thinker)** and add a **Camera OV2640** to the circuit. It needs no wires, because it sits in the socket of the board. In the World, choose the camera to move it or to change how far it is **Tilted down**. The desktop app shows what it sees at the bottom right.
+
+The sketch uses the usual driver, `esp_camera.h`:
+
+| Works | Notes |
+| --- | --- |
+| `esp_camera_init`, `esp_camera_fb_get`, `esp_camera_fb_return`, `esp_camera_deinit` | Up to VGA (640 x 480) |
+| `PIXFORMAT_GRAYSCALE`, `PIXFORMAT_RGB565`, `PIXFORMAT_RGB888`, `PIXFORMAT_JPEG` | JPEG with `jpeg_quality` from 0, the best, to 63 |
+| `set_hmirror`, `set_vflip`, `set_quality`, `set_framesize` | Other settings of the sensor are accepted and change nothing |
+
+- New pictures come 25 times a second, and 12 times when they are large.
+- The picture is cleaner than a real one: no noise, blur or bent edges, and the light never changes. Leave room for that in your code.
+- Solder tells you when your code uses a pin that belongs to the camera.
+- `esp_http_server.h`, which the CameraWebServer example uses, is not there yet.
+- The template has not been tried on a real ESP32-CAM yet.
+
 ## What the parts do
 
 | Part | In the world |
@@ -62,6 +82,7 @@ Steps and speeds count up when the wheel rolls forward. While both drive, Solder
 | Distance sensor (HC-SR04) | Hears the nearest thing within 15° of its middle, up to 4 m. A wall at more than 40° sends the sound elsewhere, as in reality |
 | Laser distance sensor | The same with light, narrower |
 | Line sensor, line sensor bar | See how bright the floor below them is |
+| Camera (OV2640) | Sees the world in front of it, [as a picture for your sketch](#a-camera-on-the-robot) |
 | Motion sensor (MPU6050) | Tilt on ramps, and turning |
 | Light sensor | Lamps, and the shadows of walls |
 | Button | A bumper: pressed when it touches something |

@@ -34,7 +34,7 @@ use solder_core::lsp::is_foreign;
 use solder_core::pins::{self, Severity};
 use solder_core::project::{self, Node, Project, Template};
 use solder_core::machine::{self, Machine};
-use solder_core::schematic::{self, Schematic};
+use solder_core::schematic::{self, Schematic, from_kicad};
 use solder_core::syntax;
 use solder_core::tune::{self, Param};
 use std::cell::RefCell;
@@ -696,7 +696,7 @@ impl Workspace {
         }
     }
 
-    /// Draws the circuit of a SPICE file as a schematic beside it.
+    /// Draws the circuit of a SPICE or KiCad file as a schematic beside it.
     pub fn draw_spice(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // What is on the screen counts, also when it is not saved.
         let open = self.tabs.iter().find(|t| t.path == path && t.dirty).map(|t| t.editor.read(cx).value().to_string());
@@ -723,8 +723,8 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match picked {
                 Ok(Ok(Some(paths))) => match paths.into_iter().next() {
                     Some(p) if crate::schematic::is_file(&p) => this.open_file(&p, None, window, cx),
-                    Some(p) if syntax::Language::by_name(&p) == syntax::Language::Spice => this.draw_spice(&p, window, cx),
-                    Some(_) => this.notify_error("That is not a circuit. Choose a file that ends in .schem or .cir.", window, cx),
+                    Some(p) if from_kicad::is_file(&p) || syntax::Language::by_name(&p) == syntax::Language::Spice => this.draw_spice(&p, window, cx),
+                    Some(_) => this.notify_error("That is not a circuit. Choose a file that ends in .schem, .cir or .kicad_sch.", window, cx),
                     None => {}
                 },
                 Ok(Err(e)) => this.notify_error(format!("Could not open the file picker: {e}"), window, cx),
@@ -1144,9 +1144,9 @@ fn create_schematic(folder: &Path, name: &str, s: &Schematic) -> anyhow::Result<
     Ok(path)
 }
 
-/// Writes the schematic of a SPICE file beside it. Also says what could not be drawn.
+/// Writes the schematic of a SPICE or KiCad file beside it. Also says what could not be drawn.
 fn drawn_from_spice(path: &Path, text: &str) -> anyhow::Result<(PathBuf, Vec<solder_core::spice::Problem>)> {
-    let made = schematic::import::import(text);
+    let made = if from_kicad::is_file(path) { from_kicad::load(path)? } else { schematic::import::import(text) };
     let empty = made.schematic.sheets.iter().all(|s| s.parts.is_empty());
     anyhow::ensure!(!empty, "There are no parts in this file. Choose one with a circuit, not only models.");
     let name = path.file_stem().unwrap_or_default().to_string_lossy();

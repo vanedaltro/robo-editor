@@ -819,7 +819,7 @@ impl Workspace {
         let list = |pins: &[u8]| pins.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
         let boards = Button::new("second-board").outline().small().icon(IconName::CircuitBoard).label(board.name).dropdown_caret(true)
             .disabled(s.ready().is_some())
-            .dropdown_menu(move |menu, _, _| BOARDS.iter().fold(menu, |m, b| {
+            .dropdown_menu(move |menu, _, _| BOARDS.iter().filter(|b| !b.has_camera()).fold(menu, |m, b| {
                 let weak = weak.clone();
                 m.item(PopupMenuItem::new(b.name).checked(b.id == board.id).on_click(move |_, _, cx| {
                     let _ = weak.update(cx, |this, cx| {

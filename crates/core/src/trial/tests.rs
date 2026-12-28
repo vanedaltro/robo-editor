@@ -8,7 +8,7 @@ use crate::mishap::Mishap;
 
 fn project(t: Template) -> (tempfile::TempDir, Project) {
     let dir = tempfile::tempdir().unwrap();
-    let p = create(dir.path(), "robot", t, by_id("esp32-devkit-v1").unwrap()).unwrap();
+    let p = create(dir.path(), "robot", t, t.board(by_id("esp32-devkit-v1").unwrap())).unwrap();
     (dir, p)
 }
 
@@ -108,7 +108,7 @@ fn unknown_fields_and_the_text_survive() {
 
 #[test]
 fn templates_come_with_tests_that_pass() {
-    for t in [Template::LineFollower, Template::MotorPid] {
+    for t in [Template::LineFollower, Template::CameraRobot, Template::MotorPid] {
         let (_dir, p) = project(t);
         let s = Suite::load(&p.root).expect("it has tests").unwrap();
         assert!(s.tune.is_some());
@@ -307,4 +307,55 @@ fn weak_spots_are_found_and_named() {
     assert_eq!(w.done(), 1);
     assert!(super::weak::tell(&w).last().unwrap().1.contains("before anything breaks"));
     assert!(Work::weak(b, suite(r#"{"tests": []}"#)).is_err());
+}
+
+/// Both simulators give a sketch the same pictures, in every format.
+#[test]
+fn a_camera_gives_its_pictures_to_quick_and_compiled_sketches() {
+    let _turn = crate::sim::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, p) = project(Template::CameraRobot);
+    std::fs::write(p.root.join("src/main.cpp"), r#"
+#include <Arduino.h>
+#include "esp_camera.h"
+void show(pixformat_t format) {
+  camera_config_t config = {};
+  config.pixel_format = format;
+  config.frame_size = FRAMESIZE_QQVGA;
+  config.jpeg_quality = 12;
+  config.fb_count = 1;
+  if (esp_camera_init(&config) != ESP_OK) return;
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) return;
+  unsigned long sum = 0;
+  for (size_t i = 0; i < fb->len; i++) sum = (sum * 31 + fb->buf[i]) & 0xffffff;
+  Serial.printf("sum%d:%lu,len%d:%u,first%d:%d\n", (int)format, sum, (int)format, (unsigned)fb->len, (int)format, fb->buf[0]);
+  esp_camera_fb_return(fb);
+  esp_camera_deinit();
+}
+void setup() {
+  Serial.begin(115200);
+  show(PIXFORMAT_GRAYSCALE);
+  show(PIXFORMAT_RGB565);
+  show(PIXFORMAT_RGB888);
+  show(PIXFORMAT_JPEG);
+}
+void loop() { delay(100); }
+"#).unwrap();
+    let plan = crate::sim::plan(&p).unwrap_or_else(|_| panic!("no compiler"));
+    for s in &plan.steps {
+        assert!(std::process::Command::new(&s.program).args(&s.args).current_dir(&plan.dir).status().unwrap().success());
+    }
+    let tests = r#"{"tests": [{"name": "pictures", "seconds": 1, "expect": ["once len3 in 19200..19200", "once len0 in 38400..38400", "once len5 in 57600..57600", "once len4 in 1000..13824", "once first4 in 255..255"]}]}"#;
+    let mut printed = Vec::new();
+    for code in [None, Some(Code::Real(plan.program))] {
+        let mut b = bench(&p);
+        if let Some(c) = code {
+            b.code = c;
+        }
+        let w = all(Work::tests(b, suite(tests)));
+        assert!(w.tried[0].passed(), "{:?}", w.tried[0]);
+        printed.push(w.tried[0].outcomes[0].1.printed.iter().filter(|l| l.starts_with("sum")).cloned().collect::<Vec<_>>());
+    }
+    assert_eq!(printed[0].len(), 4);
+    assert_eq!(printed[0], printed[1]);
 }

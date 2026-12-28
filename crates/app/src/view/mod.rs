@@ -443,7 +443,7 @@ impl Workspace {
                     _ => IconName::File,
                 };
                 let (weak, path, folder) = (weak.clone(), PathBuf::from(item.id.as_ref()), entry.is_folder());
-                let draw = (!folder && solder_core::syntax::Language::by_name(&path) == solder_core::syntax::Language::Spice).then(|| {
+                let draw = (!folder && (solder_core::schematic::from_kicad::is_file(&path) || solder_core::syntax::Language::by_name(&path) == solder_core::syntax::Language::Spice)).then(|| {
                     let (weak, path) = (weak.clone(), path.clone());
                     Button::new(("draw", ix)).ghost().xsmall().icon(IconName::CircuitBoard).tooltip("Draw it as a schematic").on_click(move |_, window, cx| {
                         cx.stop_propagation();
