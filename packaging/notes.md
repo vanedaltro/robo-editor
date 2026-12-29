@@ -1,14 +1,12 @@
 Write ESP32 or Arduino code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.10.0**
+**New in 0.11.0**
 
-- **Schematics simulate with nothing to install.** The simulator [Ohmic](https://github.com/CyberdyneCorp/ohmic), written in Rust, is now part of Solder. It works in the [browser demo](https://vanedaltro.github.io/robo-editor/demo/) too.
-- **Verilog in a circuit:** a module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the schematic, beside resistors and transistors. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#verilog-in-a-circuit)
-- **A second opinion:** if you have ngspice, choose it with the arrow beside **Run**, or with `solder-cli spice run --simulator ngspice`. [What each one can do](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#a-second-simulator)
-- **If you used ngspice until now:** Ohmic is the new default. Choose ngspice once, and Solder remembers it. Circuits with `.control` scripts or compiled models still need it.
-- **Fixed:** `pulseIn()` in the simulator could be more than 100 µs off on a busy computer. `solder-cli machine new` could write into a folder above when a circuit file was there.
+- **Your program and a schematic in one simulation.** Name a net after a pin, such as `GPIO25`, and press the button with the chip over the drawing. The program then drives the circuit and reads its voltages, also through a module in Verilog. Start from the new example "Program and circuit". [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#together-with-your-program)
+- **Buses:** a Verilog vector such as `q[7:0]` can be one thick wire that shows its number, such as `0x2A`. A click with the probe plots it. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#buses)
+- **Fixed:** a net between two digital modules showed 0 to 1 V. It shows the volts of the modules now.
 
-Good to know: the program of your ESP32 and an Ohmic circuit do not run in one simulation yet. Ohmic is young, so ask ngspice as well when a result matters. On the six examples of Solder both agree. The list for choosing the simulator was not yet tried by hand in the desktop window. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+Good to know: the program sees what the circuit did about 4 to 8 ms later, so a faster reaction belongs into the circuit. The two do not run together in the browser demo yet. An older Solder cannot open a schematic with buses. Automatic tests cover both new features, and buses were also tried in the browser build. Neither was tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |
