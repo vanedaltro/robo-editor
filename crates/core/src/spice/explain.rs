@@ -2,7 +2,9 @@
 
 use super::{Problem, deck::Line, runs::Run};
 use crate::pins::Severity;
+use regex::Regex;
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// What a message means, by a piece of it. The first that fits counts.
 const KNOWN: &[(&str, &str)] = &[
@@ -202,12 +204,18 @@ fn capital(text: &str) -> String {
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
+/// `/long/way/counter.v:3:9: text` as `counter.v, line 3: text`.
+fn short(message: &str) -> String {
+    static PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:(?:[A-Za-z]:)?[/\\](?:[^:\n]*[/\\])?)?([^/\\:\s]+\.\w+):(\d+):\d+: ").unwrap());
+    PLACE.replace_all(message, "$1, line $2: ").into_owned()
+}
+
 pub(super) fn ohmic_warning(w: &ohmic_base::SimWarning, lines: &[Line], line: Option<usize>) -> Problem {
     use ohmic_base::SimWarning as W;
     let (message, name) = match w {
         W::Floating { nodes, .. } if nodes.len() == 1 => (FLOATING.replace("{name}", &format!("net {}", nodes[0])), Some(nodes[0].clone())),
-        W::Model { instance, .. } => (capital(&w.to_string()), Some(instance.clone())),
-        _ => (capital(&w.to_string()), None),
+        W::Model { instance, .. } => (short(&capital(&w.to_string())), Some(instance.clone())),
+        _ => (short(&capital(&w.to_string())), None),
     };
     let at = name.as_deref().and_then(|n| super::ohmic::line_of(lines, n)).and_then(|l| l.line);
     Problem { detail: Some(w.to_string()), name, ..Problem::warning(message).at(at.or(line)) }
@@ -230,7 +238,7 @@ pub(super) fn ohmic_error(e: &ohmic_base::SimError, lines: &[Line], line: Option
         },
         E::NoConvergence { .. } => (CONVERGENCE.into(), None),
         E::TimestepTooSmall { .. } => (SMALL_STEP.into(), None),
-        E::Device { instance, message } => (format!("{}: {message}", own_name(lines, instance)), Some(own_name(lines, instance).to_string())),
+        E::Device { instance, message } => (format!("{}: {}", own_name(lines, instance), short(message)), Some(own_name(lines, instance).to_string())),
         _ => (capital(&e.to_string()), None),
     };
     let at = name.as_deref().and_then(|n| super::ohmic::line_of(lines, n)).and_then(|l| l.line);
@@ -240,6 +248,14 @@ pub(super) fn ohmic_error(e: &ohmic_base::SimError, lines: &[Line], line: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_are_short() {
+        assert_eq!(short("/a b/c/m.v:2:9: no rest"), "m.v, line 2: no rest");
+        assert_eq!(short(r"See C:\x\y z\m.sv:12:1: no rest"), "See m.sv, line 12: no rest");
+        assert_eq!(short("m.va:3:1: x"), "m.va, line 3: x");
+        assert_eq!(short("nothing at 1:2: here"), "nothing at 1:2: here");
+    }
 
     fn told(log: &str, worked: bool) -> Vec<Problem> {
         let lines: Vec<Line> = ["V1 a 0 1", "R1 a 0 {foo}", "D1 a 0 NOPE", ".model M D(FOO=1)"].iter().enumerate().map(|(i, t)| Line { text: t.to_string(), line: Some(i * 10), file: None }).collect();

@@ -89,6 +89,27 @@ fn verilog_and_spice_run_together() {
     assert!(r.log.contains("hello from Verilog"), "{}", r.log);
 }
 
+/// A module from somebody else can be endless and wants to write files.
+#[test]
+fn a_strange_module_does_no_harm() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("own");
+    std::fs::create_dir(&own).unwrap();
+    let run = |body: &str, analysis: &str| {
+        std::fs::write(own.join("m.v"), format!("module m(input c, output reg q);\n{body}\nendmodule\n")).unwrap();
+        Ohmic.run(&Job::new(format!("t\nV1 c 0 1\nN1 c q m\nR1 q 0 1k\n.hdl \"m.v\"\n{analysis}\n"), &own), &|_| {}, &Stop::default()).unwrap()
+    };
+    for endless in ["initial forever q = ~q;", "initial forever $display(\"a\");", "function integer f(input integer n); f = f(n + 1); endfunction\ninitial q = f(1);"] {
+        let r = run(endless, ".op");
+        assert!(r.failed() && r.problems[0].message.starts_with("N1: m.v, line ") && r.problems[0].line == Some(2), "{:?}", r.problems);
+    }
+    let r = run("integer f; initial begin q = 1; f = $fopen(\"made.txt\", \"w\"); $fdisplay(f, \"x\"); $dumpfile(\"../made.vcd\"); $dumpvars; end", ".tran 1u 10u");
+    assert!(!r.failed() && r.problems.iter().any(|p| p.message.contains("made.txt")), "{:?}", r.problems);
+    assert_eq!((std::fs::read_dir(&own).unwrap().count(), std::fs::read_dir(dir.path()).unwrap().count()), (1, 1));
+    let names: Vec<&str> = r.plots[0].vectors.iter().map(|v| v.name.as_str()).collect();
+    assert!(names.contains(&"v(q)") && names.iter().all(|n| !n.contains('$')), "{names:?}");
+}
+
 #[test]
 fn models_read_no_file_that_was_not_allowed() {
     let dir = tempfile::tempdir().unwrap();

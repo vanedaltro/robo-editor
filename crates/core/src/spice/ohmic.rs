@@ -395,7 +395,9 @@ fn convert(info: &TableInfo, columns: Vec<Vec<f64>>, run: &Run) -> Vec<Plot> {
             q => q.unit(),
         };
         // Ohmic keeps the value of an outer sweep in a column of its own.
-        if !name.starts_with("sweep(") && seen.insert(name.clone()) {
+        // Neither do its bridges between digital and analog mean anything to others.
+        let inside = ["$atod", "$dtoa", "$v_"].iter().any(|w| name.contains(w));
+        if !name.starts_with("sweep(") && !inside && seen.insert(name.clone()) {
             vectors.push(Vector { name, unit: unit.into(), data });
         }
     }
