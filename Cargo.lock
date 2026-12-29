@@ -6025,6 +6025,8 @@ dependencies = [
  "keyring",
  "libc",
  "ohmic-base",
+ "ohmic-device",
+ "ohmic-engine",
  "ohmic-results",
  "ohmic-session",
  "regex",

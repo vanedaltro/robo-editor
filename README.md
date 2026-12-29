@@ -66,6 +66,7 @@ Draw a schematic and its SPICE code appears beside it as you work. Click a part 
 - **Quick to draw.** Type `10k` for a resistor and drag from pin to pin. Wires find their way around parts, and mistakes are marked where they are.
 - **Simulated at once, with nothing to install:** operating point, sweeps, frequency response, time and noise. Voltages and currents appear on the drawing. The simulator is [Ohmic](https://github.com/CyberdyneCorp/ohmic), and [ngspice](https://ngspice.sourceforge.io) can give a second opinion.
 - **Digital and analog together.** Put a module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS on the drawing, next to resistors and transistors.
+- **Together with your code.** Name a net `GPIO25`, and [your program drives it](docs/guide.md#together-with-your-program). It reads voltages back from the same circuit.
 - **Values you can drag.** Move the slider under a value and watch the curves follow, or run a list of values at once.
 - **Curves you can question.** Click a wire to plot it, then use cursors, measurements, FFT and expressions.
 - **SPICE in and out.** Open an existing SPICE file as a schematic, or export yours as SPICE or SVG.

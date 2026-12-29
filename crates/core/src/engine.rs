@@ -204,6 +204,8 @@ pub struct Frame {
     pub pins: BTreeMap<u8, Activity>,
     /// The robot in its world, if it has one. Engines leave it empty.
     pub place: Option<Arc<Placed>>,
+    /// The schematic that runs beside the program, if there is one. Only [`crate::beside`] has it.
+    pub beside: Option<Arc<crate::beside::Seen>>,
     /// The sketch's global variables, where the simulator can see them. Engines leave it empty.
     pub values: Arc<Vec<(Arc<str>, f64)>>,
 }

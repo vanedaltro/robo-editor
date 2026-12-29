@@ -193,7 +193,7 @@ pub fn run(project: &Project, breaks: &[String], probe: Option<&str>, simulate: 
         Plan::Simulated(p, circuit) => {
             let (session, tether) = Session::simulated(&p, wanted.clone(), Vec::new(), on_event);
             let tx = tx.clone();
-            let simulation = Simulation::debugged(p.program, circuit.clone(), project.board, Some(tether), move |e| {
+            let simulation = Simulation::debugged(p.program, (circuit.clone(), crate::batch::schematic_beside(project)), project.board, Some(tether), move |e| {
                 // Only what is shown, because there are a hundred frames a second.
                 if !matches!(&e, sim::Event::Frame(f) if f.alerts.is_empty()) {
                     drop(tx.send(Input::Simulation(e)));

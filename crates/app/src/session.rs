@@ -800,17 +800,34 @@ impl Workspace {
         }
     }
 
+    /// The schematic that runs with the program, and what to say about it.
+    fn beside(&self) -> (Option<solder_core::beside::Plan>, Option<(String, Tone)>) {
+        match self.project.as_ref().map(solder_core::beside::of) {
+            None | Some(Ok(None)) => (None, None),
+            Some(Ok(Some(plan))) => {
+                let said = (format!("{} runs with the program.", plan.file), Tone::Hint);
+                (Some(plan), Some(said))
+            }
+            Some(Err(why)) => (None, Some((why, Tone::Warning))),
+        }
+    }
+
     /// Runs the debug build for a debugger.
     pub fn launch_tied(&mut self, program: PathBuf, tether: sim::Tether, window: &mut Window, cx: &mut Context<Self>) {
         self.disconnect(cx);
         self.bench.idle();
         self.rewind.clear();
         let (circuit, board) = (self.bench.circuit.clone(), self.board());
+        let (beside, said) = self.beside();
+        let setting = (circuit, beside);
         self.attach(window, cx, move |send| {
-            Connection::Simulation(Simulation::debugged(program, circuit, board, Some(tether), move |e| send(Instant::now(), Incoming::Simulation(e))))
+            Connection::Simulation(Simulation::debugged(program, setting, board, Some(tether), move |e| send(Instant::now(), Incoming::Simulation(e))))
         });
         self.session.link_state = LinkState::Open;
         self.session.monitor.begin("Simulation started.");
+        if let Some((text, tone)) = said {
+            self.session.monitor.push(text, tone);
+        }
         self.give_world(cx);
         if !self.bench.mishaps.is_empty() {
             self.give_mishaps();
@@ -822,8 +839,9 @@ impl Workspace {
         self.disconnect(cx);
         self.bench.idle();
         self.rewind.clear();
-        // Someone who looks at a state machine wants to see it run.
-        if self.active_machine().is_none() {
+        // Someone who looks at a state machine wants to see it run, or at a schematic that does.
+        let drawing = self.active_schematic().is_some_and(|s| s.read(cx).stage.ed.schematic().beside);
+        if self.active_machine().is_none() && !drawing {
             // The one of the two that was in front stays, and a robot is shown in its world.
             self.show_world = if self.show_circuit { self.show_world } else { self.arena.read(cx).scene().is_some_and(|s| !s.robot.wheels.is_empty()) };
             self.show_circuit = true;
@@ -832,20 +850,25 @@ impl Workspace {
             self.bottom = BottomTab::Monitor;
         }
         let (circuit, board) = (self.bench.circuit.clone(), self.board());
+        let (beside, said) = self.beside();
+        let setting = (circuit, beside);
         self.attach(window, cx, move |send| {
             #[cfg(target_family = "wasm")]
-            return Connection::Simulation(Simulation::inside(program, circuit, board, {
+            return Connection::Simulation(Simulation::inside(program, setting, board, {
                 // By the clock of the simulation, which a slow computer does not distort.
                 let began = Instant::now();
                 move |at, e| send(began + at, Incoming::Simulation(e))
             }));
             #[cfg(not(target_family = "wasm"))]
-            Connection::Simulation(Simulation::start(program, circuit, board, move |e| send(Instant::now(), Incoming::Simulation(e))))
+            Connection::Simulation(Simulation::start(program, setting, board, move |e| send(Instant::now(), Incoming::Simulation(e))))
         });
         #[cfg(target_family = "wasm")]
         self.keep_simulating(self.session.link_epoch, cx);
         self.session.link_state = LinkState::Open;
         self.session.monitor.begin("Simulation started.");
+        if let Some((text, tone)) = said {
+            self.session.monitor.push(text, tone);
+        }
         self.give_world(cx);
         if !self.bench.mishaps.is_empty() {
             self.give_mishaps();
@@ -860,6 +883,9 @@ impl Workspace {
         self.arena.update(cx, |a, cx| a.idle(cx));
         for name in std::mem::take(&mut self.session.machines).into_keys() {
             self.show_machine(&name, None, cx);
+        }
+        for s in self.tabs.iter().filter_map(|t| t.schematic.as_ref()) {
+            s.update(cx, |s, cx| s.live_over(cx));
         }
         self.live.hold(false, Instant::now());
         self.live.forget(Origin::Simulation);
@@ -889,6 +915,12 @@ impl Workspace {
                 }
             }
             sim::Event::Frame(frame) => {
+                if let Some(b) = &frame.beside {
+                    let path = self.project.as_ref().map(|p| p.root.join(&b.file));
+                    if let Some(s) = self.tabs.iter().find(|t| Some(&t.path) == path.as_ref()).and_then(|t| t.schematic.as_ref()) {
+                        s.update(cx, |s, cx| s.show_live(b, cx));
+                    }
+                }
                 self.rewind.tape.push(self.session.clock.seconds(at), frame.clone());
                 let fresh = if self.rewind.back.is_some() {
                     self.bench.hear(&frame)

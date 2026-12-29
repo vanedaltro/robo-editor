@@ -32,7 +32,7 @@ Next are the points below, in this order.
 14. **ESP32-CAM:** begun, in version 0.8.0. [A simulated camera sees the 3D world](docs/world.md#a-camera-on-the-robot), and an example robot follows the line with it. Next for it: a try on a real board, and the web server that streams its picture.
 15. **Robot builder:** begun, in version 0.9.0. [Choose wheels, motors and sensors](docs/robot.md), and Solder wires them and writes the functions that drive the robot. There is [a tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html). Next for it: a robot built for real, more kinds of motors and drivers, and arms.
 
-16. **Mixed simulation:** begun, in version 0.10.0. [Ohmic](https://github.com/CyberdyneCorp/ohmic) simulates schematics with nothing to install, also in the browser demo, and [modules in Verilog, SystemVerilog, Verilog-A and Verilog-AMS](docs/guide.md#verilog-in-a-circuit) run beside the parts. Next for it: the program of the ESP32 and an Ohmic circuit in one simulation.
+16. **Mixed simulation:** begun, in version 0.10.0. [Ohmic](https://github.com/CyberdyneCorp/ohmic) simulates schematics with nothing to install, also in the browser demo, and [modules in Verilog, SystemVerilog, Verilog-A and Verilog-AMS](docs/guide.md#verilog-in-a-circuit) run beside the parts. In the next version, [the program and a schematic run in one simulation](docs/guide.md#together-with-your-program). Next for it: the same in the browser, a shorter delay between the two, and vectors of Verilog modules as one thick wire.
 
 ## Later
 
@@ -78,7 +78,7 @@ Next are the points below, in this order.
 - Language server: help with parameters while typing a call and the Arduino framework's source files as well as its headers
 - State machines: use the editor in the desktop window, run the code on a real board, and draw them in the terminal app
 - Your own parts: try them in the browser demo, and compare the examples with real chips
-- Schematics: use them for real work in the desktop window and on Windows; vectors of Verilog modules as one thick wire
+- Schematics: use them for real work in the desktop window and on Windows
 - Terminal app: what [the comparison with the desktop app](docs/terminal-parity.md) still lists
 - I2C parts: the "Tilt level" project on a real board
 - Scope: encoder pulses at an even pace instead of whole numbers every 10 ms; traffic on the simulated I2C bus, marked as reconstructed; continuous capture with the second ESP32; voltages and levels in one capture; probes and settings remembered for each project; a second ESP32 inside the terminal editor

@@ -932,6 +932,8 @@ impl App {
             actions::NEXT_PIN | actions::LAST_PIN => self.schematic_action(action),
             actions::PART_FILE if self.view == View::Schematic => self.choose_part_file(session)?,
             actions::PART_FILE => self.say("Open a schematic first: Alt+C.", Tone::Hint),
+            actions::BESIDE if self.view == View::Schematic => self.switch_beside(),
+            actions::BESIDE => self.say("Open a schematic first: Alt+C.", Tone::Hint),
             actions::SIMULATOR => self.choose_simulator(session)?,
             actions::NEW_SHEET if self.view == View::Schematic => self.ask(Prompt::NewSheet, session)?,
             actions::NEW_SHEET => self.say("Open a schematic first: Alt+C.", Tone::Hint),
@@ -1553,6 +1555,7 @@ impl App {
         }
         self.frame = None;
         self.pins.clear();
+        self.beside_over();
     }
 
     fn toggle_monitor(&mut self) {
@@ -1641,6 +1644,7 @@ impl App {
                 self.link = None;
                 self.frame = None;
                 self.pins.clear();
+                self.beside_over();
             }
             Incoming::Simulation(sim::Event::Pixel(..) | sim::Event::Started | sim::Event::Machine(..)) => {}
             Incoming::Simulation(sim::Event::Frame(f)) => {
@@ -1651,6 +1655,9 @@ impl App {
                     }
                 }
                 self.pins = live::from_simulation(&f, self.project.board);
+                if let Some(b) = &f.beside {
+                    self.show_beside(b);
+                }
                 self.frame = Some(f);
                 self.robot_moved();
             }
@@ -1697,6 +1704,17 @@ impl App {
         }
     }
 
+    /// The schematic that runs with the program, if one wants to. Says so.
+    pub fn schematic_beside(&mut self) -> Option<solder_core::beside::Plan> {
+        let (plan, line) = match solder_core::beside::of(&self.project) {
+            Ok(None) => return None,
+            Ok(Some(plan)) => (Some(plan.clone()), (format!("{} runs with the program.", plan.file), Tone::Hint)),
+            Err(why) => (None, (why, Tone::Warning)),
+        };
+        self.monitor.push(line.0, line.1);
+        plan
+    }
+
     fn on_finished(&mut self, result: Option<bool>) {
         let Some(job) = self.job.take() else { return };
         let seconds = job.started.elapsed().as_secs_f32();
@@ -1734,7 +1752,8 @@ impl App {
                 self.attach();
                 self.monitor.push(format!("Running on a simulated {}.", self.project.board.name), Tone::Success);
                 let send = self.sender(1, Incoming::Simulation);
-                let simulation = Simulation::start(program, circuit, self.project.board, send);
+                let beside = self.schematic_beside();
+                let simulation = Simulation::start(program, (circuit, beside), self.project.board, send);
                 simulation.set_scene(self.world_scene());
                 if !self.sheet.mishaps.is_empty() {
                     simulation.set_mishaps(self.sheet.mishaps.clone());

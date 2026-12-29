@@ -105,6 +105,8 @@ struct Change {
 pub(super) struct Recorder {
     shown: Arc<Shown>,
     pub reports: Arc<Mutex<Vec<Report>>>,
+    /// Those that the engine has heard, and that are not recorded yet.
+    heard: Vec<Report>,
     number: u32,
     points: Vec<Point>,
     lines: BTreeMap<u8, Line>,
@@ -124,7 +126,7 @@ const fn drive(high: bool) -> Pin {
 
 impl Recorder {
     pub fn new(shown: Arc<Shown>) -> Self {
-        Self { shown, reports: Arc::default(), number: 0, points: Vec::new(), lines: BTreeMap::new(), pins: BTreeMap::new(), now: None, listened: 0, motors: Default::default(), volts: Vec::new() }
+        Self { shown, reports: Arc::default(), heard: Vec::new(), number: 0, points: Vec::new(), lines: BTreeMap::new(), pins: BTreeMap::new(), now: None, listened: 0, motors: Default::default(), volts: Vec::new() }
     }
 
     /// Takes over the user's choice of points. Returns whether it changed.
@@ -156,6 +158,7 @@ impl Recorder {
         self.forget();
         self.motors = Default::default();
         self.reports.lock().unwrap().clear();
+        self.heard.clear();
         if let Some(mut c) = self.shown.capture(self.number) {
             c.clear();
         }
@@ -174,10 +177,21 @@ impl Recorder {
         self.reports.lock().unwrap().push(Report { number: self.number, until, fresh, changes });
     }
 
-    /// Records what the sketch reported since the last call.
-    pub fn feed(&mut self, world: &mut dyn Engine) {
-        let reports = std::mem::take(&mut *self.reports.lock().unwrap());
+    /// Tells the engine what the sketch reported since the last call. Before its next step, so
+    /// that the step already answers to it.
+    pub fn hear(&mut self, world: &mut dyn Engine) {
+        let mut reports = std::mem::take(&mut *self.reports.lock().unwrap());
         self.follow(&reports, world);
+        self.heard.append(&mut reports);
+    }
+
+    /// Records what the engine has heard, after its step.
+    pub fn feed(&mut self, world: &mut dyn Engine) {
+        // What came in the meantime waits for the next step, so that both know the same.
+        if self.heard.is_empty() {
+            self.hear(world);
+        }
+        let reports = std::mem::take(&mut self.heard);
         if self.points.is_empty() {
             return;
         }

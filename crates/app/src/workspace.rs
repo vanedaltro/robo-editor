@@ -574,6 +574,10 @@ impl Workspace {
                 }
                 return;
             }
+            if let Happened::Beside = event {
+                this.told_beside(schem, window, cx);
+                return;
+            }
             if let Happened::Breadboard = event {
                 let drawn = schem.read(cx).stage.ed.schematic().clone();
                 this.build_schematic(&drawn, window, cx);
@@ -659,6 +663,28 @@ impl Workspace {
             }
             Err(e) => self.notify_error(e, window, cx),
         }
+    }
+
+    /// Says which pins a schematic shares with the program, or what is missing for that.
+    fn told_beside(&mut self, schem: &Entity<Schem>, window: &mut Window, cx: &mut Context<Self>) {
+        let drawn = schem.read(cx).stage.ed.schematic().clone();
+        if !drawn.beside {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.schematic.as_ref() == Some(schem)) else { return };
+        let board = self.board();
+        let note = if cfg!(target_family = "wasm") {
+            Notification::warning("A schematic runs with the program only in the Solder app or its terminal version, not in a browser.")
+        } else {
+            match solder_core::beside::plan(&drawn, "", tab.path.parent().unwrap_or(Path::new("")), board) {
+                Ok(plan) => {
+                    let pins: Vec<String> = plan.pins.iter().map(|(g, _)| board.pin(*g)).collect();
+                    Notification::success(format!("From the next simulation on, the program has {} of this circuit.", pins.join(", ")))
+                }
+                Err(e) => Notification::warning(format!("This cannot run with the program yet: {e}.")),
+            }
+        };
+        window.push_notification(note, cx);
     }
 
     /// The schematic in front, if there is one.

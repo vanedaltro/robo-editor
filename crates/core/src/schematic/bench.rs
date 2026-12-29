@@ -202,7 +202,7 @@ pub fn from_circuit(c: &Circuit, board: &Board) -> Schematic {
     s.analyses = Analysis::parse(".op").into_iter().map(|analysis| Setup { analysis, on: true }).collect();
     let id = s.next_id();
     let top = s.sheets[0].parts.iter().map(|p| p.at.y).min().unwrap_or(0) - 12;
-    let text = "Drawn from the breadboard. Changes here do not change it.\nThe program does not run here: the pins of the board and of most modules are open ends.";
+    let text = "Drawn from the breadboard. Changes here do not change it.\nThe pins of the board are open ends unless this runs with the program. Those of most modules always are.";
     s.sheets[0].notes.push(Note { id, text: text.into(), at: pt(0, top) });
     s
 }

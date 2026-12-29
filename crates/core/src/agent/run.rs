@@ -282,7 +282,11 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     };
     let seconds = a["seconds"].as_f64().unwrap_or(3.);
     let (tx, rx) = mpsc::channel();
-    let sim = Simulation::start(program, c.clone(), project.board, move |e| drop(tx.send((Instant::now(), e))));
+    let (beside, no_schematic) = match crate::beside::of(&project) {
+        Ok(plan) => (plan, None),
+        Err(why) => (None, Some(why)),
+    };
+    let sim = Simulation::start(program, (c.clone(), beside), project.board, move |e| drop(tx.send((Instant::now(), e))));
     if !probes.is_empty() {
         sim.set_probes(probes);
     }
@@ -396,6 +400,10 @@ pub fn experiment(s: &mut Session, a: &Value, context: &Context, probes: Vec<Poi
     if ran > 0.5 && (run.frames.len() as f64) < expected * 0.85 {
         out.push(format!("This computer was too busy and ran the simulation at {:.0} % of real speed. The program and the parts slowed down together, so speeds and control loops are still right, but less happened in this run than its length suggests.",
             run.frames.len() as f64 / expected * 100.));
+    }
+    out.extend(no_schematic.map(|why| format!("Note: {why}")));
+    if let Some(b) = &last.beside {
+        out.push(format!("The schematic {} ran with the program. At the end: {}", b.file, b.pins.iter().map(|(g, v)| format!("{} {v:.2} V", project.board.pin(*g))).collect::<Vec<_>>().join(", ")));
     }
     out.extend(notes.iter().map(|n| format!("Note: {n}")));
     if warnings.contains("warning") {

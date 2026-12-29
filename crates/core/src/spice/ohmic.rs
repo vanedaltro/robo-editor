@@ -65,7 +65,7 @@ impl Simulator for Ohmic {
             return Ok(ready.results);
         }
         let root = disk::canonicalize(&job.folder).unwrap_or_else(|_| job.folder.clone());
-        let files = Arc::new(Files { root: root.clone(), trust: job.trust, refused: Mutex::default() });
+        let files = Arc::new(Files::new(root.clone(), job.trust));
         let context = LoadContext { files: files.clone(), ..LoadContext::default() };
         let mut results = ready.run(progress, stop, |_, run, part| {
             let one = || one(run, &root, &context, job.currents, stop, part);
@@ -76,13 +76,7 @@ impl Simulator for Ohmic {
                 (Vec::new(), Vec::new(), vec![problem])
             })
         })?;
-        let mut refused = std::mem::take(&mut *files.refused.lock().unwrap_or_else(|e| e.into_inner()));
-        refused.sort();
-        refused.dedup();
-        for (i, f) in refused.into_iter().enumerate() {
-            let message = format!("A model reads {}, which is outside the folder of this circuit. Copy it there, or allow Solder to read it", f.display());
-            results.problems.insert(i, Problem { needs: Some(Permission::File(f)), ..Problem::error(message) });
-        }
+        results.problems.splice(0..0, files.refused());
         Ok(results)
     }
 }
@@ -90,11 +84,29 @@ impl Simulator for Ohmic {
 /// Reads what models need: files in the folder of the circuit, or from anywhere if the user
 /// allows it.
 #[derive(Debug)]
-struct Files {
+pub(super) struct Files {
     root: PathBuf,
     trust: Trust,
     /// What was asked for and is not allowed. Ohmic only says that it is not there.
     refused: Mutex<Vec<PathBuf>>,
+}
+
+impl Files {
+    pub fn new(root: PathBuf, trust: Trust) -> Self {
+        Self { root, trust, refused: Mutex::default() }
+    }
+
+    /// What the user would have to allow, once.
+    pub fn refused(&self) -> Vec<Problem> {
+        let mut refused = std::mem::take(&mut *self.refused.lock().unwrap_or_else(|e| e.into_inner()));
+        refused.sort();
+        refused.dedup();
+        let one = |f: PathBuf| {
+            let message = format!("A model reads {}, which is outside the folder of this circuit. Copy it there, or allow Solder to read it", f.display());
+            Problem { needs: Some(Permission::File(f)), ..Problem::error(message) }
+        };
+        refused.into_iter().map(one).collect()
+    }
 }
 
 impl NetlistFiles for Files {
@@ -116,7 +128,7 @@ impl NetlistFiles for Files {
 }
 
 /// The file for Ohmic, and for each of its lines the one of the deck.
-fn text(run: &Run, currents: bool) -> (String, Vec<Option<usize>>) {
+pub(super) fn text(run: &Run, currents: bool) -> (String, Vec<Option<usize>>) {
     let (mut t, mut from) = (String::from("* Solder\n"), vec![None]);
     let mut add = |line: &str, of: Option<usize>| {
         t.push_str(line);
@@ -268,14 +280,9 @@ impl Observer for Watcher<'_> {
     }
 }
 
-fn one(run: &Run, root: &Path, context: &LoadContext, currents: bool, stop: &Stop, part: Arc<dyn Fn(f64) + Send + Sync>) -> Outcome {
-    let cancel = CancelToken::default();
-    // Between two rows can be much work, and nobody else looks whether to stop.
-    #[cfg(not(target_family = "wasm"))]
-    let _guard = Guard::new(stop.clone(), cancel.clone());
-    let (text, from) = text(run, currents);
-    let context = LoadContext { cancel: cancel.clone(), ..context.clone() };
-    let (session, loaded) = Session::parse_in(root.join("circuit.cir"), text, &[], context);
+/// What Ohmic says about a circuit that it has read, for the log and for people. `from` is what
+/// [`text`] gives.
+pub(super) fn found(loaded: &ohmic_session::Loaded, from: &[Option<usize>], run: &Run) -> (Vec<String>, Vec<Problem>) {
     let mut log: Vec<String> = Vec::new();
     let mut problems: Vec<Problem> = Vec::new();
     for d in &loaded.diagnostics {
@@ -294,6 +301,18 @@ fn one(run: &Run, root: &Path, context: &LoadContext, currents: bool, stop: &Sto
         });
         problems.push(explain::ohmic(d, line, file, run));
     }
+    (log, problems)
+}
+
+fn one(run: &Run, root: &Path, context: &LoadContext, currents: bool, stop: &Stop, part: Arc<dyn Fn(f64) + Send + Sync>) -> Outcome {
+    let cancel = CancelToken::default();
+    // Between two rows can be much work, and nobody else looks whether to stop.
+    #[cfg(not(target_family = "wasm"))]
+    let _guard = Guard::new(stop.clone(), cancel.clone());
+    let (text, from) = text(run, currents);
+    let context = LoadContext { cancel: cancel.clone(), ..context.clone() };
+    let (session, loaded) = Session::parse_in(root.join("circuit.cir"), text, &[], context);
+    let (mut log, mut problems) = found(&loaded, &from, run);
     let Some(mut session) = session else {
         return (log, Vec::new(), problems);
     };
@@ -358,7 +377,7 @@ impl Drop for Guard {
     }
 }
 
-fn convert(info: &TableInfo, columns: Vec<Vec<f64>>, run: &Run) -> Vec<Plot> {
+pub(super) fn convert(info: &TableInfo, columns: Vec<Vec<f64>>, run: &Run) -> Vec<Plot> {
     let kind = match (&run.analysis, info.has_scale()) {
         (Analysis::Op, _) => PlotKind::Op,
         (Analysis::Dc(_), _) => PlotKind::Dc,

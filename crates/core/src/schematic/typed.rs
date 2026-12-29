@@ -209,7 +209,7 @@ mod tests {
             ("10k", "resistor 10k"), ("4k7", "resistor 4.7k"), ("100n", "capacitor 100n"), ("10 µF", "capacitor 10uF"), ("10uH", "inductor 10uH"),
             ("100 Ω", "resistor 100"), ("5V", "vdc 5V"), ("1mA", "idc 1mA"), ("npn", "npn "), ("2n3904", "npn 2N3904"), ("npn bc547", "npn BC547"), ("1N5819", "schottky 1N5819"),
             ("Z5V1", "zener Z5V1"), ("V sin", "vsine "), ("V sin 5 1k", "vsine 5 freq=1k"), ("R 220", "resistor 220"), ("led blue", "led LED_BLUE"), ("switch closed", "switch closed"),
-            ("lm358", "opamp "), ("555", "resistor 555"), ("V pulse 3.3 width=1m", "vpulse 3.3 width=1m"), ("bv v(in) * 2", "bv v(in) * 2"),
+            ("lm358", "opamp "), ("555", "resistor 555"), ("V pulse 3.3 width=1m", "vpulse 3.3 width=1m"), ("V pulse 5 period=1u width=490n", "vpulse 5 period=1u width=490n"), ("bv v(in) * 2", "bv v(in) * 2"),
         ] {
             let found = typed(text, &library);
             let Some(Typed { thing: Thing::Part { symbol, value, params }, .. }) = found.first() else { panic!("{text}: {found:?}") };

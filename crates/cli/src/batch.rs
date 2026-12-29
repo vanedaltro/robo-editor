@@ -1,6 +1,7 @@
 //! Commands that print and exit, for scripts and quick checks.
 
 use anyhow::{Context as _, Result, bail};
+use solder_core::beside;
 use solder_core::mishap::Mishap;
 use solder_core::check;
 use solder_core::circuit::Circuit;
@@ -342,6 +343,22 @@ pub fn prepare(project: &Project) -> Result<Option<PathBuf>> {
     Ok(run_steps(plan.steps, &plan.dir)?.then_some(plan.program))
 }
 
+/// The schematic that runs with the program. Says so, or why it cannot.
+pub fn schematic_beside(project: &Project) -> Option<beside::Plan> {
+    match beside::of(project) {
+        Ok(plan) => {
+            if let Some(p) = &plan {
+                eprintln!("{} runs with the program.", p.file);
+            }
+            plan
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            None
+        }
+    }
+}
+
 pub fn simulate(project: &Project, seconds: Option<f64>, breaks: &[String]) -> Result<bool> {
     let circuit = Circuit::load(&project.root, project.board)?;
     let broken = breaks.iter().map(|b| Mishap::parse(b, &circuit, project.board)).collect::<Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!(e))?;
@@ -355,7 +372,7 @@ pub fn simulate(project: &Project, seconds: Option<f64>, breaks: &[String]) -> R
     if end.is_none() && std::io::stdin().is_terminal() {
         eprintln!("Running on a simulated {}. Ctrl+C ends.", project.board.name);
     }
-    let simulation = Simulation::start(program, circuit.clone(), project.board, move |e| {
+    let simulation = Simulation::start(program, (circuit.clone(), schematic_beside(project)), project.board, move |e| {
         drop(tx.send(Event::Simulation(e)));
     });
     world::enter(&simulation, &scene);
@@ -392,6 +409,10 @@ pub fn simulate(project: &Project, seconds: Option<f64>, breaks: &[String]) -> R
     }
     drop(simulation);
     way.tell().iter().for_each(|l| println!("{l}"));
+    if let Some(b) = &last.beside {
+        let pins: Vec<String> = b.pins.iter().map(|(g, v)| format!("{} {v:.2} V", project.board.pin(*g))).collect();
+        println!("{}: {}", b.file, pins.join(", "));
+    }
     for p in &circuit.parts {
         if let Some(r) = last.reading(p) {
             println!("{}: {r}", p.kind.spec().name);

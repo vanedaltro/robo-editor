@@ -4,6 +4,7 @@ use super::judge::{Judge, Outcome};
 use super::search::Work;
 use super::{Step, Test};
 use crate::agent::{dial, find_part};
+use crate::beside;
 use crate::board::Board;
 use crate::circuit::{Circuit, Kind};
 use crate::mishap::Mishap;
@@ -34,6 +35,8 @@ pub struct Bench {
     pub circuit: Circuit,
     pub scene: Option<Scene>,
     pub code: Code,
+    /// The schematic that runs with the program, or why it cannot.
+    pub beside: Result<Option<beside::Plan>, String>,
 }
 
 impl Bench {
@@ -44,7 +47,7 @@ impl Bench {
             s.adopt(&circuit);
             s
         });
-        Self { board: project.board, circuit, scene, code }
+        Self { board: project.board, circuit, scene, code, beside: beside::of(project) }
     }
 
     /// With the interpreter, or why it cannot run this program.
@@ -181,7 +184,7 @@ impl Run {
         let due = deeds(&test.steps, bench.board, &bench.circuit, bench.scene.as_ref())?.into_iter().peekable();
         let Code::Quick(program) = &bench.code else { return Err("This program runs in real time only.".into()) };
         let program = program.with(params, values);
-        let sim = Simulation::watched(program, bench.circuit.clone(), bench.board, {
+        let sim = Simulation::watched(program, (bench.circuit.clone(), bench.beside.clone()?), bench.board, {
             let judge = judge.clone();
             move |at, e| judge.lock().unwrap().take(at.as_secs_f64(), e)
         });
@@ -245,7 +248,7 @@ fn in_real_time(program: PathBuf, bench: &Bench, test: &Test, start: u32, goal: 
     let mut due = deeds(&test.steps, bench.board, &bench.circuit, bench.scene.as_ref())?.into_iter().peekable();
     let mut hands = Hands { circuit: bench.circuit.clone(), ..Hands::default() };
     let (tx, rx) = channel();
-    let sim = Simulation::program(program, bench.circuit.clone(), bench.board, move |e| drop(tx.send((Instant::now(), e))));
+    let sim = Simulation::program(program, (bench.circuit.clone(), bench.beside.clone()?), bench.board, move |e| drop(tx.send((Instant::now(), e))));
     if let Some(s) = &bench.scene {
         sim.set_scene(Some(nudged(s, start)));
     }

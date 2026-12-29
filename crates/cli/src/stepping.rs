@@ -383,7 +383,8 @@ impl App {
                 let (debugger, tether) = Debugger::simulated(&plan, breakpoints, watches, send);
                 self.monitor.push(format!("Debugging on a simulated {}.", self.project.board.name), Tone::Success);
                 let send = self.sender(1, Incoming::Simulation);
-                let simulation = Simulation::debugged(plan.program, circuit, self.project.board, Some(tether), send);
+                let beside = self.schematic_beside();
+                let simulation = Simulation::debugged(plan.program, (circuit, beside), self.project.board, Some(tether), send);
                 simulation.set_scene(self.world_scene());
                 self.forget_trail();
                 self.link = Some(Connection::Simulation(simulation));

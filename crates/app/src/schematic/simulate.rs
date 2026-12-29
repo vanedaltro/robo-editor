@@ -40,6 +40,8 @@ pub struct Sim {
     pub numbers: bool,
     pub run: Option<Run>,
     pub done: Option<Done>,
+    /// The circuit as it was when it began to run with the program, for as long as it does.
+    live: Option<Arc<Netlist>>,
     /// Why the last run gave nothing.
     pub failed: Option<String>,
     pub form: Form,
@@ -115,6 +117,7 @@ impl Sim {
             numbers: true,
             run: None,
             done: None,
+            live: None,
             failed: None,
             form: Form::default(),
             asked: String::new(), quiet: false, again: false,
@@ -259,6 +262,46 @@ impl Schem {
         }
     }
 
+    // ---- With the program ----
+
+    /// What the circuit does at this moment beside the program.
+    pub fn show_live(&mut self, seen: &solder_core::beside::Seen, cx: &mut Context<Self>) {
+        // There are more frames than pictures.
+        if self.sim.done.as_ref().is_some_and(|d| Arc::ptr_eq(&d.results, &seen.results)) {
+            return;
+        }
+        if self.sim.live.is_none() {
+            self.stop(cx);
+        }
+        let first = self.sim.live.is_none();
+        let netlist = self.sim.live.get_or_insert_with(|| self.stage.ed.netlist()).clone();
+        let number = self.sim.done.as_ref().map_or(0, |d| d.number) + 1;
+        self.sim.failed = None;
+        self.sim.done = Some(Done { number, results: seen.results.clone(), netlist });
+        if !seen.results.plots.is_empty() {
+            self.show_curves(seen.results.clone());
+            if first {
+                self.plots.waves.open(PlotKind::Tran);
+                self.suggest_curves();
+            }
+        }
+        if seen.over && seen.results.failed() && self.panel != Some(super::Tab::Problems) {
+            self.panel = Some(super::Tab::Problems);
+        } else if self.panel.is_none() && !self.plots.closed && !self.plots.waves.kinds().is_empty() {
+            self.panel = Some(super::Tab::Curves);
+        }
+        cx.notify();
+    }
+    /// The program has ended. Its last picture stays.
+    pub fn live_over(&mut self, cx: &mut Context<Self>) {
+        if self.sim.live.take().is_some() {
+            cx.notify();
+        }
+    }
+    pub fn is_live(&self) -> bool {
+        self.sim.live.is_some()
+    }
+
     /// The circuit is another one than the last that was simulated.
     pub fn stale(&mut self) -> bool {
         let now = self.stage.ed.netlist();
@@ -268,7 +311,7 @@ impl Schem {
     /// Called after each change of the drawing.
     pub(super) fn simulate_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A slider has its own way, which does not wait for a pause.
-        if !self.sim.auto || self.slide.is_some() || self.sim.missing().is_some() {
+        if !self.sim.auto || self.is_live() || self.slide.is_some() || self.sim.missing().is_some() {
             return;
         }
         // Moving a part does not change what it does.
@@ -289,7 +332,7 @@ impl Schem {
     /// Follows a slider: one run after the other, each with the newest value. Stopping them for
     /// every step would never give a curve.
     pub(super) fn simulate_along(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sim.done.is_none() || self.sim.missing().is_some() {
+        if self.sim.done.is_none() || self.is_live() || self.sim.missing().is_some() {
             return;
         }
         if self.sim.run.is_some() {
@@ -353,6 +396,9 @@ impl Schem {
         // The first of the steps is the one that is found.
         let step = results.plots.first().filter(|p| !p.step.is_empty()).map(|p| p.step.iter().map(|(n, v)| format!("{n} = {}", value::format_with(*v, 4))).collect::<Vec<_>>().join(", "));
         let all: Vec<String> = moment.into_iter().chain(step).collect();
+        if all.is_empty() && self.is_live() {
+            return Some("Values now, with the program".into());
+        }
         (!all.is_empty()).then(|| format!("Values at {}", all.join(", ")))
     }
 

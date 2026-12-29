@@ -79,7 +79,7 @@ pub fn run(o: &Options) -> Result<bool> {
     let circuit = Circuit::load(&project.root, project.board)?;
     let scene = crate::world::of(&project, &circuit)?;
     let Some(program) = batch::prepare(&project)? else { return Ok(false) };
-    let simulation = Simulation::start(program, circuit, project.board, move |e| {
+    let simulation = Simulation::start(program, (circuit, crate::batch::schematic_beside(&project)), project.board, move |e| {
         drop(match e {
             sim::Event::Frame(f) => tx.send(Update::Pins(live::from_simulation(&f, project.board))),
             sim::Event::Line(l) => tx.send(Update::Line(l)),

@@ -95,12 +95,12 @@ fn with_article(name: &str) -> String {
 }
 
 /// `GND_2` is the second pin called GND.
-fn bare(pin: &str) -> &str {
+pub(crate) fn bare(pin: &str) -> &str {
     pin.rsplit_once('_').filter(|(a, n)| !a.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map_or(pin, |(a, _)| a)
 }
 
 /// The pad of the board that a net or pin is called after, such as `GPIO4`, `IO4` or `+3V3`.
-fn pad(name: &str, board: &Board) -> Option<String> {
+pub(crate) fn pad(name: &str, board: &Board) -> Option<String> {
     let n = name.trim_start_matches('+').to_uppercase();
     let number = n.strip_prefix("GPIO").or_else(|| n.strip_prefix("IO")).filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
     let vin = if board.is_arduino() { "VIN" } else { "5V" };
@@ -297,11 +297,26 @@ fn pair(reals: &mut Vec<Real>, board: &Board) {
     }
 }
 
+/// Whether a box stands for the board of the project, by its name.
+pub(crate) fn is_board(own: &str, board: &Board) -> bool {
+    let own = plain(own);
+    own == key(board.name) || own.starts_with("esp32") || own.starts_with("arduino")
+}
+
+fn key(t: &str) -> String {
+    word(&t.replace(" (", " ").replace([')', ','], "")).to_lowercase()
+}
+
+/// The name of a box without the number that tells it from others of its kind.
+fn plain(own: &str) -> String {
+    own.rsplit_once("_v").filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(own, |o| o.0).to_lowercase()
+}
+
 /// A box, such as those that a schematic of the breadboard has for modules.
 fn boxed(f: &Flat, own: &str, board: &Board) -> Found {
-    let key = |t: &str| word(&t.replace(" (", " ").replace([')', ','], "")).to_lowercase();
-    let own = own.rsplit_once("_v").filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(own, |o| o.0).to_lowercase();
-    if own == key(board.name) || own.starts_with("esp32") || own.starts_with("arduino") {
+    let of_board = is_board(own, board);
+    let own = plain(own);
+    if of_board {
         let pads: Vec<(String, String)> = f.pins.iter().filter_map(|(pin, net)| Some((pad(bare(pin), board)?, net.clone()))).collect();
         if !pads.is_empty() {
             return Found::Board(pads);

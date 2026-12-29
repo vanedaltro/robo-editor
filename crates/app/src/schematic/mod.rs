@@ -49,6 +49,8 @@ pub enum Happened {
     Kicad,
     /// The user wants this on the breadboard of the project.
     Breadboard,
+    /// The user switched on or off that this runs with the program.
+    Beside,
 }
 
 /// The line for adding parts by typing.
