@@ -16,6 +16,7 @@ install -Dm755 "$bin/solder-cli" "$usr/bin/solder-cli"
 install -Dm644 "$here/solder.desktop" "$usr/share/applications/solder.desktop"
 install -Dm644 "$here/../solder.png" "$usr/share/icons/hicolor/512x512/apps/solder.png"
 install -Dm644 "$here/../../LICENSE" "$usr/share/doc/solder/copyright"
+install -Dm644 "$here/../../THIRD-PARTY.md" "$usr/share/doc/solder/THIRD-PARTY.md"
 
 # The package archive gives the names of the packages that the programs are linked to.
 # The rest is opened while running, where only a person would notice that it is missing.
@@ -42,5 +43,5 @@ dpkg-deb --root-owner-group --build "$work/deb" "$out/solder-$version-linux-$arc
 
 name=solder-$version-linux-$arch
 mkdir "$work/$name"
-cp "$bin/solder" "$bin/solder-cli" "$here/solder.desktop" "$here/../solder.png" "$here/../../LICENSE" "$work/$name"
+cp "$bin/solder" "$bin/solder-cli" "$here/solder.desktop" "$here/../solder.png" "$here/../../LICENSE" "$here/../../THIRD-PARTY.md" "$work/$name"
 tar -C "$work" -czf "$out/$name.tar.gz" "$name"

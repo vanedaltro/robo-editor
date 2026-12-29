@@ -164,10 +164,10 @@
 <section id="schematics" class="wide">
   <div class="lead">
     <h2>Schematics with SPICE beside them</h2>
-    <p>Draw a circuit, and its SPICE code grows next to it. Wires find the pins, and you can branch off anywhere with a junction. Then ngspice simulates it, and a click on a wire shows its curve.</p>
+    <p>Draw a circuit, and its SPICE code grows next to it. Wires find the pins, and you can branch off anywhere with a junction. Press Run, and a click on a wire shows its curve. There is nothing to install, and it works in the browser demo too.</p>
   </div>
   <img src="img/schematic.png" width="1440" height="900" loading="lazy" alt="A transistor amplifier drawn as a schematic, with voltages and currents on it, its SPICE code beside it, and the simulated curves with two cursors below">
-  <p class="small">Frequency response, sweeps, FFT and measurements are there too, in the desktop app and in the terminal. Verilog, SystemVerilog, Verilog-A and Verilog-AMS files get colours and mistakes in the editor. Simulating needs ngspice, which is free. In the browser demo you can draw schematics, but not simulate them.</p>
+  <p class="small">Frequency response, sweeps, FFT and measurements are there too, in the desktop app and in the terminal. A module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the circuit, so digital and analog run together. The simulator is <a href="https://github.com/CyberdyneCorp/ohmic">Ohmic</a>, written in Rust; ngspice can give a second opinion.</p>
 </section>
 
 <section id="wiring" class="wide">
@@ -315,7 +315,7 @@
     <div>
       <h3>To simulate</h3>
       <p>Solder needs a C++ compiler. The <a href="https://github.com/vanedaltro/robo-editor#install">README</a> has one command for each system.</p>
-      <p>Schematics are simulated by ngspice: <code>brew install ngspice</code> or <code>sudo apt install ngspice</code>.</p>
+      <p>Schematics need nothing more: their simulator is part of Solder.</p>
       <p>To upload, Solder offers to install PlatformIO for you.</p>
       <p>Or <a href="https://github.com/vanedaltro/robo-editor#install">build it yourself</a> with Rust.</p>
     </div>

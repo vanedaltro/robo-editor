@@ -94,9 +94,10 @@ fn a_strange_file_starts_nothing() {
 fn a_counter_in_verilog_runs_in_a_circuit() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    std::fs::write(d.join("half.v"), "module half(input clk, output reg q);\n initial q = 0;\n always @(posedge clk) q <= ~q;\nendmodule\n").unwrap();
+    std::fs::write(d.join("half.v"), "module half(input clk, output reg q);\n initial q = 0;\n initial $display(\"hello\");\n always @(posedge clk) q <= ~q;\nendmodule\n").unwrap();
     std::fs::write(d.join("x.cir"), "Title\nV1 clk 0 PULSE(0 5 0 1n 1n 499n 1u)\nN1 clk q half\nR1 q 0 1k\n.hdl \"half.v\"\n.tran 10n 20u\n.end\n").unwrap();
-    let o = solder(d, &["run", "x.cir", "--plot", "v(q)", "-m", "frequency"]);
+    let o = solder(d, &["run", "x.cir", "--plot", "v(q)", "-m", "frequency", "--log"]);
+    assert!(err(&o).contains("\nhello\n"), "{}", err(&o));
     assert!(o.status.success() && out(&o).contains("frequency    500 kHz"), "{}{}", out(&o), err(&o));
     let o = solder(d, &["run", "x.cir", "--simulator", "nospice"]);
     assert!(!o.status.success() && err(&o).contains("ohmic, ngspice"), "{}", err(&o));

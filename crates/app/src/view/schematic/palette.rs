@@ -109,7 +109,9 @@ impl Render for Palette {
                     .into_any_element(),
             );
             let schem = self.schem.downgrade();
-            let file = Button::new("part-file").ghost().small().icon(IconName::FilePlus).label("Part from a file").tooltip("A module in Verilog or Verilog-A, or a .subckt, from a file beside this schematic");
+            let file = Button::new("part-file").ghost().w_full().h(px(32.)).px_2().justify_start().child(
+                h_flex().gap_2().child(div().w(px(34.)).flex().justify_center().child(Icon::new(IconName::Plus).small().text_color(muted))).child("Part from a file"),
+            ).tooltip("A module in Verilog or Verilog-A, or a .subckt, from a file beside this schematic");
             rows.push(div().mx_1().child(file.dropdown_menu(move |menu, _, cx| {
                 let files = schem.upgrade().map(|s| s.read(cx).part_files()).unwrap_or_default();
                 if files.is_empty() {

@@ -160,7 +160,7 @@ The same tools work in scripts and CI:
 | `solder-cli pins` | Live pins of the simulation. `--port` for a board with the helper, `--probe` for a second ESP32 |
 | `solder-cli identify` | What a connected board is, and what is on its I2C pins |
 | `solder-cli debug --break src/main.cpp:12` | Debug on the board with typed commands. `--simulate` does it in the simulator, without a board |
-| `solder-cli spice run FILE` | Simulate a schematic or a SPICE file with ngspice. See [below](#circuits-and-spice) |
+| `solder-cli spice run FILE` | Simulate a schematic or a SPICE file. See [below](#circuits-and-spice) |
 | `solder-cli machine generate src/door.fsm` | Write the C++ or C of a state machine. `new`, `check` and `draw` are [below](#state-machines) |
 | `solder-cli ask "Why does the motor not turn?"` | Ask the built-in assistant |
 | `solder-cli mcp` | Serve the project to another program's assistant |
@@ -306,7 +306,7 @@ Solder finds the moment at which an output switches, so the times of an oscillat
 
 You are told about a missing supply, an overloaded output, more than 3.3 V on a pin of the ESP32, an open comparator output that nothing pulls up, and inputs too close to the supply: on an LM358 or LM393, one of the two inputs has to stay 1.5 V below it.
 
-Not simulated: how fast an op-amp can be, its small input errors, and noise. Draw it [as a schematic](#as-a-schematic) to see its bandwidth with ngspice.
+Not simulated: how fast an op-amp can be, its small input errors, and noise. Draw it [as a schematic](#as-a-schematic) to see its bandwidth.
 
 ### Coils and switching converters
 
@@ -493,7 +493,7 @@ All of it can change while the simulation runs. It is never saved in `circuit.js
 
 The button with the traces under the circuit draws what is on the breadboard as a schematic, `circuit.schem`, and opens it. Every connection is the same, and the numbers are too: `resistor2` is `R2`. Resistors, capacitors, LEDs, transistors and the like get their own symbols. The ESP32, modules and chips become boxes with their pins, and the ESP32 shows the pins that are in use.
 
-You can simulate the drawing with ngspice, for the analog part of the circuit: the ESP32 gives its 3.3 V, regulators give their voltage, and light sensors, buzzers and DC motors that stand still are resistors. All other pins of boxes are open ends. Your program does not run there. It is a copy, so later changes to one do not reach the other.
+You can simulate the drawing, for the analog part of the circuit: the ESP32 gives its 3.3 V, regulators give their voltage, and light sensors, buzzers and DC motors that stand still are resistors. All other pins of boxes are open ends. Your program does not run there. It is a copy, so later changes to one do not reach the other.
 
 ### From a schematic to the breadboard
 
@@ -896,11 +896,11 @@ On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
 ## Circuits and SPICE
 
-The breadboard shows how an ESP32 is wired. For analog circuits, such as filters, amplifiers and power supplies, there are schematics: files ending in `.schem`, simulated with [ngspice](https://ngspice.sourceforge.io). Install it with `brew install ngspice` or `sudo apt install ngspice`. On Windows, unpack it so that `C:\Spice64\bin\ngspice_con.exe` exists.
+The breadboard shows how an ESP32 is wired. For analog circuits, such as filters, amplifiers and power supplies, there are schematics: files ending in `.schem`. Solder simulates them itself, with [Ohmic](https://github.com/CyberdyneCorp/ohmic), and there is nothing to install. [ngspice](#a-second-simulator) can be used too.
 
 ### In the desktop app
 
-**New schematic** is on the welcome page and in the title bar, with examples to start from. The website shows the same editor, but cannot simulate.
+**New schematic** is on the welcome page and in the title bar, with examples to start from. The website has the same editor, and simulates too.
 
 - **Add parts** by typing: `res`, `10k`, `2n3904`, `gnd`. Enter picks one, the next click places it. Or drag from the list on the left.
 - **Wire** by dragging from a pin, a junction or the loose end of a wire. While you draw, all pins light up, the end jumps to what is near it, and dropping it on a part takes the nearest pin. Wires find their way around parts, and follow when you move one. W starts at the wire under the pointer; pressed over nothing, it draws one wire after another.
@@ -941,7 +941,7 @@ solder-cli spice build filter.schem           # puts it on the breadboard of the
 solder-cli spice kicad filter.schem           # a folder with the same for KiCad
 ```
 
-`check` and `run` take SPICE files too. Without an analysis on the command line, those in the file run: `--op`, `--tran`, `--ac`, `--dc`, `--noise` and `--tf` replace them. `--measure all` prints everything that can be measured on a curve.
+`check` and `run` take SPICE files too. `--simulator ngspice` computes the same with [ngspice](#a-second-simulator). Without an analysis on the command line, those in the file run: `--op`, `--tran`, `--ac`, `--dc`, `--noise` and `--tf` replace them. `--measure all` prints everything that can be measured on a curve.
 
 ### Good to know
 
@@ -949,9 +949,41 @@ solder-cli spice kicad filter.schem           # a folder with the same for KiCad
 
 **Models.** Common diodes, transistors, an op-amp and a 555 come with Solder. They are simple and meant for trying things out, not for checking a product: use the model from the maker of the part for that. Zener diodes are named by their voltage, such as `Z5V1`.
 
-**Files from others.** A SPICE file can hold commands that start programs. Solder leaves them out, and reads included files only from the folder of the circuit. `--allow-programs` and `--allow-files` change that for one run. Use them only for files you trust.
+**Files from others.** A SPICE file can hold commands that start programs. Solder leaves them out, and reads included files only from the folder of the circuit. `--allow-files` changes that for one run, and with ngspice there is `--allow-programs`. Use them only for files you trust.
 
-**Verilog-A.** A circuit can use `.va` files with `.hdl "file.va"`. This needs [OpenVAF-Reloaded](https://github.com/OpenVAF/OpenVAF-Reloaded) on the PATH and `--allow-programs`, because the model becomes a program.
+### Verilog in a circuit
+
+A module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the circuit, beside resistors and transistors. Put its file into the folder of the schematic or a folder inside it. Then choose the file under **Part from a file**, at the end of the list of parts, or in the terminal with Ctrl+P and "part from a Verilog". The first module hangs at the pointer, and a click places it. Its outputs are on the right, and a vector has a pin for each bit.
+
+- **Voltages.** The outputs of a digital module give 5 V. For 3.3 V, as on an ESP32, set `vhigh` in the settings of the part. Its inputs switch in the middle.
+- **After a change** of the file, only simulate again. If its ports changed, choose the file again.
+- **Text** of `$display` is under **Log** beside the curves, and `solder-cli spice run --log` prints it.
+- **Width.** A vector such as `[width-1:0]` has the width that the file gives. Another width needs another number in the file.
+
+In a SPICE file, the same is two lines: `.hdl "counter.v"`, and `N1 clk q1 q0 counter` with a node for each bit. A module in Verilog-A needs a `.model` line too, such as `.model fast diode_va is=1e-14`, and `N1 a 0 fast`.
+
+```verilog
+module half(input clk, output reg q);
+  initial q = 0;
+  always @(posedge clk) q <= ~q;
+endmodule
+```
+
+This runs beside the circuit of a schematic. The program of your ESP32 does not take part in it yet.
+
+### A second simulator
+
+Ohmic is young, so for an important result ask ngspice as well. Install it with `brew install ngspice` or `sudo apt install ngspice`. On Windows, unpack the [64-bit download](https://ngspice.sourceforge.io/download.html) so that `C:\Spice64\bin\ngspice_con.exe` exists.
+
+Then choose it with the arrow beside **Run**, in the terminal with Ctrl+P and "choose the simulator", or with `--simulator ngspice`. The apps remember it, and `SOLDER_SIMULATOR=ngspice` sets it for everything.
+
+| | Ohmic | ngspice |
+| --- | --- | --- |
+| Install | Part of Solder | A program of its own |
+| In the browser | Yes | No |
+| Verilog, SystemVerilog, Verilog-AMS | Yes | No |
+| Verilog-A | Yes | With [OpenVAF-Reloaded](https://github.com/OpenVAF/OpenVAF-Reloaded) on the PATH, and only if you allow programs |
+| `.control` scripts, compiled models | No | If you allow programs |
 
 ### Schematics for KiCad
 
@@ -1010,7 +1042,7 @@ The mouse chooses, moves parts, scrolls and zooms.
 
 **In the SPICE code,** the lines of the chosen part are marked, and the cursor in the code marks the part or net in the drawing. Type a new value, and the drawing follows. Connections change only in the drawing; if a change is not possible, the line below says why, and Esc brings the old text back.
 
-**Simulating** needs ngspice. Without it, everything else works. If a circuit wants to start programs or read files outside of its folder, Solder shows them and asks. The answer counts for this file until you close Solder, and Solder asks again if those lines or files change.
+**Simulating** needs nothing more; [ngspice](#a-second-simulator) is a choice. If a circuit wants to start programs with ngspice, or read files outside of its folder, Solder shows them and asks. The answer counts for this file until you close Solder, and Solder asks again if those lines or files change.
 
 | Key | In the curves |
 | --- | --- |
@@ -1041,7 +1073,7 @@ The mouse chooses, moves parts, scrolls and zooms.
   - `syntax.rs` says which language a file is and how to edit it, for both apps. `syntax/lex.rs` finds the words of Verilog and SPICE, `syntax/words/` lists and describes them. `index.rs` knows what is defined where, with `index/verilog.rs` and `index/netlist.rs`. To look for false alarms in real designs, run `SOLDER_CORPUS=~/designs cargo test -p solder-core --lib -- --ignored corpus --nocapture`.
   - `capture/` is the scope without its screen, `scope.rs` and `live.rs` say where signals and pin states come from, `probe.rs` talks to the instrument and `probe/` is its firmware. `identify.rs` finds out what a board is, and `identify/` is the I2C scanner that runs from the chip's memory.
   - `agent/` has the tools for language models, `mcp.rs` the MCP server, and `assistant/` the built-in assistant (feature `assistant`). `door.rs` is the socket through which other programs reach the open app.
-  - `schematic/` has schematics: symbols, editing, nets, checks, and SPICE code in both directions. `spice/` simulates and measures; the trait `Simulator` in `spice.rs` is where another simulator than ngspice fits in. [schematic-api.md](schematic-api.md) shows how a front end uses them. Tests that need ngspice are skipped without it; `SOLDER_NGSPICE` can name the program.
+  - `schematic/` has schematics: symbols, editing, nets, checks, and SPICE code in both directions. `spice/` simulates and measures; with `ohmic.rs` or `ngspice.rs` behind the trait `Simulator` in `spice.rs`. [schematic-api.md](schematic-api.md) shows how a front end uses them. The comparison with ngspice is skipped without it; `SOLDER_NGSPICE` can name the program.
 - `crates/app`: the GPUI application. `workspace.rs` holds project state, `schematic/` what the schematic editor does and `view/schematic/` how it looks, `session.rs` builds and serial, `language.rs` completion, `colours.rs` Verilog and SPICE in the editor, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
 - `crates/app/web` and `crates/app/src/web`: the browser demo. In the core, `sketch/` interprets the sketch there, `clock.rs` and `disk.rs` stand in for the time and files of the computer. `.github/workflows/pages.yml` publishes it with the page in `site/`.
 - `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs`, `live.rs` and `machine.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, `schematic.rs` and its folder the schematics (`pen.rs` and `scene.rs` draw, `keys.rs` edits, `text.rs` is the SPICE code, `simulate.rs` runs it, `graph.rs` and `waves.rs` show the curves), and `terminal.rs` colours and crashes. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`. `tests/screen.rs` runs the editor in a terminal of its own.
@@ -1057,7 +1089,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
 - Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
-- Schematics have no buses of their own; those of KiCad become names. They were used by hand on macOS only; on Linux and Windows the tests simulate them with ngspice. Verilog-A was tried only with a stand-in for OpenVAF.
+- Schematics have no buses of their own; those of KiCad become names. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.

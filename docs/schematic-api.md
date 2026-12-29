@@ -107,16 +107,22 @@ Values, models, parameters, the shape of a source (`SIN` to `PULSE`), names of p
 
 ## What a circuit may do
 
-A circuit can come from anybody, and ngspice can start programs from a circuit file. So the simulator never gets the file as it is:
+A circuit can come from anybody, and ngspice can start programs from a circuit file. So a simulator never gets the file as it is:
 
 - `spice::deck::prepare` builds a new one from the kinds of lines it knows. `.control` blocks, `shell`, `system`, models that open files and unknown commands are left out, with a warning.
-- Included files are read by Solder and not by ngspice, and only inside the folder of the circuit.
+- Included files are read by Solder and not by the simulator, and only inside the folder of the circuit. Ohmic reads the files of modules through Solder, with the same limit.
 - ngspice runs without the user's start-up files, in an empty folder of its own.
 
-`Job::trust` lifts this, for `programs` and for `files`. A `Problem` with `needs` says which one would help. Ask the user, for this file, and never store the answer in the file itself. Verilog-A counts as a program, because it is compiled to code that runs.
+`Job::trust` lifts this, for `programs` and for `files`. A `Problem` with `needs` says which one would help. Ask the user, for this file, and never store the answer in the file itself. With ngspice, Verilog-A counts as a program, because it is compiled to code that runs. Ohmic never starts a program.
 
-## Another simulator
+## Simulators
 
-`spice::Simulator` is the boundary, and its documentation says what a library in Rust has to do: take the circuit from `deck::prepare`, look at `stop` often, name vectors as SPICE does, and put a line on each problem. Then change `spice::builtin()`. Only `spice/ngspice.rs`, `raw.rs` and `explain.rs` know ngspice. `supports` tells front ends which analyses to offer.
+There are two. `spice::Ohmic` is a library in Rust, part of Solder, and also works in a browser. `spice::Ngspice` starts the program ngspice. `spice::all()` lists those that exist here, `spice::usual()` gives the one to use, and `spice::choose` stores the user's choice. `SOLDER_SIMULATOR=ngspice` goes before that choice.
 
-ngspice is looked for in `SOLDER_NGSPICE`, on the PATH and in the usual places. `Simulator::check` gives its version, or what to install. In the browser it is always missing: hide the button, everything else works.
+`spice::Simulator` is the boundary, and its documentation says what another one has to do: take the circuit from `deck::prepare`, look at `stop` often, name vectors as SPICE does, and put a line on each problem. `spice/runs.rs` divides the work over the processor. `supports` tells front ends which analyses to offer. The tests in `spice/ohmic_tests.rs` compare both simulators on all examples.
+
+ngspice is looked for in `SOLDER_NGSPICE`, on the PATH and in the usual places. `Simulator::check` gives its version, or what to install.
+
+## Parts from files
+
+`files_with_parts(folder)` lists the files that can have parts, and `Editor::add_file` offers those of one file: each `.subckt`, and each module in Verilog or Verilog-A. Vectors have a pin for each bit. Calling it again reads the file again.

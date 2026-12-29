@@ -98,6 +98,9 @@ pub struct Run {
     /// Print all points as comma-separated values instead of a plot
     #[arg(long)]
     csv: bool,
+    /// Print what the simulator said too, such as the text of $display in Verilog
+    #[arg(long)]
+    log: bool,
     /// The simulator: ohmic, which is built in, or ngspice [default: ohmic, or your choice in Solder]
     #[arg(long, value_name = "NAME")]
     simulator: Option<String>,
@@ -307,6 +310,9 @@ fn simulate(o: &Run) -> Result<bool> {
         Err(Failure::Stopped) => return Err(Interrupted("Stopped.".into()).into()),
         Err(Failure::Unavailable(u)) => bail!("{u}"),
     };
+    if o.log {
+        let _ = write!(std::io::stderr(), "{}", results.log);
+    }
     let known = drawing.as_ref().ok().map(|(s, n)| (&**s, n));
     let mut good = report(&o.file, &results.problems, known);
     let mut out = std::io::stdout().lock();
