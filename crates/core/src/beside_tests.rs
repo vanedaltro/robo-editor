@@ -207,6 +207,6 @@ fn the_circuit_answers_a_compiled_program_as_quickly() {
     let mut us = delays(&lines);
     us.sort_by(f64::total_cmp);
     println!("native: {us:?}");
-    // A busy computer may hold up a few of them.
-    assert!(us.len() > 20 && us[us.len() / 2] < 7000., "{us:?}");
+    // Usually 6 to 8 ms, depending on the computer. With steps of 10 ms none was below 17.
+    assert!(us.len() > 20 && us[us.len() / 2] < 12000., "{us:?}");
 }
