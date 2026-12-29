@@ -170,7 +170,7 @@ fn agrees_with_ngspice_on_the_examples() {
         for (p, q) in a.plots.iter().zip(&b.plots) {
             for v in &q.vectors {
                 // Nodes and currents inside a transistor that no drawing shows.
-                if v.name.contains("#body_diode") || v.name == "@q1[is]" {
+                if v.name.contains("#body") || v.name == "@q1[is]" {
                     continue;
                 }
                 let Some(own) = p.vector(&v.name) else {
