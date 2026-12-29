@@ -33,7 +33,7 @@ pub use build::{Built, to_circuit};
 pub use check::{Finding, check};
 pub use editor::Editor;
 pub use from_kicad::import_kicad;
-pub use import::import;
+pub use import::{files_with_parts, import};
 pub use netlist::{Netlist, Target, netlist};
 pub use nets::{Connections, connections};
 pub use symbols::{Library, Symbol};

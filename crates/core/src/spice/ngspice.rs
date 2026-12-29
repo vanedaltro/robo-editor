@@ -161,6 +161,9 @@ impl Simulator for Ngspice {
         "ngspice"
     }
 
+    fn about(&self) -> &'static str {
+        "a program of its own, also for .control scripts"
+    }
     fn check(&self) -> Result<String, Unavailable> {
         let program = self.find()?;
         let (lines, _) = run_tool(&program, vec!["--version".into()], &std::env::temp_dir(), &Stop::default(), |_| {});
@@ -198,7 +201,12 @@ impl Ngspice {
     /// Compiles the Verilog-A sources to `model0.osdi` and so on. None if one failed.
     fn models(&self, deck: &Deck, folder: &Path, stop: &Stop, results: &mut Results) -> Option<usize> {
         let mut count = 0;
-        for (source, line) in &deck.veriloga {
+        for (source, line, _) in &deck.veriloga {
+            if veriloga::digital(source) {
+                let name = source.file_name().unwrap_or_default().to_string_lossy();
+                results.problems.push(Problem::error(format!("ngspice cannot simulate {name}, which is Verilog. Choose Ohmic as the simulator")).at(*line));
+                return None;
+            }
             let openvaf = match self.openvaf.clone().map_or_else(veriloga::find, Ok) {
                 Ok(p) => p,
                 Err(u) => {

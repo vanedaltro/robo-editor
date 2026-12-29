@@ -35,6 +35,9 @@ impl Simulator for Ohmic {
         "ohmic"
     }
 
+    fn about(&self) -> &'static str {
+        "built in, also for Verilog and Verilog-A"
+    }
     fn check(&self) -> Result<String, Unavailable> {
         Ok(format!("ohmic {VERSION}"))
     }
@@ -120,8 +123,8 @@ fn text(run: &Run, currents: bool) -> (String, Vec<Option<usize>>) {
         t.push('\n');
         from.push(of);
     };
-    for (source, _) in &run.deck.veriloga {
-        add(&format!(".hdl \"{}\"", source.display()), None);
+    for (source, _, macros) in &run.deck.veriloga {
+        add(format!(".hdl \"{}\" {macros}", source.display()).trim_end(), None);
     }
     for (i, l) in run.deck.lines.iter().enumerate() {
         add(&l.text, Some(i));

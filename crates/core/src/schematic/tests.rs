@@ -729,12 +729,59 @@ fn the_documented_loop() {
     job.currents = true;
     job.analyses = vec![Analysis::dc("V1", "0", "2", "1"), Analysis::Op];
     let (tx, rx) = std::sync::mpsc::channel();
-    let _run = crate::spice::start(crate::spice::builtin(), job, move |e| drop(tx.send(e)));
+    let _run = crate::spice::start(crate::spice::usual(), job, move |e| drop(tx.send(e)));
     let r = loop {
         if let crate::spice::Event::Finished(r) = rx.recv().unwrap() { break r.unwrap() }
     };
     let op = r.operating().unwrap();
     assert!(op.net("OUT").is_some() && n.current(&op, ed.sheet().part_named("R1").unwrap().id).is_some());
+}
+
+/// A counter from a Verilog file, drawn between a clock and resistors that add its bits.
+#[test]
+fn a_verilog_file_is_a_part() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("hdl")).unwrap();
+    let source = "module counter #(parameter width = 2) (input clk, output reg [width-1:0] q);\n initial q = 0;\n always @(posedge clk) q <= q + 1;\nendmodule\n";
+    std::fs::write(dir.path().join("hdl/counter.v"), source).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "").unwrap();
+    assert_eq!(import::files_with_parts(dir.path()), ["hdl/counter.v"]);
+    let mut e = Editor::new(Schematic::default());
+    assert!(e.add_file(dir.path(), "notes.txt").is_err() && e.add_file(dir.path(), "gone.v").is_err());
+    assert_eq!(e.add_file(dir.path(), "hdl/counter.v").unwrap(), ["va:counter"]);
+    let mut part = e.new_part("va:counter").unwrap();
+    part.params.insert("vhigh".into(), "3.3".into());
+    let id = e.place(part);
+    let symbol = e.library().get("va:counter").unwrap().clone();
+    let pins: Vec<Point> = e.sheet().part(id).unwrap().pins(&symbol).collect();
+    assert!(pins[0].x < 0 && pins[1].x > 0 && pins[2].x == pins[1].x && pins[1].y < pins[2].y, "{pins:?}");
+    for (pin, net) in pins.iter().zip(["clk", "high", "low"]) {
+        e.place_label(LabelKind::Net, net, *pin, 0);
+    }
+    e.place_directive("V1 clk 0 PULSE(0 3.3 1u 1n 1n 499n 1u)\nR1 high 0 10k\nR2 low 0 10k", pt(0, 20));
+    let n = e.netlist();
+    assert!(n.text.contains("N1 clk high low N1_model") && n.text.contains(".hdl \"hdl/counter.v\""), "{}", n.text);
+    let mut job = Job::new(n.text.clone(), dir.path());
+    job.analyses = vec![Analysis::parse(".tran 10n 6u").unwrap()];
+    let run = |s: &dyn crate::spice::Simulator| s.run(&job, &|_| {}, &Stop::default()).unwrap();
+    let r = run(&crate::spice::Ohmic);
+    assert_eq!(r.problems, [], "{}", n.text);
+    let p = r.plot(PlotKind::Tran).unwrap();
+    let time = p.axis.as_ref().unwrap().data.magnitudes();
+    let at = |net: &str, t: f64| p.vector(&format!("v({net})")).unwrap().data.real(time.partition_point(|x| *x < t)).unwrap();
+    // One edge at 1 µs, the next at 2 µs, and so on.
+    for (i, (high, low)) in [(0., 0.), (0., 3.3), (3.3, 0.), (3.3, 3.3), (0., 0.)].into_iter().enumerate() {
+        let t = i as f64 * 1e-6 + 0.8e-6;
+        assert!((at("high", t) - high).abs() < 0.05 && (at("low", t) - low).abs() < 0.05, "{} {} at {t}", at("high", t), at("low", t));
+    }
+    for s in both().iter().filter(|s| s.name() == "ngspice") {
+        let r = run(&**s);
+        assert!(r.failed() && r.problems[0].message.contains("Choose Ohmic"), "{:?}", r.problems);
+    }
+    // The file has another output now.
+    std::fs::write(dir.path().join("hdl/counter.v"), source.replace("width = 2", "width = 3")).unwrap();
+    e.add_file(dir.path(), "hdl/counter.v").unwrap();
+    assert_eq!((e.schematic().symbols.len(), e.library().get("va:counter").unwrap().pins.len()), (1, 4));
 }
 
 #[test]

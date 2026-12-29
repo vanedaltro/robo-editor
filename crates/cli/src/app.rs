@@ -930,6 +930,9 @@ impl App {
             actions::NEW_SCHEMATIC => self.choose_schematic(session)?,
             actions::IMPORT_SCHEMATIC => self.import_schematic(session)?,
             actions::NEXT_PIN | actions::LAST_PIN => self.schematic_action(action),
+            actions::PART_FILE if self.view == View::Schematic => self.choose_part_file(session)?,
+            actions::PART_FILE => self.say("Open a schematic first: Alt+C.", Tone::Hint),
+            actions::SIMULATOR => self.choose_simulator(session)?,
             actions::NEW_SHEET if self.view == View::Schematic => self.ask(Prompt::NewSheet, session)?,
             actions::NEW_SHEET => self.say("Open a schematic first: Alt+C.", Tone::Hint),
             actions::FIND | actions::FIND_NEXT | actions::GO_TO_LINE if matches!(self.view, View::Screens | View::World) => {

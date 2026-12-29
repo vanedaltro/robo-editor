@@ -536,7 +536,8 @@ impl App {
                 return Ok(());
             }
             (Card::Analyses { .. }, KeySymbol::Character('a')) if !typing => {
-                let known = |line: &str| Analysis::parse(line).is_ok_and(|a| solder_core::spice::builtin().supports(&a));
+                let simulator = self.desk.simulator.clone();
+                let known = |line: &str| Analysis::parse(line).is_ok_and(|a| simulator.supports(&a));
                 let items = NEW_ANALYSES.iter().filter(|(l, _)| known(l)).map(|(line, about)| Item::new(*line, *about, Pick::Analysis(line))).collect();
                 return self.pick("Add an analysis", items, session);
             }
@@ -726,6 +727,28 @@ impl App {
         self.start_placing(Thing::Part { symbol: format!("sheet:{name}"), value: String::new(), params: Default::default() });
         self.say(format!("Enter places the sheet {name}, then i goes inside. Its names of the kinds input, output and port are its pins."), Tone::Hint);
         true
+    }
+
+    pub fn choose_part_file(&mut self, session: &mut Session) -> Result<()> {
+        let Some(doc) = self.desk.doc() else { return Ok(()) };
+        let files = solder_core::schematic::files_with_parts(doc.folder());
+        if files.is_empty() {
+            self.say("There is no .v, .sv, .va or .lib file in the folder of this schematic.", Tone::Hint);
+            return Ok(());
+        }
+        self.pick("Part from a file", files.into_iter().map(|f| Item::new(f.clone(), "", Pick::PartFile(f))).collect(), session)
+    }
+    pub fn add_part_file(&mut self, file: &str) {
+        let Some(doc) = self.desk.doc() else { return };
+        let folder = doc.folder().to_path_buf();
+        match doc.ed.add_file(&folder, file) {
+            Ok(ids) => {
+                self.start_placing(Thing::Part { symbol: ids[0].clone(), value: String::new(), params: Default::default() });
+                let more = if ids.len() > 1 { format!(" {} has {} parts; a, then a name, finds the others.", file, ids.len()) } else { String::new() };
+                self.say(format!("Enter places it.{more}"), Tone::Hint);
+            }
+            Err(e) => self.say(e, Tone::Error),
+        }
     }
 
     fn next_finding(&mut self) {

@@ -37,6 +37,9 @@ pub enum Pick {
     /// A new schematic, empty or from an example.
     Schematic(Option<&'static str>),
     Analysis(&'static str),
+    Simulator(&'static str),
+    /// A file with parts, seen from the schematic.
+    PartFile(String),
     /// A mistake in the open schematic.
     Finding(usize),
     /// A voltage or current, to put on the curves or take off.
@@ -255,6 +258,14 @@ impl App {
             Pick::Schematic(example) => self.ask_schematic(example, session),
             Pick::Analysis(line) => {
                 self.add_analysis(line);
+                Ok(())
+            }
+            Pick::PartFile(file) => {
+                self.add_part_file(&file);
+                Ok(())
+            }
+            Pick::Simulator(name) => {
+                self.use_simulator(name);
                 Ok(())
             }
             Pick::Finding(ix) => {

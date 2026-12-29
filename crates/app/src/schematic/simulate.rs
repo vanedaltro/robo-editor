@@ -16,9 +16,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A browser has no simulator. The feature `look` is for tests of the views.
-pub const POSSIBLE: bool = !crate::DEMO || cfg!(feature = "look");
-
 /// How long the user pauses before a change is simulated, or typed text counts.
 const PAUSE: Duration = Duration::from_millis(400);
 
@@ -26,7 +23,7 @@ fn simulator() -> Arc<dyn Simulator> {
     #[cfg(all(feature = "look", target_family = "wasm"))]
     return Arc::new(crate::web::look::Look);
     #[cfg(not(all(feature = "look", target_family = "wasm")))]
-    spice::builtin()
+    spice::usual()
 }
 
 pub struct Sim {
@@ -123,8 +120,11 @@ impl Sim {
             asked: String::new(), quiet: false, again: false,
             placed: None,
             waiting: Task::ready(()),
-            _check: if POSSIBLE { look_for(window, cx) } else { Task::ready(()) },
+            _check: look_for(simulator(), window, cx),
         }
+    }
+    pub fn folder(&self) -> &std::path::Path {
+        &self.folder
     }
     pub fn missing(&self) -> Option<&Unavailable> {
         self.ready.as_ref()?.as_ref().err()
@@ -132,8 +132,7 @@ impl Sim {
 }
 
 /// Asks the simulator for its version, which can start a program.
-fn look_for(window: &mut Window, cx: &mut Context<Schem>) -> Task<()> {
-    let simulator = simulator();
+fn look_for(simulator: Arc<dyn Simulator>, window: &mut Window, cx: &mut Context<Schem>) -> Task<()> {
     cx.spawn_in(window, async move |this, cx| {
         let found = cx.background_executor().spawn(async move { simulator.check() }).await;
         let _ = this.update(cx, |this, cx| {
@@ -148,8 +147,17 @@ impl Schem {
     pub fn look_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sim.ready = None;
         self.sim.failed = None;
-        self.sim._check = look_for(window, cx);
+        self.sim._check = look_for(self.sim.simulator.clone(), window, cx);
         cx.notify();
+    }
+    /// Another simulator, for this schematic and for all that are opened from now on.
+    pub fn use_simulator(&mut self, simulator: Arc<dyn Simulator>, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop(cx);
+        // Without the file it lasts as long as this schematic is open.
+        let _ = spice::choose(simulator.name());
+        self.sim.simulator = simulator;
+        self.sim.asked.clear();
+        self.look_again(window, cx);
     }
 
     // ---- Running ----
@@ -158,9 +166,6 @@ impl Schem {
         self.start(false, window, cx);
     }
     fn start(&mut self, quiet: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !POSSIBLE {
-            return;
-        }
         if self.sim.missing().is_some() {
             self.panel = Some(super::Tab::Problems);
             return cx.notify();
@@ -263,7 +268,7 @@ impl Schem {
     /// Called after each change of the drawing.
     pub(super) fn simulate_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A slider has its own way, which does not wait for a pause.
-        if !self.sim.auto || self.slide.is_some() || self.sim.missing().is_some() || !POSSIBLE {
+        if !self.sim.auto || self.slide.is_some() || self.sim.missing().is_some() {
             return;
         }
         // Moving a part does not change what it does.
@@ -284,7 +289,7 @@ impl Schem {
     /// Follows a slider: one run after the other, each with the newest value. Stopping them for
     /// every step would never give a curve.
     pub(super) fn simulate_along(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sim.done.is_none() || self.sim.missing().is_some() || !POSSIBLE {
+        if self.sim.done.is_none() || self.sim.missing().is_some() {
             return;
         }
         if self.sim.run.is_some() {

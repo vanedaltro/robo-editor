@@ -48,8 +48,9 @@ pub struct Deck {
     pub lines: Vec<Line>,
     pub analyses: Vec<(Analysis, Option<usize>)>,
     pub steps: Vec<(Step, Option<usize>)>,
-    /// Verilog-A sources from `.hdl "file.va"`, to compile before the run.
-    pub veriloga: Vec<(PathBuf, Option<usize>)>,
+    /// Verilog-A and Verilog sources from `.hdl "file.va"`, and the macros set after the name,
+    /// such as `define=FAST`.
+    pub veriloga: Vec<(PathBuf, Option<usize>, String)>,
     /// Compiled models from `.hdl "file.osdi"`. Only with [`Trust::programs`].
     pub compiled: Vec<PathBuf>,
     /// `.control` blocks. Only with [`Trust::programs`].
@@ -227,8 +228,9 @@ impl Reader {
                     ..Problem::error(format!("{name} is compiled code. Use its Verilog-A source, or allow Solder to run code from this circuit")).at(line)
                 });
             }
-        } else if !self.deck.veriloga.iter().any(|(p, _)| *p == full) {
-            self.deck.veriloga.push((full, line));
+        } else if !self.deck.veriloga.iter().any(|v| v.0 == full) {
+            let macros: Vec<_> = words[1..].iter().filter(|w| w.to_lowercase().starts_with("define=")).cloned().collect();
+            self.deck.veriloga.push((full, line, macros.join(" ")));
         }
     }
 }

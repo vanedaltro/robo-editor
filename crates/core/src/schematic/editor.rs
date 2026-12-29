@@ -3,6 +3,7 @@
 
 use super::edit::{self, Align, Change, Hit, Ids};
 use super::{Connections, Finding, Label, LabelKind, Library, Netlist, Note, Directive, Part, Point, Schematic, Setup, Sheet, Target, apply, check, import, netlist, nets, pt};
+use std::path::Path;
 use std::sync::Arc;
 
 /// Enough to go back, without filling the memory with a large schematic.
@@ -147,6 +148,26 @@ impl Editor {
         self.same = None;
         self.changed();
         true
+    }
+
+    /// Offers the parts of a file, and returns their symbols. Those that the drawing has from it
+    /// already become what the file says now. `file` is seen from the folder of the schematic.
+    pub fn add_file(&mut self, folder: &Path, file: &str) -> Result<Vec<String>, String> {
+        let bytes = crate::disk::read(folder.join(file)).map_err(|e| format!("Cannot read {file}: {e}"))?;
+        let found = super::import::symbols_in(&String::from_utf8_lossy(&bytes), file);
+        if found.is_empty() {
+            return Err(format!("{file} has no part. A part is a .subckt with nodes, or a module with ports"));
+        }
+        let ids = found.iter().map(|f| f.id()).collect();
+        self.edit(|s| {
+            for f in found {
+                match s.symbols.iter_mut().find(|o| o.id().eq_ignore_ascii_case(&f.id())) {
+                    Some(old) => *old = f,
+                    None => s.symbols.push(f),
+                }
+            }
+        });
+        Ok(ids)
     }
 
     /// A part to show at the cursor before it is placed.
