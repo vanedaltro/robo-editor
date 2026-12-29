@@ -383,6 +383,13 @@ impl Schem {
         }
     }
 
+    /// The expression that plots a net of the open sheet: its voltage, or the number on a bus.
+    pub fn net_curve(&mut self, net: usize) -> Option<String> {
+        let (n, path) = (self.stage.ed.netlist(), self.way());
+        let ed = &self.stage.ed;
+        Names { schematic: ed.schematic(), library: ed.library(), netlist: &n, path: &path, sheet: ed.sheet_index() }.curve(net)
+    }
+
     /// The first cursor, if it is on curves over time.
     pub fn moment(&self) -> Option<f64> {
         let w = &self.plots.waves;

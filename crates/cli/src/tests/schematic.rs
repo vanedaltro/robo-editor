@@ -577,6 +577,43 @@ fn a_verilog_file_becomes_a_part() {
 }
 
 #[test]
+fn a_bus_is_thick_and_has_a_number() {
+    let mut b = Bench::schematic("rc-low-pass", 120, 40);
+    let folder = b.doc().folder().to_path_buf();
+    std::fs::write(folder.join("count.v"), "module count(input clk, output reg [3:0] q);\n initial q = 5;\n always @(posedge clk) q <= q + 1;\nendmodule\n").unwrap();
+    let ed = &mut b.doc().ed;
+    ed.select_all();
+    ed.delete();
+    ed.set_analyses(vec![solder_core::schematic::Setup { analysis: spice::Analysis::parse(".op").unwrap(), on: true }, solder_core::schematic::Setup { analysis: spice::Analysis::parse(".tran 10n 3.7u").unwrap(), on: true }]);
+    ed.add_file(&folder, "count.v").unwrap();
+    let id = ed.place(ed.new_part("bus:count").unwrap());
+    let symbol = ed.library().get("bus:count").unwrap().clone();
+    let pins: Vec<_> = ed.sheet().part(id).unwrap().pins(&symbol).collect();
+    ed.wire(&[pins[1], pt(pins[1].x + 12, pins[1].y)]);
+    ed.place_label(solder_core::schematic::LabelKind::Net, "q[3:0]", pt(pins[1].x + 9, pins[1].y), 0);
+    ed.place_label(solder_core::schematic::LabelKind::Net, "clk", pins[0], 0);
+    ed.place_directive("V1 clk 0 PULSE(0 5 1u 1n 1n 499n 1u)", pt(0, 12));
+    simulate(&mut b);
+    b.keys("V");
+    b.settle();
+    b.shoot("bus");
+    assert!(b.screen().contains("0x5") && b.screen().contains("━━━"), "{}", b.screen());
+    b.doc().go(pt(pins[1].x + 4, pins[1].y));
+    b.keys("C");
+    b.settle();
+    b.shoot("bus-curve");
+    assert!(b.screen().contains("bus(q[3:0])"), "{}", b.screen());
+    let doc = b.app.desk.doc().unwrap();
+    let r = &doc.done.as_ref().unwrap().results;
+    let v = spice::expression::evaluate(r.plot(spice::PlotKind::Tran).unwrap(), "bus(q[3:0])").unwrap().data.magnitudes();
+    assert_eq!((v[0], *v.last().unwrap()), (5., 8.));
+    // Its settings change it into a part with a pin for each bit.
+    let entry = solder_core::schematic::symbols::VECTORS;
+    b.doc().ed.set(id, entry, "one for each bit");
+    assert_eq!(b.doc().ed.sheet().part(id).unwrap().symbol, "va:count");
+}
+
+#[test]
 fn a_schematic_beside_the_program_shows_what_happens_now() {
     use solder_core::engine::Pin;
     let mut b = Bench::sized(Template::Circuit, 120, 40);

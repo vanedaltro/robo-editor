@@ -106,6 +106,7 @@ impl Symbol {
             "ammeter" => String::new(),
             "f" | "h" => format!("{} × {}", of("value"), of("source")),
             _ if self.field("value").is_some() => of("value"),
+            _ if self.id.starts_with(BUSES) => self.id[BUSES.len()..].into(),
             _ if self.id.contains(':') => self.name.clone(),
             _ => String::new(),
         }
@@ -150,7 +151,7 @@ impl Library {
             let side = |right: bool| ports.iter().filter(|p| (p.1 == LabelKind::Output) == right).map(|p| p.0.to_string()).collect::<Vec<_>>();
             chip(&format!("sheet:{}", s.name), &s.name, &side(false), &side(true), &ports.iter().map(|p| p.0.to_string()).collect::<Vec<_>>())
         });
-        let imported = schematic.symbols.iter().map(imported);
+        let imported = schematic.symbols.iter().flat_map(|i| std::iter::once(imported(i)).chain(with_buses(i)));
         Self { own: sheets.chain(imported).map(|s| (s.id.to_lowercase(), s)).collect() }
     }
     pub fn get(&self, id: &str) -> Option<&Symbol> {
@@ -163,7 +164,8 @@ impl Library {
     /// Those of this schematic.
     pub fn own(&self) -> Vec<&Symbol> {
         let mut all: Vec<_> = self.own.values().collect();
-        all.sort_by(|a, b| a.id.cmp(&b.id));
+        // A module with buses comes after the same one without.
+        all.sort_by_key(|s| s.id.strip_prefix(BUSES).map_or((s.id.clone(), false), |name| (format!("va:{name}"), true)));
         all
     }
     /// Symbols whose name, reference letter or words match, best first. For a palette with typing.
@@ -182,6 +184,56 @@ impl Library {
         found.sort_by_key(|(rank, _)| *rank);
         found.into_iter().map(|(_, s)| s).collect()
     }
+}
+
+/// What [`Part::symbol`] starts with for a module whose vectors are buses. Otherwise it is `va:`.
+pub const BUSES: &str = "bus:";
+/// The field that chooses between them. No parameter of a module can be called that.
+pub const VECTORS: &str = "[:]";
+const EACH_BIT: &str = "one for each bit";
+const EACH_VECTOR: &str = "one thick wire";
+
+/// The symbol for a choice of [`VECTORS`].
+pub(crate) fn drawn_as(symbol: &str, choice: &str) -> Option<String> {
+    let (_, name) = symbol.split_once(':').filter(|_| !choice.is_empty())?;
+    Some(format!("{}{name}", if choice.eq_ignore_ascii_case(EACH_VECTOR) { BUSES } else { "va:" }))
+}
+
+/// A module with one pin for each vector, if it has any.
+fn with_buses(i: &Imported) -> Option<Symbol> {
+    let pins = i.module.then(|| grouped(&i.pins)).filter(|p| p.len() < i.pins.len())?;
+    let mut s = imported(&Imported { pins, places: Vec::new(), body: None, ..i.clone() });
+    s.id = format!("{BUSES}{}", i.name);
+    s.name = format!("{} with buses", i.name);
+    s.words = "bus vector";
+    Some(s)
+}
+
+/// `q[1] q[0] clk` as `q[1:0] clk`.
+fn grouped(pins: &[String]) -> Vec<String> {
+    let bit = |p: &str| -> Option<(String, i32)> {
+        let (base, n) = p.strip_suffix(']')?.split_once('[')?;
+        Some((base.into(), n.parse().ok()?))
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < pins.len() {
+        let mut n = 1;
+        if let Some((base, first)) = bit(&pins[at]) {
+            let next = |n: usize| pins.get(at + n).and_then(|p| bit(p)).filter(|b| b.0 == base).map(|b| b.1);
+            if let Some(step) = next(1).map(|b| b - first).filter(|s| s.abs() == 1) {
+                while next(n) == Some(first + step * n as i32) {
+                    n += 1;
+                }
+                out.push(format!("{base}[{first}:{}]", first + step * (n as i32 - 1)));
+                at += n;
+                continue;
+            }
+        }
+        out.push(pins[at].clone());
+        at += n;
+    }
+    out
 }
 
 fn imported(i: &Imported) -> Symbol {
@@ -207,6 +259,11 @@ fn imported(i: &Imported) -> Symbol {
         }
     }
     s.fields = i.params.iter().map(|(k, v)| Field { key: k.clone(), label: k.clone(), unit: "", default: String::new(), kind: FieldKind::Text }.hint(v)).collect();
+    let buses = i.pins.iter().any(|p| p.contains(':'));
+    if i.module && (buses || grouped(&i.pins).len() < i.pins.len()) {
+        let kind = FieldKind::Choice(&[(EACH_BIT, EACH_BIT), (EACH_VECTOR, EACH_VECTOR)]);
+        s.fields.push(Field { key: VECTORS.into(), label: "Pins of a vector".into(), unit: "", default: if buses { EACH_VECTOR } else { EACH_BIT }.into(), kind });
+    }
     if i.module {
         s.prefix = "N".into();
         s.spice = Spice { letter: 'N', nodes: (0..i.pins.len()).collect(), form: String::new(), module: Some(i.name.clone()) };
@@ -228,7 +285,9 @@ impl Field {
 fn chip(id: &str, name: &str, left: &[String], right: &[String], order: &[String]) -> Symbol {
     let longest = |side: &[String]| side.iter().map(|n| n.chars().count()).max().unwrap_or(0) as i32;
     // A letter is about half a grid unit wide.
-    let half = ((longest(left) + longest(right) + 3) / 4).max(name.chars().count() as i32 / 4 + 1).max(2);
+    // The names of buses are long enough to meet in the middle.
+    let between = if order.iter().any(|n| n.contains(':')) { 8 } else { 3 };
+    let half = ((longest(left) + longest(right) + between) / 4).max(name.chars().count() as i32 / 4 + 1).max(2);
     let rows = left.len().max(right.len()).max(1) as i32;
     let top = -(rows - 1);
     let place = |n: &String| {

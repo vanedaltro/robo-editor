@@ -49,7 +49,11 @@ fn flat(s: &Schematic, library: &Library, ix: usize, path: &str, outer: &HashMap
     };
     for p in &s.sheets[ix].parts {
         let Some(symbol) = library.get(&p.symbol) else { continue };
-        let pins: Vec<(String, String)> = symbol.pins.iter().enumerate().map(|(i, pin)| (pin.name.clone(), name(c.of_pin[&(p.id, i)]))).collect();
+        let pins: Vec<(String, String)> = symbol.pins.iter().enumerate().flat_map(|(i, pin)| {
+            let bits = nets::vector(&pin.name).unwrap_or_else(|| vec![pin.name.clone()]);
+            let nodes = c.nodes(p.id, i, bits.len());
+            bits.into_iter().zip(nodes).filter_map(|(bit, net)| Some((bit, name(net?)))).collect::<Vec<_>>()
+        }).collect();
         match p.symbol.strip_prefix("sheet:").and_then(|n| s.sheet_named(n)) {
             Some(inner) => {
                 let ports = pins.into_iter().map(|(pin, net)| (word(&pin).to_lowercase(), net)).collect();

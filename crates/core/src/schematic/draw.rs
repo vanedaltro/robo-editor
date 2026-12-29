@@ -11,6 +11,8 @@ use std::collections::HashMap;
 pub enum Ink {
     Symbol,
     Wire,
+    /// Wires for several bits, to be drawn thick.
+    Bus,
     Junction,
     /// The open end of a pin.
     Pin,
@@ -147,8 +149,9 @@ pub fn junctions(sheet: &Sheet, library: &Library) -> Vec<Point> {
 /// The whole sheet. Later things lie on top.
 pub fn sheet(sheet: &Sheet, library: &Library) -> Vec<Drawn> {
     let mut out = Vec::new();
+    let buses = super::nets::bus_wires(sheet, library);
     for w in &sheet.wires {
-        out.push(wire(w));
+        out.push(Drawn { ink: if buses.contains(&w.id) { Ink::Bus } else { Ink::Wire }, ..wire(w) });
     }
     for p in &sheet.parts {
         out.extend(part(p, library));
@@ -212,6 +215,13 @@ pub fn part(p: &Part, library: &Library) -> Vec<Drawn> {
         let (px, py) = (at.x as f32, at.y as f32);
         let place = if px < l { (l + 0.3, py, Side::Left) } else if px > r { (r - 0.3, py, Side::Right) } else { (px, py + if py < y { 1.6 } else { -1.6 }, Side::Centre) };
         out.push(text(Ink::PinName, place, pin.name.clone()));
+    }
+    // The leads of a bus are as thick as its wires.
+    let (l, t, r, b) = symbol.body;
+    for pin in symbol.pins.iter().filter(|pin| pin.name.contains(':') && super::nets::vector(&pin.name).is_some()) {
+        let (x, y) = (pin.at.x as f32, pin.at.y as f32);
+        let place = |x: f32, y: f32| { let (x, y) = p.turned(x, y); (x + p.at.x as f32, y + p.at.y as f32) };
+        out.push(Drawn { id: p.id, ink: Ink::Bus, what: What::Shape(Shape::Line(vec![place(x, y), place(x.clamp(l, r), y.clamp(t, b))])) });
     }
     let [name, value] = captions(p, symbol);
     out.push(text(Ink::Name, name, p.name.clone()));
@@ -279,8 +289,8 @@ pub fn svg(schematic: &Schematic, index: usize, dark: bool) -> String {
         let colour = match (d.ink, dark) {
             (Ink::Symbol | Ink::Name, false) => "#7a1f1f",
             (Ink::Symbol | Ink::Name, true) => "#e8b0a0",
-            (Ink::Wire | Ink::Junction, false) => "#1b7a3d",
-            (Ink::Wire | Ink::Junction, true) => "#6fd08c",
+            (Ink::Wire | Ink::Bus | Ink::Junction, false) => "#1b7a3d",
+            (Ink::Wire | Ink::Bus | Ink::Junction, true) => "#6fd08c",
             (Ink::Label, false) => "#1f4fa8",
             (Ink::Label, true) => "#8ab4f8",
             (Ink::Value | Ink::PinName, false) => "#333",
@@ -293,7 +303,7 @@ pub fn svg(schematic: &Schematic, index: usize, dark: bool) -> String {
         match &d.what {
             What::Shape(Shape::Line(p)) => {
                 p.iter().for_each(|(x, y)| reach(*x, *y));
-                body.push_str(&format!("<polyline points=\"{}\" stroke=\"{colour}\"/>\n", points(p)));
+                body.push_str(&format!("<polyline points=\"{}\" stroke=\"{colour}\"{}/>\n", points(p), if d.ink == Ink::Bus { " stroke-width=\"0.3\"" } else { "" }));
             }
             What::Shape(Shape::Fill(p)) => body.push_str(&format!("<polygon points=\"{}\" fill=\"{colour}\"/>\n", points(p))),
             What::Shape(Shape::Circle { x, y, r }) => {

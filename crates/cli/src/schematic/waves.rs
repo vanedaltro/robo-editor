@@ -8,6 +8,7 @@ use crate::app::{App, Prompt, Tone};
 use crate::picker::{Item, Pick};
 use crate::view::{self, SILK};
 use anyhow::Result;
+use solder_core::schematic::nets;
 use solder_core::schematic::netlist::{Netlist, Target};
 use solder_core::spice::measure::{self, Measure};
 use solder_core::spice::{Data, Plot, PlotKind, Results, expression, text, value};
@@ -158,6 +159,11 @@ impl Doc {
         let done = self.done.as_ref()?;
         let known = |name: &str| done.results.plots.iter().find_map(|p| p.vector(name)).map(|v| v.name.clone());
         if let Some(net) = net {
+            if !net.bits.is_empty() {
+                // At a port, the net outside has another name.
+                let bits: Option<Vec<String>> = net.bits.iter().map(|b| &c.nets[*b].name).map(|b| known(&format!("v({path}{b})")).or_else(|| known(&format!("v({b})")))).map(|v| Some(v?.trim_start_matches("v(").trim_end_matches(')').to_string())).collect();
+                return Some(nets::curve(&path, &net.name, &bits?, nets::high(self.ed.sheet(), &net)));
+            }
             return known(&format!("v({path}{})", net.name)).or_else(|| known(&format!("v({})", net.name)));
         }
         let part = *self.ed.selection.first().filter(|_| self.ed.selection.len() == 1)?;
@@ -524,7 +530,8 @@ fn shifted(s: &Shown, by: f64, ends: (f64, f64)) -> (f64, f64) {
 /// The net or part of a plain name such as `v(out)` or `@r1[i]`.
 fn target_of(n: &Netlist, name: &str) -> Option<Target> {
     let low = name.to_lowercase();
-    if let Some(net) = low.strip_prefix("v(").and_then(|t| t.strip_suffix(')')) {
+    let bus = low.strip_prefix("bus(").and_then(|t| t.split([',', ')']).next());
+    if let Some(net) = low.strip_prefix("v(").and_then(|t| t.strip_suffix(')')).or(bus) {
         let net = n.connections.first()?.nets.iter().position(|x| x.name.eq_ignore_ascii_case(net))?;
         return Some(Target::Net { sheet: 0, net });
     }

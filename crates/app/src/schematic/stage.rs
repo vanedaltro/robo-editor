@@ -788,7 +788,7 @@ impl Stage {
             _ => {
                 let net = self.net_of(hit)?;
                 let name = n.net_name(self.ed.sheet_index(), net);
-                Some(if name == "0" { "Ground".into() } else { format!("Net {name}") })
+                Some(if name == "0" { "Ground".into() } else if name.contains(':') { format!("Bus {name}") } else { format!("Net {name}") })
             }
         }
     }

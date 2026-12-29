@@ -953,7 +953,7 @@ solder-cli spice kicad filter.schem           # a folder with the same for KiCad
 
 ### Verilog in a circuit
 
-A module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the circuit, beside resistors and transistors. Put its file into the folder of the schematic or a folder inside it. Then choose the file under **Part from a file**, at the end of the list of parts, or in the terminal with Ctrl+P and "part from a Verilog". The first module hangs at the pointer, and a click places it. Its outputs are on the right, and a vector has a pin for each bit.
+A module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the circuit, beside resistors and transistors. Put its file into the folder of the schematic or a folder inside it. Then choose the file under **Part from a file**, at the end of the list of parts, or in the terminal with Ctrl+P and "part from a Verilog". The first module hangs at the pointer, and a click places it. Its outputs are on the right. A vector has a pin for each bit, or [one for the whole vector](#buses).
 
 - **Voltages.** The outputs of a digital module give 5 V. For 3.3 V, as on an ESP32, set `vhigh` in the settings of the part. Its inputs switch in the middle.
 - **After a change** of the file, only simulate again. If its ports changed, choose the file again.
@@ -968,6 +968,19 @@ module half(input clk, output reg q);
   always @(posedge clk) q <= ~q;
 endmodule
 ```
+
+### Buses
+
+A vector such as `q[7:0]` can be one thick wire instead of eight thin ones. Choose the module "with buses" in the list of parts, under the part itself. For one that is on the drawing already, set **Pins of a vector** to "one thick wire" in its settings, and connect it again.
+
+- **Connect** two buses with a wire, as always. It becomes thick by itself, and both ends need the same number of bits.
+- **Name** a bus `q[7:0]`, or only `q`. The same name somewhere else is the same bus.
+- **Take one bit** by its name: a thin wire called `q[3]` is that bit. `q[7:4]` is a bus of four of them.
+- **Between sheets**, a port called `q[7:0]` has all bits.
+- **Read** the number on it after a simulation, such as `0x2A` for 42. An `x` stands for four bits of which one is neither high nor low.
+- **Plot** it with a click of the probe, or type `bus(q[7:0])`, also after `solder-cli spice run --plot`. For a part with another `vhigh`, that is `bus(q[7:0], 3.3)`. Bits with a load change a few nanoseconds after the others, so the curve can jump for a moment.
+
+Solder says so when a single pin or a bus of another width touches one. In the SPICE code there are only the bits, `q[3]` as `q_3_`, and an export to KiCad has a pin and a name for each. An older version than 0.11.0 cannot open a schematic with buses.
 
 ### Together with your program
 
@@ -1106,7 +1119,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
 - Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
-- Schematics have no buses of their own; those of KiCad become names. Together with a program they run with a delay of 10 to 20 ms, and not in the browser. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
+- Only modules in Verilog and sheets have pins for buses, and Verilog-A alone knows no vectors: use Verilog-AMS for those. Buses from KiCad become names. Together with a program they run with a delay of 10 to 20 ms, and not in the browser. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.

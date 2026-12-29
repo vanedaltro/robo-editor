@@ -51,7 +51,7 @@ impl Inks {
     fn of_ink(&self, ink: Ink) -> Hsla {
         match ink {
             Ink::Symbol => self.symbol,
-            Ink::Wire | Ink::Junction => self.wire,
+            Ink::Wire | Ink::Bus | Ink::Junction => self.wire,
             Ink::Pin | Ink::Missing => self.danger,
             Ink::Label => self.label,
             Ink::Name | Ink::PinName => self.name,
@@ -264,7 +264,7 @@ impl Picture {
         }
         b.strokes(shapes(&|d| lit(d) && !chosen(d)).into_iter(), line + 5., i.faint(i.lit, 0.16));
         b.strokes(shapes(&chosen).into_iter(), line + 6., i.faint(i.accent, 0.24));
-        for ink in [Ink::Wire, Ink::Symbol, Ink::Label, Ink::Missing, Ink::Pin] {
+        for ink in [Ink::Wire, Ink::Bus, Ink::Symbol, Ink::Label, Ink::Missing, Ink::Pin] {
             let c = i.of_ink(ink);
             let group = |f: &dyn Fn(&Drawn) -> bool| shapes(&|d| d.ink == ink && f(d));
             for (set, c) in [
@@ -272,7 +272,7 @@ impl Picture {
                 (group(&|d| lit(d) && !chosen(d)), if ink == Ink::Symbol { i.symbol } else { i.lit }),
                 (group(&chosen), i.accent),
             ] {
-                b.strokes(set.iter().copied(), if ink == Ink::Wire { line * 1.1 } else { line }, c);
+                b.strokes(set.iter().copied(), match ink { Ink::Wire => line * 1.1, Ink::Bus => line * 2.6, _ => line }, c);
                 b.fills(set.into_iter(), c);
             }
         }

@@ -585,7 +585,7 @@ impl App {
             }
         }
         if let Some(n) = c.at(s, library, at).map(|n| &c.nets[n]) {
-            let name = if n.name == "0" { "ground".into() } else { format!("net {}", n.name) };
+            let name = if n.name == "0" { "ground".into() } else { format!("{} {}", if n.bits.is_empty() { "net" } else { "bus" }, n.name) };
             let pins: Vec<String> = n.pins.iter().take(6).filter_map(|(id, pin)| Some(format!("{}.{}", s.part(*id)?.name, library.get(&s.part(*id)?.symbol)?.pins.get(*pin)?.name))).collect();
             out.push((format!("{name}: {}{}", pins.join(" "), if n.pins.len() > 6 { " .." } else { "" }), DIM));
         }
