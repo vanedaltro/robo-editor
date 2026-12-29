@@ -32,6 +32,8 @@ Next are the points below, in this order.
 14. **ESP32-CAM:** begun, in version 0.8.0. [A simulated camera sees the 3D world](docs/world.md#a-camera-on-the-robot), and an example robot follows the line with it. Next for it: a try on a real board, and the web server that streams its picture.
 15. **Robot builder:** begun, in version 0.9.0. [Choose wheels, motors and sensors](docs/robot.md), and Solder wires them and writes the functions that drive the robot. There is [a tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html). Next for it: a robot built for real, more kinds of motors and drivers, and arms.
 
+16. **Mixed simulation:** begun, in version 0.10.0. [Ohmic](https://github.com/CyberdyneCorp/ohmic) simulates schematics with nothing to install, also in the browser demo, and [modules in Verilog, SystemVerilog, Verilog-A and Verilog-AMS](docs/guide.md#verilog-in-a-circuit) run beside the parts. Next for it: the program of the ESP32 and an Ohmic circuit in one simulation.
+
 ## Later
 
 - Bluetooth, and WiFi that gets weak or lost
@@ -39,7 +41,6 @@ Next are the points below, in this order.
 - [Arduino boards](docs/guide.md#arduino-boards): done, in version 0.9.0, from the Uno to the Nano ESP32
 - [A breadboard from a schematic](docs/guide.md#from-a-schematic-to-the-breadboard): done, in version 0.8.0, with [op-amps, comparators, the 555](docs/guide.md#op-amps-comparators-and-the-555) and [coils](docs/guide.md#coils-and-switching-converters) on the breadboard
 - Exchange with xschem. Done, in version 0.7.0: [a schematic from the breadboard](docs/guide.md#as-a-schematic), [parts lists](docs/guide.md#parts-list) and [schematics for KiCad](docs/guide.md#schematics-for-kicad)
-- Mixed simulation, digital and analog, with SPICE, Verilog-A and Verilog-AMS: waits for [rustscape](#physics-by-rustscape), which is being built for it
 - Projects shared by a link in the browser demo
 
 **Not planned:** PCB layout, which KiCad does well; chip families beyond the ESP32 and the boards by Arduino; drawing whole programs instead of writing them; emulating the chip exactly.
@@ -57,8 +58,7 @@ Next are the points below, in this order.
 | 1. Second engine | Circuit, motors and loads solved together. The built-in solver stays, and both run the same test circuits | Electrical, rotational and event parts, which exist, and a published crate |
 | 2. Better parts | Transistors from their manufacturers' models | 0.4, Verilog-A |
 | 3. Mixed signal | Logic chips, I2C and SPI devices, and pin edges at their exact time | 0.7, digital engine |
-| 4. Second SPICE | Schematics simulated without ngspice, also in the browser | 0.6, SPICE exchange |
-| 5. Multibody | Arms, joints, and things that tip over, fall and can be pushed, behind `Mechanics` | Its 3-D mechanics, which exist, in a published crate, fast enough for real time |
+| 4. Multibody | Arms, joints, and things that tip over, fall and can be pushed, behind `Mechanics` | Its 3-D mechanics, which exist, in a published crate, fast enough for real time |
 
 **To settle in step 1:**
 
@@ -69,7 +69,7 @@ Next are the points below, in this order.
 - *Burnt parts.* Overload limits stay in Solder and are checked on the results.
 - *I2C parts.* They live in `crates/core/src/i2c.rs`, outside the engine. An engine only has to report the volts across each part.
 
-**For step 5,** the scene file and the 2D and 3D views are there. `world.json` then needs bodies and joints. Sensors stay in Solder, which casts their rays itself.
+**For step 4,** the scene file and the 2D and 3D views are there. `world.json` then needs bodies and joints. Sensors stay in Solder, which casts their rays itself.
 
 ## Loose ends
 
@@ -78,7 +78,7 @@ Next are the points below, in this order.
 - Language server: help with parameters while typing a call and the Arduino framework's source files as well as its headers
 - State machines: use the editor in the desktop window, run the code on a real board, and draw them in the terminal app
 - Your own parts: try them in the browser demo, and compare the examples with real chips
-- Schematics: use them for real work in the desktop window and on Windows; simulate in the browser demo; try Verilog-A models with OpenVAF
+- Schematics: use them for real work in the desktop window and on Windows; vectors of Verilog modules as one thick wire
 - Terminal app: what [the comparison with the desktop app](docs/terminal-parity.md) still lists
 - I2C parts: the "Tilt level" project on a real board
 - Scope: encoder pulses at an even pace instead of whole numbers every 10 ms; traffic on the simulated I2C bus, marked as reconstructed; continuous capture with the second ESP32; voltages and levels in one capture; probes and settings remembered for each project; a second ESP32 inside the terminal editor

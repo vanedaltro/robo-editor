@@ -1,9 +1,8 @@
 //! SPICE: reading circuits as text, simulating them, and measuring the result.
 //!
 //! [`Simulator`] is the boundary to the program or library that computes. It knows
-//! nothing of ngspice, the first one behind it, nor of schematics. The front ends only
-//! use the types here, so another simulator can take over without changes there.
-//! The plan is one in Rust, built on rustscape.
+//! nothing of [`Ohmic`], which is part of Solder, nor of [`Ngspice`], a program that the user
+//! can choose instead, nor of schematics. The front ends only use the types here.
 
 pub mod analysis;
 pub mod deck;
@@ -11,8 +10,10 @@ pub mod explain;
 pub mod expression;
 pub mod measure;
 pub mod ngspice;
+pub mod ohmic;
 pub mod parse;
 pub mod raw;
+mod runs;
 pub mod text;
 pub mod value;
 pub mod veriloga;
@@ -20,6 +21,7 @@ pub mod veriloga;
 pub use analysis::{Analysis, Scale, Step, Sweep};
 pub use deck::Trust;
 pub use ngspice::Ngspice;
+pub use ohmic::Ohmic;
 
 use crate::pins::Severity;
 use std::collections::BTreeMap;
@@ -49,15 +51,50 @@ pub trait Simulator: Send + Sync {
     /// program, so do not call it for each picture.
     fn check(&self) -> Result<String, Unavailable>;
     /// Whether it knows this kind of analysis.
+    /// What it is good for, in a few words for a list.
+    fn about(&self) -> &'static str {
+        ""
+    }
     fn supports(&self, _analysis: &Analysis) -> bool {
         true
     }
     fn run(&self, job: &Job, progress: &(dyn Fn(Progress) + Sync), stop: &Stop) -> Result<Results, Failure>;
 }
 
-/// The simulator used unless a caller chooses another.
-pub fn builtin() -> Arc<dyn Simulator> {
-    Arc::new(Ngspice::default())
+/// The simulator used unless a caller chooses another: the one that the variable
+/// `SOLDER_SIMULATOR` names, or that the user chose last, or Ohmic.
+pub fn usual() -> Arc<dyn Simulator> {
+    let variable = std::env::var("SOLDER_SIMULATOR").ok().and_then(|n| named(&n));
+    let stored = || named(&std::fs::read_to_string(choice()?).ok()?);
+    variable.or_else(stored).unwrap_or_else(|| Arc::new(Ohmic))
+}
+
+/// Where the choice of the user is, beside the other settings.
+fn choice() -> Option<PathBuf> {
+    #[cfg(feature = "assistant")]
+    return Some(crate::assistant::settings_file()?.with_file_name("simulator"));
+    #[cfg(not(feature = "assistant"))]
+    None
+}
+
+/// Makes a simulator the usual one, also after a restart.
+pub fn choose(name: &str) -> std::io::Result<()> {
+    let Some(file) = choice() else { return Ok(()) };
+    std::fs::create_dir_all(file.parent().unwrap_or(".".as_ref()))?;
+    std::fs::write(file, name)
+}
+
+/// Every simulator there is here, the usual one first.
+pub fn all() -> Vec<Arc<dyn Simulator>> {
+    let mut all: Vec<Arc<dyn Simulator>> = vec![Arc::new(Ohmic)];
+    if !cfg!(target_family = "wasm") {
+        all.push(Arc::new(Ngspice::default()));
+    }
+    all
+}
+
+pub fn named(name: &str) -> Option<Arc<dyn Simulator>> {
+    all().into_iter().find(|s| s.name().eq_ignore_ascii_case(name.trim()))
 }
 
 /// What to simulate.

@@ -67,6 +67,30 @@ const MAX_CIRCUIT: u64 = 32 << 20;
 
 impl Project {
     /// Opens a folder, or one file with Verilog or SPICE.
+    /// What kind of program for a board a folder holds, by the file that each kind has at the top.
+    fn program(root: &Path) -> Option<Kind> {
+        let has = |f: &str| fs::is_file(root.join(f));
+        let ino = || fs::read_dir(root).is_ok_and(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "ino")));
+        if has("platformio.ini") {
+            Some(Kind::PlatformIo)
+        } else if has("Cargo.toml") {
+            Some(Kind::Rust)
+        } else if ino() {
+            Some(Kind::Arduino)
+        } else if has("CMakeLists.txt") {
+            Some(Kind::EspIdf)
+        } else {
+            None
+        }
+    }
+
+    /// The project with a program that a folder belongs to. A circuit file that lies in some
+    /// folder above makes no project of it.
+    pub fn around(folder: &Path) -> Option<Self> {
+        let full = fs::canonicalize(folder).ok()?;
+        full.ancestors().find(|f| Self::program(f).is_some()).and_then(|f| Self::open(f).ok())
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         let root = fs::canonicalize(root).with_context(|| format!("Cannot open {}", root.display()))?;
         if fs::is_file(&root) {
@@ -76,20 +100,8 @@ impl Project {
             let folder = root.parent().context("This file is in no folder")?.to_path_buf();
             return Ok(Self { root: folder, kind: Kind::Hardware, board: &board::BOARDS[0], only: Some(root) });
         }
-        let has = |f: &str| fs::is_file(root.join(f));
-        let ino = || {
-            fs::read_dir(&root).is_ok_and(|d| {
-                d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "ino"))
-            })
-        };
-        let kind = if has("platformio.ini") {
-            Kind::PlatformIo
-        } else if has("Cargo.toml") {
-            Kind::Rust
-        } else if ino() {
-            Kind::Arduino
-        } else if has("CMakeLists.txt") {
-            Kind::EspIdf
+        let kind = if let Some(kind) = Self::program(&root) {
+            kind
         } else if any_file(&read_dir(&root, false, &mut MAX_FILES.clone()), &holds_hardware) {
             Kind::Hardware
         } else {

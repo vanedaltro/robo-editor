@@ -10,6 +10,7 @@ use super::{Directive, Imported, Label, LabelKind, Part, Point, Schematic, Setup
 use crate::spice::parse::{self, CardKind, Element, Source, is_ground};
 use crate::spice::{Analysis, Problem, value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 pub struct Import {
     pub schematic: Schematic,
@@ -248,13 +249,23 @@ pub(super) fn draw(s: &mut Schematic, items: &mut [Item], directives: Vec<String
     }
 }
 
-/// The symbols that a file offers: its Verilog-A modules if it ends in `.va`, or else its
+/// The symbols that a file offers: its modules if it is Verilog-A or Verilog by its name, or else its
 /// subcircuits. `file` is its place seen from the schematic, for the netlist. Add the chosen one to
 /// [`Schematic::symbols`], and place a part with its [`Imported::id`].
 pub fn symbols_in(text: &str, file: &str) -> Vec<Imported> {
-    if file.to_lowercase().ends_with(".va") {
-        let all = crate::spice::veriloga::modules(text);
-        return all.into_iter().map(|m| Imported { name: m.name, pins: m.ports, params: m.params, file: file.into(), module: true, places: Vec::new(), body: None }).collect();
+    let digital = crate::spice::veriloga::digital(file.as_ref());
+    if digital || file.to_lowercase().ends_with(".va") {
+        // A test bench has no ports, and is no part.
+        let all = crate::spice::veriloga::modules(text).into_iter().filter(|m| !m.ports.is_empty());
+        return all.map(|m| {
+            let (places, body) = if digital { sides(&m.ports, &m.outputs, &m.name) } else { (Vec::new(), None) };
+            let mut params = m.params;
+            if digital && !file.to_lowercase().ends_with(".vams") {
+                // Not of the module, but of its pins.
+                params.push(("vhigh".into(), "5".into()));
+            }
+            Imported { name: m.name, pins: m.ports, params, file: file.into(), module: true, places, body }
+        }).collect();
     }
     let (mut inside, mut out) = (0, Vec::new());
     for c in parse::cards(text, false) {
@@ -270,6 +281,47 @@ pub fn symbols_in(text: &str, file: &str) -> Vec<Imported> {
             _ => {}
         }
     }
+    out
+}
+
+/// Outputs stand on the right, and all others on the left.
+fn sides(ports: &[String], outputs: &[String], name: &str) -> (Vec<Point>, Option<[i32; 4]>) {
+    let right = |p: &String| outputs.contains(p);
+    let longest = |side: bool| ports.iter().filter(|p| right(p) == side).map(|p| p.chars().count()).max().unwrap_or(0) as i32;
+    let half = ((longest(false) + longest(true) + 3) / 4).max(name.chars().count() as i32 / 4 + 1).max(2);
+    let rows = ports.iter().filter(|p| right(p)).count().max(ports.iter().filter(|p| !right(p)).count()) as i32;
+    let mut next = [1 - rows; 2];
+    let places = ports.iter().map(|p| {
+        let y = &mut next[usize::from(right(p))];
+        *y += 2;
+        pt(if right(p) { half + 1 } else { -half - 1 }, *y - 2)
+    }).collect();
+    (places, Some([-half, -rows, half, rows]))
+}
+
+/// The endings of files with parts.
+const WITH_PARTS: &[&str] = &["v", "sv", "va", "vams", "lib", "sub", "subckt", "mod", "inc", "cir", "sp", "spice"];
+
+/// The files in a folder and those inside it that can have parts for a drawing, as names seen
+/// from there. Looks at names only.
+pub fn files_with_parts(folder: &Path) -> Vec<String> {
+    const MOST: usize = 200;
+    let (mut out, mut todo) = (Vec::new(), vec![(folder.to_path_buf(), String::new(), 0)]);
+    while let Some((at, before, depth)) = todo.pop() {
+        for e in crate::disk::read_dir(&at).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = e.file_type() else { continue };
+            if name.starts_with('.') || out.len() >= MOST {
+                continue;
+            }
+            if kind.is_dir() && depth < 3 && !["target", "build", "node_modules"].contains(&name.as_str()) {
+                todo.push((e.path(), format!("{before}{name}/"), depth + 1));
+            } else if kind.is_file() && Path::new(&name).extension().and_then(|e| e.to_str()).is_some_and(|e| WITH_PARTS.iter().any(|w| w.eq_ignore_ascii_case(e))) {
+                out.push(format!("{before}{name}"));
+            }
+        }
+    }
+    out.sort_by_key(|n| (n.matches('/').count(), n.to_lowercase()));
     out
 }
 

@@ -48,8 +48,9 @@ pub struct Deck {
     pub lines: Vec<Line>,
     pub analyses: Vec<(Analysis, Option<usize>)>,
     pub steps: Vec<(Step, Option<usize>)>,
-    /// Verilog-A sources from `.hdl "file.va"`, to compile before the run.
-    pub veriloga: Vec<(PathBuf, Option<usize>)>,
+    /// Verilog-A and Verilog sources from `.hdl "file.va"`, and the macros set after the name,
+    /// such as `define=FAST`.
+    pub veriloga: Vec<(PathBuf, Option<usize>, String)>,
     /// Compiled models from `.hdl "file.osdi"`. Only with [`Trust::programs`].
     pub compiled: Vec<PathBuf>,
     /// `.control` blocks. Only with [`Trust::programs`].
@@ -227,8 +228,9 @@ impl Reader {
                     ..Problem::error(format!("{name} is compiled code. Use its Verilog-A source, or allow Solder to run code from this circuit")).at(line)
                 });
             }
-        } else if !self.deck.veriloga.iter().any(|(p, _)| *p == full) {
-            self.deck.veriloga.push((full, line));
+        } else if !self.deck.veriloga.iter().any(|v| v.0 == full) {
+            let macros: Vec<_> = words[1..].iter().filter(|w| w.to_lowercase().starts_with("define=")).cloned().collect();
+            self.deck.veriloga.push((full, line, macros.join(" ")));
         }
     }
 }
@@ -248,6 +250,11 @@ fn quoted(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether a subcircuit begins here.
+pub(super) fn starts_part(line: &str) -> bool {
+    starts(line, ".subckt") || starts(line, ".macro")
+}
+
 impl Deck {
     /// The lines with one stepped value in place. The error is for the user.
     pub fn set(&mut self, what: &str, to: f64) -> Result<(), String> {
@@ -260,7 +267,7 @@ impl Deck {
         let mut depth = 0;
         let mut done = false;
         for l in &mut self.lines {
-            if starts(&l.text, ".subckt") || starts(&l.text, ".macro") {
+            if starts_part(&l.text) {
                 depth += 1;
             } else if starts(&l.text, ".ends") || starts(&l.text, ".eom") {
                 depth -= 1;
@@ -281,7 +288,7 @@ impl Deck {
     pub fn elements(&self) -> impl Iterator<Item = &Line> {
         let mut depth = 0;
         self.lines.iter().filter(move |l| {
-            if starts(&l.text, ".subckt") || starts(&l.text, ".macro") {
+            if starts_part(&l.text) {
                 depth += 1;
             } else if starts(&l.text, ".ends") || starts(&l.text, ".eom") {
                 depth -= 1;

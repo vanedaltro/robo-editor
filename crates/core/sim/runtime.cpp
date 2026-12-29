@@ -118,6 +118,8 @@ struct PinState {
   bool unread = false;
   // Share of time spent high since the last report, for pins toggled quickly.
   int64_t since = 0, high = 0, reported = 0, rose = 0;
+  // When the circuit last changed the level.
+  int64_t turned = 0;
   int toggles = 0;
   // A distance sensor's answer in microseconds, the pin that asks for it, and the
   // pulse that runs: its start and length, and whether the next edge is 1 up, 2 down.
@@ -702,6 +704,7 @@ static void edge(int pin, int level, int64_t at) {
   PinState &p = pins[pin];
   if (p.level == level) return;
   p.level = level;
+  p.turned = at;
   note(pin, at);
   if (!p.handler || p.output() || !(p.edge == CHANGE || (p.edge == RISING) == (level != 0))) return;
   if (critical) raised |= one(pin);
@@ -1581,14 +1584,18 @@ unsigned long pulseIn(int pin, int state, unsigned long timeout) {
       if (now >= end || inHandler) return 0;
     }
   }
+  // When the change was, not when this program came to look, which a busy computer delays.
+  int64_t changed = now;
   auto until = [&](int level) {
+    int64_t before = p.turned;
     for (; p.read() != level; idle(50), now = pump())
       if (now > end || inHandler) return false;
+    changed = p.turned != before ? p.turned : now;
     return true;
   };
   if (!until(!state) || !until(state)) return 0;
-  int64_t rose = now;
-  return until(!state) ? (now - rose) / 1000 : 0;
+  int64_t rose = changed;
+  return until(!state) ? (changed - rose) / 1000 : 0;
 }
 
 long map(long x, long a, long b, long c, long d) { return b == a ? c : (x - a) * (d - c) / (b - a) + c; }

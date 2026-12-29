@@ -79,7 +79,7 @@ jobs:
           New-Item -ItemType Directory -Force out, "zip/solder-$v" | Out-Null
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$v" "/DBin=$root\target\release" "/DOut=$root\out" packaging\windows\solder.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item target\release\solder.exe, target\release\solder-cli.exe, LICENSE "zip/solder-$v"
+          Copy-Item target\release\solder.exe, target\release\solder-cli.exe, LICENSE, THIRD-PARTY.md "zip/solder-$v"
           Compress-Archive "zip/solder-$v" "out/solder-$v-windows-x64.zip"
 
       # Installs the download as a person would, and opens it.

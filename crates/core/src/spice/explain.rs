@@ -1,7 +1,10 @@
-//! Turns what ngspice prints into problems with a place and a way out.
+//! Turns what a simulator says into problems with a place and a way out.
 
-use super::{Problem, deck::Line};
+use super::{Problem, deck::Line, runs::Run};
 use crate::pins::Severity;
+use regex::Regex;
+use std::path::Path;
+use std::sync::LazyLock;
 
 /// What a message means, by a piece of it. The first that fits counts.
 const KNOWN: &[(&str, &str)] = &[
@@ -158,9 +161,101 @@ fn number_after(text: &str, words: &str) -> Option<usize> {
     rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()
 }
 
+// ---- Ohmic, which knows the places by itself and says in words what is wrong ----
+
+/// `line` is the one of the circuit, and `file` a model's file with the line in it.
+pub(super) fn ohmic(d: &ohmic_base::Diagnostic, line: Option<&Line>, file: Option<(&Path, usize)>, run: &Run) -> Problem {
+    let severity = if d.severity == ohmic_base::Severity::Error { Severity::Error } else { Severity::Warning };
+    let name = line.and_then(|l| l.text.split_whitespace().next()).filter(|n| !n.starts_with('.')).map(String::from);
+    let part = name.as_deref().unwrap_or("A part");
+    // The first word in quotes is what it does not know.
+    let word = d.message.split('`').nth(1).unwrap_or("?");
+    let known = match d.code {
+        _ if d.message.ends_with("has no value here") && parameter(word) => Some(format!("`{word}` is used but never set. Add a line such as .param {word}=1")),
+        "E0202" | "E0605" => Some(format!("{part} has a value that the simulator cannot read: {}. Write a number such as 4.7k, or an expression in braces", d.message)),
+        "E0606" if d.message.contains("is not a number") => Some(format!("{part} has a value that the simulator cannot read: {}. Write a number such as 4.7k, or an expression in braces", d.message)),
+        "E0606" => Some(format!("{part} uses a model that is not there. Choose another, or add its .model or the file that has it")),
+        "E0607" => Some(format!("{part} has no model that fits. Choose one in its settings, or add a .model of the right type (such as NPN for a transistor)")),
+        "E0608" => Some(format!("{part} uses a subcircuit that is not there. Add its .subckt, or include the file that has it")),
+        "E0609" => Some(format!("{part} does not have the pins of its subcircuit or model. Compare them: {}", d.message)),
+        "E0610" | "E0703" if line.is_none() => Some(format!("The analysis names something that is not in the circuit, or is not complete: {}. Choose another in the analysis", d.message)),
+        _ => None,
+    };
+    let own = match &d.help {
+        Some(h) => format!("{}. {}", capital(&d.message), capital(h)),
+        None => capital(&d.message),
+    };
+    let message = match (known, file) {
+        (_, Some((f, n))) => format!("{}, line {n}: {}", f.file_name().unwrap_or_default().to_string_lossy(), own),
+        (Some(k), None) => k,
+        (None, None) => own,
+    };
+    let at = line.and_then(|l| l.line).or_else(|| if file.is_some() { run.deck.veriloga.first().and_then(|v| v.1) } else { run.line.filter(|_| line.is_none()) });
+    Problem { severity, detail: Some(d.to_string()).filter(|d| !d.ends_with(&message)), message, line: at, name, needs: None }
+}
+
+/// A name, and not a number with a mistake.
+fn parameter(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_alphabetic() || c == '_') && word.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn capital(text: &str) -> String {
+    let mut c = text.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// `/long/way/counter.v:3:9: text` as `counter.v, line 3: text`.
+fn short(message: &str) -> String {
+    static PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:(?:[A-Za-z]:)?[/\\](?:[^:\n]*[/\\])?)?([^/\\:\s]+\.\w+):(\d+):\d+: ").unwrap());
+    PLACE.replace_all(message, "$1, line $2: ").into_owned()
+}
+
+pub(super) fn ohmic_warning(w: &ohmic_base::SimWarning, lines: &[Line], line: Option<usize>) -> Problem {
+    use ohmic_base::SimWarning as W;
+    let (message, name) = match w {
+        W::Floating { nodes, .. } if nodes.len() == 1 => (FLOATING.replace("{name}", &format!("net {}", nodes[0])), Some(nodes[0].clone())),
+        W::Model { instance, .. } => (short(&capital(&w.to_string())), Some(instance.clone())),
+        _ => (short(&capital(&w.to_string())), None),
+    };
+    let at = name.as_deref().and_then(|n| super::ohmic::line_of(lines, n)).and_then(|l| l.line);
+    Problem { detail: Some(w.to_string()), name, ..Problem::warning(message).at(at.or(line)) }
+}
+
+pub(super) fn ohmic_error(e: &ohmic_base::SimError, lines: &[Line], line: Option<usize>) -> Problem {
+    use ohmic_base::SimError as E;
+    let (message, name) = match e {
+        E::Singular { unknown } | E::NonFinite { unknown } => match super::ohmic::line_of(lines, unknown) {
+            Some(l) => {
+                let part = own_name(lines, l.text.split_whitespace().next().unwrap_or(unknown));
+                let nets: Vec<&str> = l.text.split_whitespace().skip(1).take(2).collect();
+                if nets.len() == 2 && nets[0].eq_ignore_ascii_case(nets[1]) {
+                    (format!("Both ends of {part} are on the same net, so it is short-circuited. Move one end"), Some(part.to_string()))
+                } else {
+                    (format!("The current through {part} is not fixed: it is in a loop of sources and coils without resistance. Put a small resistor, such as 1m, in series"), Some(part.to_string()))
+                }
+            }
+            None => (FLOATING.replace("{name}", &format!("net {unknown}")), Some(unknown.clone())),
+        },
+        E::NoConvergence { .. } => (CONVERGENCE.into(), None),
+        E::TimestepTooSmall { .. } => (SMALL_STEP.into(), None),
+        E::Device { instance, message } => (format!("{}: {}", own_name(lines, instance), short(message)), Some(own_name(lines, instance).to_string())),
+        _ => (capital(&e.to_string()), None),
+    };
+    let at = name.as_deref().and_then(|n| super::ohmic::line_of(lines, n)).and_then(|l| l.line);
+    Problem { detail: Some(e.to_string()), name, ..Problem::error(message).at(at.or(line)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_are_short() {
+        assert_eq!(short("/a b/c/m.v:2:9: no rest"), "m.v, line 2: no rest");
+        assert_eq!(short(r"See C:\x\y z\m.sv:12:1: no rest"), "See m.sv, line 12: no rest");
+        assert_eq!(short("m.va:3:1: x"), "m.va, line 3: x");
+        assert_eq!(short("nothing at 1:2: here"), "nothing at 1:2: here");
+    }
 
     fn told(log: &str, worked: bool) -> Vec<Problem> {
         let lines: Vec<Line> = ["V1 a 0 1", "R1 a 0 {foo}", "D1 a 0 NOPE", ".model M D(FOO=1)"].iter().enumerate().map(|(i, t)| Line { text: t.to_string(), line: Some(i * 10), file: None }).collect();

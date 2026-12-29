@@ -64,7 +64,8 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 Draw a schematic and its SPICE code appears beside it as you work. Click a part to find its line, or change a value in the code and the drawing follows.
 
 - **Quick to draw.** Type `10k` for a resistor and drag from pin to pin. Wires find their way around parts, and mistakes are marked where they are.
-- **Simulated with [ngspice](https://ngspice.sourceforge.io):** operating point, sweeps, frequency response, time and noise. Voltages and currents appear on the drawing.
+- **Simulated at once, with nothing to install:** operating point, sweeps, frequency response, time and noise. Voltages and currents appear on the drawing. The simulator is [Ohmic](https://github.com/CyberdyneCorp/ohmic), and [ngspice](https://ngspice.sourceforge.io) can give a second opinion.
+- **Digital and analog together.** Put a module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS on the drawing, next to resistors and transistors.
 - **Values you can drag.** Move the slider under a value and watch the curves follow, or run a list of values at once.
 - **Curves you can question.** Click a wire to plot it, then use cursors, measurements, FFT and expressions.
 - **SPICE in and out.** Open an existing SPICE file as a schematic, or export yours as SPICE or SVG.
@@ -127,7 +128,7 @@ solder-cli machine generate door.fsm  # writes the C++ or C of a state machine
 
 The warnings come because the programs are not signed with a paid certificate.
 
-To simulate, Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and MinGW-w64 on Windows (`winget install BrechtSanders.WinLibs.POSIX.UCRT`). Schematics are simulated by ngspice: `brew install ngspice` on a Mac, `sudo apt install ngspice` on Linux, and on Windows the 64-bit download from [ngspice.sourceforge.io](https://ngspice.sourceforge.io/download.html), unpacked to `C:\Spice64`. To upload, it offers to install PlatformIO. For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
+To simulate, Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and MinGW-w64 on Windows (`winget install BrechtSanders.WinLibs.POSIX.UCRT`). Schematics need nothing more. To upload, it offers to install PlatformIO. For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
 
 **First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders. Or [build a robot](https://vanedaltro.github.io/robo-editor/robot-builder.html).
 
@@ -178,4 +179,4 @@ The [guide](docs/guide.md#limits) lists every known limit.
 
 ## License
 
-[MIT](LICENSE). The bundled fonts, JetBrains Mono and IBM Plex Sans, have their own [open font](crates/app/assets/JetBrainsMono-LICENSE.txt) [licenses](crates/app/assets/IBMPlexSans-LICENSE.txt).
+[MIT](LICENSE). The circuit simulator Ohmic and its transistor models have [their own terms](THIRD-PARTY.md). The bundled fonts, JetBrains Mono and IBM Plex Sans, have their own [open font](crates/app/assets/JetBrainsMono-LICENSE.txt) [licenses](crates/app/assets/IBMPlexSans-LICENSE.txt).

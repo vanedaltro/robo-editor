@@ -157,7 +157,7 @@ pub struct Desk {
 
 impl Default for Desk {
     fn default() -> Self {
-        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), code: WidgetHandle::new(Default::default()), pane: Pane::Drawing, beside: true, graph: WidgetHandle::new(Default::default()), curves: false, simulator: solder_core::spice::builtin(), run: None, rest: 1, clip: String::new(), plain: false, find: String::new(), fault: None, pressed: None, clicked: None }
+        Self { docs: Vec::new(), at: 0, drawing: WidgetHandle::new(Drawing::default()), code: WidgetHandle::new(Default::default()), pane: Pane::Drawing, beside: true, graph: WidgetHandle::new(Default::default()), curves: false, simulator: solder_core::spice::usual(), run: None, rest: 1, clip: String::new(), plain: false, find: String::new(), fault: None, pressed: None, clicked: None }
     }
 }
 

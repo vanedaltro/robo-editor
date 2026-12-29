@@ -83,10 +83,10 @@ impl Look {
 #[cfg(target_family = "wasm")]
 impl solder_core::spice::Simulator for Look {
     fn name(&self) -> &'static str {
-        solder_core::spice::builtin().name()
+        solder_core::spice::usual().name()
     }
     fn check(&self) -> Result<String, solder_core::spice::Unavailable> {
-        Self::ask("").map_or_else(|| solder_core::spice::builtin().check(), Ok)
+        Self::ask("").map_or_else(|| solder_core::spice::usual().check(), Ok)
     }
     fn run(&self, job: &solder_core::spice::Job, _: &(dyn Fn(solder_core::spice::Progress) + Sync), _: &solder_core::spice::Stop) -> Result<Results, solder_core::spice::Failure> {
         let lines: Vec<String> = job.analyses.iter().map(|a| a.to_string()).collect();

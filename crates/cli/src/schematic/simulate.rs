@@ -4,6 +4,7 @@ use super::card::Card;
 use super::{Doc, Pane};
 use crate::app::{App, Incoming, Tone, View};
 use crate::assistant::About;
+use crate::picker::{Item, Pick};
 use anyhow::Result;
 use solder_core::pins::Severity;
 use solder_core::schematic::netlist::{Netlist, Target};
@@ -84,7 +85,7 @@ pub fn short(v: f64, unit: &str) -> String {
 }
 
 impl Doc {
-    fn folder(&self) -> &Path {
+    pub fn folder(&self) -> &Path {
         self.path.parent().unwrap_or(Path::new("."))
     }
 
@@ -151,6 +152,20 @@ impl Doc {
 }
 
 impl App {
+    pub fn choose_simulator(&mut self, session: &mut Session) -> Result<()> {
+        let now = self.desk.simulator.name();
+        let items = spice::all().iter().map(|s| Item::new(s.name(), if s.name() == now { format!("{} (in use)", s.about()) } else { s.about().into() }, Pick::Simulator(s.name()))).collect();
+        self.pick("Simulate schematics with", items, session)
+    }
+    pub fn use_simulator(&mut self, name: &str) {
+        let Some(s) = spice::named(name) else { return };
+        self.desk.simulator = s;
+        match spice::choose(name) {
+            Ok(()) => self.say(format!("Schematics are simulated with {name} now. F5 starts it."), Tone::Plain),
+            Err(e) => self.say(format!("Schematics are simulated with {name} until you quit. The choice could not be stored: {e}"), Tone::Error),
+        }
+    }
+
     /// F5: simulates, or stops the simulation.
     pub fn simulate_schematic(&mut self) {
         if let Some(run) = &self.desk.run {

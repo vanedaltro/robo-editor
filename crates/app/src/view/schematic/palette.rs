@@ -7,7 +7,9 @@ use crate::schematic::stage::{Ghost, Tool};
 use crate::theme::MONO;
 use gpui::prelude::*;
 use gpui::{Context, Entity, IntoElement, MouseButton, Render, SharedString, Subscription, Window, canvas, div, point, px};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -106,6 +108,22 @@ impl Render for Palette {
                     .on_click(cx.listener(|this, _, window, cx| this.schem.update(cx, |s, cx| s.new_sheet(window, cx))))
                     .into_any_element(),
             );
+            let schem = self.schem.downgrade();
+            let file = Button::new("part-file").ghost().w_full().h(px(32.)).px_2().child(
+                h_flex().w_full().gap_2().child(div().w(px(34.)).flex().justify_center().child(Icon::new(IconName::Plus).small().text_color(muted))).child("Part from a file"),
+            ).tooltip("A module in Verilog or Verilog-A, or a .subckt, from a file beside this schematic");
+            rows.push(div().mx_1().child(file.dropdown_menu(move |menu, _, cx| {
+                let files = schem.upgrade().map(|s| s.read(cx).part_files()).unwrap_or_default();
+                if files.is_empty() {
+                    return menu.item(PopupMenuItem::new("No .v, .va or .lib file is in this folder").disabled(true));
+                }
+                files.into_iter().fold(menu.scrollable(true).max_h(px(320.)), |menu, f| {
+                    let schem = schem.clone();
+                    menu.item(PopupMenuItem::new(f.clone()).on_click(move |_, window, cx| {
+                        let _ = schem.update(cx, |s, cx| s.add_file(&f, window, cx));
+                    }))
+                })
+            })).into_any_element());
         } else {
             let found = choices(&library, &typed);
             if found.is_empty() {

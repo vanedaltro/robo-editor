@@ -471,6 +471,26 @@ impl Schem {
         self.said = Some("Click to place it, then double-click it to draw inside. Its ports become its pins".into());
     }
 
+    /// The files beside this schematic that can have parts.
+    pub fn part_files(&self) -> Vec<String> {
+        solder_core::schematic::files_with_parts(self.sim.folder())
+    }
+    /// Offers the parts of a file, and hangs the first one at the pointer.
+    pub fn add_file(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.sim.folder().to_path_buf();
+        match self.act(window, cx, |s| s.ed.add_file(&folder, file)) {
+            Ok(ids) => {
+                self.take(&Thing::Part { symbol: ids[0].clone(), value: String::new(), params: Vec::new() }, window, cx);
+                self.said = Some(match ids.len() {
+                    1 => "Click to place it".into(),
+                    n => format!("Click to place the first of {n} parts. The others are in the list under This schematic").into(),
+                });
+            }
+            Err(e) => self.said = Some(e.into()),
+        }
+        cx.notify();
+    }
+
     // ---- Quick add ----
 
     pub fn open_quick(&mut self, seed: &str, window: &mut Window, cx: &mut Context<Self>) {

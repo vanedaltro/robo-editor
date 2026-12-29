@@ -4251,6 +4251,207 @@ dependencies = [
 ]
 
 [[package]]
+name = "ohmic-base"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30969fd108f0fdd9ff4e73dfbe7866170bbb39030e894daa41d258ebd9060ee3"
+
+[[package]]
+name = "ohmic-bsim"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51ea778d77036db26eb4ac6dc8b583231f5bd82399b043f4607658bcf16dd850"
+dependencies = [
+ "ohmic-base",
+ "ohmic-device",
+ "ohmic-models",
+]
+
+[[package]]
+name = "ohmic-circuit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdb750388210e628212cf82b06aca802afca61a2f0cd5ebc930dba939f381ae9"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+ "ohmic-bsim",
+ "ohmic-device",
+ "ohmic-event",
+ "ohmic-hicum",
+ "ohmic-models",
+ "ohmic-syntax",
+ "ohmic-tcad",
+ "ohmic-verilog",
+ "ohmic-veriloga",
+]
+
+[[package]]
+name = "ohmic-device"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1bb5bfb2c70280a0c4ee91cdf95f5f60c3579bc4814f5b5104328fd8c1d87f1"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+]
+
+[[package]]
+name = "ohmic-engine"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fadc12c31996a13c885ebc7f3c57f3903690de30ff1a64c2e92114f15ca526a"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+ "ohmic-device",
+ "ohmic-linalg",
+ "ohmic-results",
+ "rayon",
+]
+
+[[package]]
+name = "ohmic-event"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "706e04651c049e0c522d918f096744b55ec37a45b7be1deefa82ff6f9269c84b"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+ "ohmic-device",
+ "ohmic-verilog",
+]
+
+[[package]]
+name = "ohmic-hicum"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b79451c84d6bc824e7e67b3d0fe0ce8cc03cef6e0240e98abac1a03e08df2722"
+dependencies = [
+ "ohmic-base",
+ "ohmic-device",
+ "ohmic-models",
+ "ohmic-veriloga",
+]
+
+[[package]]
+name = "ohmic-linalg"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90b74ec73bac526e77a4ccef39fd3cbdb19b8c8d82cc3d8a078f278ee34b8ebf"
+dependencies = [
+ "num-complex",
+]
+
+[[package]]
+name = "ohmic-measure"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbadf928086c969b30bfb5abf6abe16efd898475326259c713be8b548bc3bd02"
+dependencies = [
+ "ohmic-base",
+ "ohmic-results",
+ "ohmic-syntax",
+]
+
+[[package]]
+name = "ohmic-models"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a98197038adb3158b8fa08ebccb70c140f2f49a6b6fa96ebc7841c51c677ca6e"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+ "ohmic-device",
+]
+
+[[package]]
+name = "ohmic-results"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c021a893ca4f0841dcb87a7fb2f2de44032dd8f2149a461f7a8a961eeb6484c"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+ "ohmic-linalg",
+]
+
+[[package]]
+name = "ohmic-rf"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a61f91e831a14b28e61f9ebf7871a8e49d4c0788e2d398d4b6d562bad260b037"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+ "ohmic-device",
+ "ohmic-engine",
+ "ohmic-linalg",
+ "ohmic-results",
+ "rayon",
+]
+
+[[package]]
+name = "ohmic-session"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb7b1bc3cfa63b8eaed7f4f5fe1550c91a32571ff4aec81a93684acedf95f8f9"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+ "ohmic-circuit",
+ "ohmic-device",
+ "ohmic-engine",
+ "ohmic-measure",
+ "ohmic-results",
+ "ohmic-rf",
+ "rayon",
+]
+
+[[package]]
+name = "ohmic-syntax"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4fdd20db5b406ddd46694b0ddcffe16917e57cec4728a55e8cc009636c65676"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+]
+
+[[package]]
+name = "ohmic-tcad"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02e069fbe038468cbc27fbcdd5585bb39b7dc7d0cf22047037c1892c11dccccc"
+dependencies = [
+ "ohmic-base",
+ "ohmic-device",
+ "ohmic-models",
+]
+
+[[package]]
+name = "ohmic-verilog"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42f50b5c4d1f1b1bd82f69aa3b8730c325c18b3da16d3a26a146d3d003148489"
+dependencies = [
+ "ohmic-base",
+ "ohmic-veriloga",
+]
+
+[[package]]
+name = "ohmic-veriloga"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68aa181a0dd59da56f60571701fdc584cb6d5e822dda296840f383a966efe1fa"
+dependencies = [
+ "num-complex",
+ "ohmic-base",
+ "ohmic-device",
+ "ohmic-models",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5795,7 +5996,7 @@ dependencies = [
 
 [[package]]
 name = "solder"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -5818,11 +6019,14 @@ dependencies = [
 
 [[package]]
 name = "solder-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "keyring",
  "libc",
+ "ohmic-base",
+ "ohmic-results",
+ "ohmic-session",
  "regex",
  "rustls",
  "serde",

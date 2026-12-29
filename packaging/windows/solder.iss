@@ -29,6 +29,7 @@ Name: path; Description: "Add solder-cli to the PATH, for use in terminals"; Fla
 Source: "{#Bin}\solder.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\solder-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"
+Source: "..\..\THIRD-PARTY.md"; DestDir: "{app}"
 
 [Icons]
 Name: "{autoprograms}\Solder"; Filename: "{app}\solder.exe"

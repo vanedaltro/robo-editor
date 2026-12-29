@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::schematic::setup::{self, Kind, Offer};
-use crate::schematic::simulate::{Open, POSSIBLE, Place};
+use crate::schematic::simulate::{Open, Place};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use solder_core::spice::Permission;
+use std::sync::Arc;
 
 impl Schem {
     pub(super) fn render_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -26,6 +27,19 @@ impl Schem {
             Some(r) => Button::new("stop").outline().small().icon(IconName::Square).label(format!("Stop {:.0}%", r.progress * 100.)).tooltip(r.what.clone()).on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
             None => Button::new("run").primary().small().icon(IconName::Play).label("Run").tooltip(about).on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
         };
+        // A browser has only one.
+        let others = solder_core::spice::all();
+        let choice = (others.len() > 1 && sim.run.is_none()).then(|| {
+            let weak = cx.weak_entity();
+            Button::new("simulator").ghost().small().icon(IconName::ChevronDown).tooltip("Choose the simulator").dropdown_menu(move |menu, _, _| {
+                others.iter().fold(menu, |menu, s| {
+                    let (weak, s) = (weak.clone(), s.clone());
+                    menu.item(PopupMenuItem::new(format!("{}: {}", s.name(), s.about())).checked(s.name() == name).on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.use_simulator(s.clone(), window, cx));
+                    }))
+                })
+            })
+        });
         let toggle = |id: &'static str, icon: IconName, on: bool, tip: &'static str| Button::new(id).ghost().small().icon(icon).selected(on).tooltip(tip);
         let weak = cx.weak_entity();
         let export = Button::new("export").ghost().small().icon(IconName::Download).tooltip("Export").dropdown_menu(move |menu, _, _| {
@@ -59,7 +73,7 @@ impl Schem {
                 let (c, n) = if errors > 0 { (theme.danger, errors) } else { (theme.warning, troubles.len()) };
                 d.child(Button::new("troubles").ghost().small().icon(Icon::new(IconName::TriangleAlert).text_color(c)).label(n.to_string()).selected(self.panel == Some(Tab::Problems)).tooltip("Problems of the circuit").on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Tab::Problems, cx))))
             })
-            .when(POSSIBLE, |d| {
+            .map(|d| {
                 d.when(self.plots.waves.results.is_some(), |d| {
                     d.child(toggle("curves-button", IconName::AudioWaveform, self.panel == Some(Tab::Curves), "Curves of the last run").on_click(cx.listener(|this, _, _, cx| {
                         this.plots.closed = this.panel == Some(Tab::Curves);
@@ -72,6 +86,7 @@ impl Schem {
                 }))))
                 .child(toggle("auto", IconName::Zap, sim.auto, "Run again after each change").on_click(cx.listener(|this, _, window, cx| this.set_auto(!this.sim.auto, window, cx))))
                 .child(run)
+                .children(choice)
             })
             .child(export)
             .child(
@@ -299,7 +314,7 @@ impl Schem {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(u.what.clone()))
                 .child(div().text_color(theme.muted_foreground).child(u.install.clone()))
                 .child(div().text_color(theme.muted_foreground).child("Drawing, the SPICE text and the checks work without it."))
-                .child(h_flex().child(Button::new("look-again").outline().small().label("Look again").on_click(cx.listener(|this, _, window, cx| this.look_again(window, cx)))))
+                .child(h_flex().child(Button::new("look-again").outline().small().label("Look again").on_click(cx.listener(|this, _, window, cx| this.look_again(window, cx)))).when(self.sim.simulator.name() != "ohmic", |d| d.gap_2().child(Button::new("use-ohmic").primary().small().label("Use Ohmic, which is built in").on_click(cx.listener(|this, _, window, cx| this.use_simulator(Arc::new(solder_core::spice::Ohmic), window, cx))))))
         });
         let failed = self.sim.failed.clone().filter(|_| troubles.is_empty());
         let empty = missing.is_none() && troubles.is_empty() && failed.is_none();

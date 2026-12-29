@@ -301,14 +301,6 @@ fn a_small_terminal_shows_one_pane_at_a_time() {
     }
 }
 
-fn has_ngspice() -> bool {
-    let has = spice::builtin().check().is_ok();
-    if !has {
-        println!("skipped: ngspice is not installed. SOLDER_NGSPICE can name it.");
-    }
-    has
-}
-
 /// Says what a real one would, without one.
 struct Fake(std::sync::Mutex<Vec<spice::Job>>);
 
@@ -340,6 +332,10 @@ impl spice::Simulator for Fake {
 }
 
 fn simulate(b: &mut Bench) {
+    if b.app.desk.simulator.name() != "fake" {
+        // Whatever the owner of this computer chose.
+        b.app.desk.simulator = Arc::new(spice::Ohmic);
+    }
     b.key(KeySymbol::Function(5));
     b.wait(60, |app| app.desk.run.is_none());
 }
@@ -414,10 +410,7 @@ fn a_simulation_can_be_stopped_and_a_missing_simulator_is_explained() {
 }
 
 #[test]
-fn the_amplifier_is_simulated_with_ngspice() {
-    if !has_ngspice() {
-        return;
-    }
+fn the_amplifier_is_simulated() {
     let mut b = Bench::schematic("amplifier", 120, 40);
     simulate(&mut b);
     b.settle();
@@ -446,9 +439,6 @@ fn the_amplifier_is_simulated_with_ngspice() {
 
 #[test]
 fn curves_have_cursors_zoom_measurements_and_a_file() {
-    if !has_ngspice() {
-        return;
-    }
     let mut b = Bench::schematic("amplifier", 120, 40);
     simulate(&mut b);
     b.settle();
@@ -518,9 +508,6 @@ fn curves_have_cursors_zoom_measurements_and_a_file() {
 
 #[test]
 fn curves_fit_small_and_large_terminals() {
-    if !has_ngspice() {
-        return;
-    }
     for (columns, rows) in [(80, 24), (200, 50), (30, 8), (100, 34), (60, 60)] {
         let mut b = Bench::schematic("amplifier", columns, rows);
         simulate(&mut b);
@@ -556,9 +543,6 @@ fn curves_fit_small_and_large_terminals() {
 
 #[test]
 fn every_example_can_be_simulated_and_repeated_with_other_values() {
-    if !has_ngspice() {
-        return;
-    }
     for e in solder_core::schematic::examples::EXAMPLES {
         let mut b = Bench::schematic(e.slug, 120, 40);
         simulate(&mut b);
@@ -574,4 +558,20 @@ fn every_example_can_be_simulated_and_repeated_with_other_values() {
     b.key(KeySymbol::Tab);
     b.shoot("steps");
     assert!(b.app.desk.doc().unwrap().done.as_ref().unwrap().results.plots.len() >= 6, "{:?}", b.app.status);
+}
+
+#[test]
+fn a_verilog_file_becomes_a_part() {
+    let mut b = Bench::schematic("rc-low-pass", 120, 40);
+    let folder = b.doc().folder().to_path_buf();
+    std::fs::write(folder.join("half.v"), "module half(input clk, output reg q);\n initial q = 0;\n always @(posedge clk) q <= ~q;\nendmodule\n").unwrap();
+    assert_eq!(solder_core::schematic::files_with_parts(&folder), ["half.v"]);
+    b.app.add_part_file("half.v");
+    b.key(KeySymbol::Enter);
+    b.settle();
+    assert!(b.doc().ed.sheet().parts.iter().any(|p| p.symbol == "va:half"), "{:?}", b.app.status);
+    assert!(b.screen().contains("half"), "{}", b.screen());
+    b.shoot("verilog-part");
+    b.app.add_part_file("gone.v");
+    assert!(b.app.status.as_ref().is_some_and(|s| s.0.contains("Cannot read gone.v")));
 }

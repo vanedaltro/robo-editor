@@ -1,4 +1,4 @@
-//! `solder-cli spice` as a user types it. What needs ngspice is skipped without it:
+//! `solder-cli spice` as a user types it. A comparison with ngspice is skipped without it:
 //! put it on the PATH, or name it in SOLDER_NGSPICE.
 
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 fn solder(dir: &Path, args: &[&str]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_solder-cli"));
-    c.arg("spice").args(args).current_dir(dir);
+    c.arg("spice").args(args).current_dir(dir).env("SOLDER_CONFIG_DIR", dir).env_remove("SOLDER_SIMULATOR");
     c.output().unwrap()
 }
 
@@ -63,7 +63,7 @@ fn runs_and_measures() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     assert!(solder(d, &["example", "rc-low-pass"]).status.success());
-    let Some(o) = simulated(d, &["run", "rc-low-pass.schem", "--ac", "dec 20 10 1meg", "--plot", "v(out)", "-m", "high-corner"]) else { return };
+    let o = solder(d, &["run", "rc-low-pass.schem", "--ac", "dec 20 10 1meg", "--plot", "v(out)", "-m", "high-corner"]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(out(&o).contains("high-corner  1.59 kHz") || out(&o).contains("high-corner  1.591 kHz") || out(&o).contains("high-corner  1.592 kHz"), "{}", out(&o));
     let o = solder(d, &["run", "rc-low-pass.schem", "--tran", "10u 1m", "--csv", "--plot", "v(out)"]);
@@ -81,8 +81,24 @@ fn a_strange_file_starts_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     std::fs::write(d.join("x.cir"), "Title\nV1 a 0 1\nR1 a 0 1k\n.op\n.control\nshell touch started\n.endc\n.end\n").unwrap();
-    let Some(o) = simulated(d, &["run", "x.cir"]) else { return };
+    let o = solder(d, &["run", "x.cir"]);
+    assert!(!d.join("started").exists() && err(&o).contains("Only ngspice") && !err(&o).contains("--allow"), "{}", err(&o));
+    assert!(out(&o).contains("v(a)"), "the rest runs: {}", out(&o));
+    let Some(o) = simulated(d, &["run", "x.cir", "--simulator", "ngspice"]) else { return };
     assert!(!d.join("started").exists());
     assert!(err(&o).contains("--allow-programs"), "{}", err(&o));
     assert!(out(&o).contains("v(a)"), "the rest runs: {}", out(&o));
+}
+
+#[test]
+fn a_counter_in_verilog_runs_in_a_circuit() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("half.v"), "module half(input clk, output reg q);\n initial q = 0;\n initial $display(\"hello\");\n always @(posedge clk) q <= ~q;\nendmodule\n").unwrap();
+    std::fs::write(d.join("x.cir"), "Title\nV1 clk 0 PULSE(0 5 0 1n 1n 499n 1u)\nN1 clk q half\nR1 q 0 1k\n.hdl \"half.v\"\n.tran 10n 20u\n.end\n").unwrap();
+    let o = solder(d, &["run", "x.cir", "--plot", "v(q)", "-m", "frequency", "--log"]);
+    assert!(err(&o).contains("\nhello\n"), "{}", err(&o));
+    assert!(o.status.success() && out(&o).contains("frequency    500 kHz"), "{}{}", out(&o), err(&o));
+    let o = solder(d, &["run", "x.cir", "--simulator", "nospice"]);
+    assert!(!o.status.success() && err(&o).contains("ohmic, ngspice"), "{}", err(&o));
 }

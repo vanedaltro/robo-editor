@@ -7,11 +7,11 @@ use solder_core::circuit::{Circuit, Kind};
 use solder_core::pins::Severity;
 use solder_core::schematic::{self, LabelKind, Netlist, Schematic, examples, from_kicad};
 use solder_core::spice::measure::Measure;
-use solder_core::spice::{self, Analysis, Event, Failure, Job, Permission, Plot, PlotKind, Problem, Step, Trust, Vector, expression, parse, text, value};
+use solder_core::spice::{self, Analysis, Event, Failure, Job, Permission, Plot, PlotKind, Problem, Simulator, Step, Trust, Vector, expression, parse, text, value};
 use solder_core::toolchain::{self, Interrupts};
 use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 #[derive(Subcommand)]
@@ -20,7 +20,7 @@ pub enum Command {
     Netlist { file: PathBuf },
     /// Report mistakes in a schematic or a SPICE file; fails if there is an error
     Check { file: PathBuf },
-    /// Simulate a schematic or a SPICE file with ngspice and plot the result as text
+    /// Simulate a schematic or a SPICE file and plot the result as text
     Run(Run),
     /// Make a schematic from a SPICE file, or from one of KiCad 6 or later
     Import {
@@ -98,7 +98,13 @@ pub struct Run {
     /// Print all points as comma-separated values instead of a plot
     #[arg(long)]
     csv: bool,
-    /// Let the circuit start programs and load compiled models. Only for files you trust
+    /// Print what the simulator said too, such as the text of $display in Verilog
+    #[arg(long)]
+    log: bool,
+    /// The simulator: ohmic, which is built in, or ngspice [default: ohmic, or your choice in Solder]
+    #[arg(long, value_name = "NAME")]
+    simulator: Option<String>,
+    /// Let the circuit start programs and load compiled models, with ngspice. Only for files you trust
     #[arg(long)]
     allow_programs: bool,
     /// Let the circuit read files outside its folder
@@ -221,7 +227,7 @@ fn report(file: &Path, problems: &[Problem], drawing: Option<(&Schematic, &Netli
         };
         say(p.severity, &place, &p.message);
         if let Some(d) = &p.detail {
-            let _ = writeln!(std::io::stderr(), "    ngspice: {d}");
+            let _ = writeln!(std::io::stderr(), "    in the simulator's words: {d}");
         }
         match &p.needs {
             Some(Permission::Programs) => eprintln!("    If you trust this file, add --allow-programs"),
@@ -295,11 +301,18 @@ fn simulate(o: &Run) -> Result<bool> {
     job.steps = o.step.iter().map(|s| Step::parse(&format!(".step {s}")).map_err(anyhow::Error::msg).context("--step")).collect::<Result<_>>()?;
     job.trust = Trust { programs: o.allow_programs, files: o.allow_files };
 
-    let results = match wait(job)? {
+    let simulator = match &o.simulator {
+        None => spice::usual(),
+        Some(n) => spice::named(n).with_context(|| format!("there is no simulator {n}. There are: {}", spice::all().iter().map(|s| s.name()).collect::<Vec<_>>().join(", ")))?,
+    };
+    let results = match wait(simulator, job)? {
         Ok(r) => r,
         Err(Failure::Stopped) => return Err(Interrupted("Stopped.".into()).into()),
         Err(Failure::Unavailable(u)) => bail!("{u}"),
     };
+    if o.log {
+        let _ = write!(std::io::stderr(), "{}", results.log);
+    }
     let known = drawing.as_ref().ok().map(|(s, n)| (&**s, n));
     let mut good = report(&o.file, &results.problems, known);
     let mut out = std::io::stdout().lock();
@@ -379,10 +392,10 @@ fn curves(p: &Plot, chosen: &[String], drawing: Option<&Schematic>) -> Result<(V
 }
 
 /// Runs the job, shows how far it is, and ends it on Ctrl+C.
-fn wait(job: Job) -> Result<Result<spice::Results, Failure>> {
+fn wait(simulator: Arc<dyn Simulator>, job: Job) -> Result<Result<spice::Results, Failure>> {
     let _held = Interrupts::catch();
     let (tx, rx) = mpsc::channel();
-    let running = spice::start(spice::builtin(), job, move |e| drop(tx.send(e)));
+    let running = spice::start(simulator, job, move |e| drop(tx.send(e)));
     let shows = std::io::stderr().is_terminal();
     let result = loop {
         if toolchain::interrupted().is_some() {

@@ -47,8 +47,7 @@ fn read(file: &Path) -> Result<Machine> {
 
 /// The project that a folder belongs to decides what the code reads the time with.
 fn project(folder: &Path) -> Option<Project> {
-    let full = solder_core::disk::canonicalize(if folder.as_os_str().is_empty() { Path::new(".") } else { folder }).ok()?;
-    full.ancestors().find_map(|f| Project::open(f).ok())
+    Project::around(if folder.as_os_str().is_empty() { Path::new(".") } else { folder })
 }
 
 fn report(m: &Machine) -> bool {

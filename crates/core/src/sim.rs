@@ -1578,7 +1578,7 @@ void loop() {
         // A busy computer may interrupt the measuring, but not each time.
         let near = |l: &str, name: &str, want: f64, off: f64| (field(l, name) - want).abs() <= off;
         r.line("counts and sees the whole wave", |l| near(l, "ups", 100., 3.) && near(l, "least", 500., 40.) && near(l, "most", 2500., 40.));
-        r.line("times the pulses", |l| near(l, "high", 1500., 100.) && near(l, "low", 3500., 100.));
+        r.line("times the pulses", |l| near(l, "high", 1500., 20.) && near(l, "low", 3500., 20.));
     }
 
     /// The whole loop: PID sketch, PWM, driver, motor, encoder, interrupt.

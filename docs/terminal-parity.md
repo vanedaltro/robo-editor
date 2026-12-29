@@ -28,6 +28,8 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Finding the best values | Tests tab, with a chart of the tries; writes all values at once | Command list; moves the sliders, each is written by itself | `tune --write` | Small |
 | Your own parts (`parts/*.toml`) | Yes; **New part** makes a file with an example | Yes; you make the file yourself | `check`, `simulate` | Small |
 | Simulate a schematic | F5, and again after each change if wanted; sliders for values | F5 | `spice run` | |
+| Choose the simulator | The arrow beside Run | Ctrl+P, "choose the simulator" | `--simulator` | |
+| Parts from a Verilog, Verilog-A or SPICE file | Part from a file, in the list of parts | Ctrl+P, "part from a Verilog" | `.hdl`, `.include` in the file | |
 | Curves of a simulation | Cursors, Bode, FFT, measurements, probing by click, CSV | Cursors, Bode, measurements, CSV | `spice run --plot`, `--measure`, `--csv` | |
 | Build, clean, upload, cancel | Yes | Yes | `build`, `upload` | |
 | Install PlatformIO | Offers it | Says which command does it | `install-platformio` | Small, useful |

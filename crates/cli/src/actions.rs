@@ -60,6 +60,8 @@ pub const SHOW_SCHEMATIC: u64 = 70;
 pub const NEW_SCHEMATIC: u64 = 71;
 pub const IMPORT_SCHEMATIC: u64 = 72;
 pub const NEW_SHEET: u64 = 73;
+pub const SIMULATOR: u64 = 85;
+pub const PART_FILE: u64 = 86;
 /// Tab and Shift+Tab in a schematic.
 pub const NEXT_PIN: u64 = 74;
 pub const LAST_PIN: u64 = 75;
@@ -148,6 +150,8 @@ pub fn all() -> Vec<Action> {
         a(NEW_SCHEMATIC, "New schematic, empty or from an example", "", &[]),
         a(IMPORT_SCHEMATIC, "Schematic: make one from this SPICE or KiCad file", "", &[]),
         a(NEW_SHEET, "Schematic: new sheet to use as a part", "", &[]),
+        a(PART_FILE, "Schematic: part from a Verilog, Verilog-A or SPICE file", "", &[]),
+        a(SIMULATOR, "Schematic: choose the simulator, Ohmic or ngspice", "", &[]),
         a(NEXT_PANEL, "Next panel", "F6", &[function(6)]),
         a(PORT, "Choose the port", "", &[]),
         a(BAUD, "Choose the monitor's speed (baud)", "", &[]),
