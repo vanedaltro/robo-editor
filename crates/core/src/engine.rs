@@ -31,6 +31,11 @@ pub trait Engine: Send {
     fn set_pressed(&mut self, buttons: HashSet<u32>);
     /// Advances by `dt` seconds with the sketch's pins held as given.
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed);
+    /// How long the steps are that this engine wants. Shorter ones answer the sketch sooner.
+    /// They fit into [`crate::sim::TICK`] without a rest.
+    fn pace(&self) -> std::time::Duration {
+        crate::sim::TICK
+    }
     /// The pins, as bits, of which this engine needs every edge, as stepper motors do.
     fn listens(&self) -> crate::board::PinSet {
         0

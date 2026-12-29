@@ -157,3 +157,56 @@ fn a_pin_of_the_program_holds_its_net() {
     s.beside = true;
     assert!(!schematic::check(&s).is_empty());
 }
+
+/// Microseconds until a program sees what it did itself, through a resistor of the circuit.
+const ECHO: &str = "void setup() { Serial.begin(115200); pinMode(25, OUTPUT); pinMode(4, INPUT); }\nvoid loop() { static bool up = false; up = !up; unsigned long t = micros(); digitalWrite(25, up); while (digitalRead(4) != up && micros() - t < 100000) delayMicroseconds(50); Serial.println(micros() - t); delay(23); }\n";
+const WIRE: &str = "Wire\nR1 GPIO25 GPIO4 1k\nC1 GPIO4 0 1n\n";
+
+fn delays(lines: &[String]) -> Vec<f64> {
+    lines.iter().filter_map(|l| l.trim().parse().ok()).skip(3).collect()
+}
+
+#[test]
+fn the_circuit_answers_within_a_few_milliseconds() {
+    let (_dir, p) = project(ECHO, WIRE);
+    let (sim, seen) = launch(&p);
+    run(&sim, 1.5);
+    let us = delays(&seen.lock().unwrap().0);
+    let mean = us.iter().sum::<f64>() / us.len() as f64;
+    println!("inside: mean {mean} of {us:?}");
+    assert!(us.len() > 20 && mean < 5000. && us.iter().all(|t| *t < 7000.), "{us:?}");
+}
+
+/// The same as a program of its own, which runs in real time.
+fn compiled(dir: tempfile::TempDir, p: &Project) -> crate::sim::tests::Rig {
+    let plan = of(p).unwrap();
+    crate::sim::tests::start(crate::sim::tests::TURN.lock().unwrap_or_else(|e| e.into_inner()), dir, p, |circuit, board| engine((circuit, plan).into(), board))
+}
+
+#[test]
+fn a_fast_signal_keeps_its_pace_in_a_compiled_program() {
+    crate::sim::tests::undisturbed(|| {
+        // How many of 400 periods of 1 ms are not that long.
+        let sketch = "volatile unsigned long before = 0; volatile int n = 0, odd = 0;\nvoid IRAM_ATTR up() { unsigned long now = micros(); if (n++ && (now - before < 700 || now - before > 1300)) odd++; before = now; }\nvoid setup() { Serial.begin(115200); pinMode(4, INPUT); delay(300); attachInterrupt(digitalPinToInterrupt(4), up, RISING); }\nvoid loop() { if (n >= 400) { Serial.println(odd); delay(100); } }\n";
+        let (dir, p) = project(sketch, "Clock\nV1 a 0 pulse(0 3.3 0 1u 1u 0.5m 1m)\nR1 a GPIO4 1k\nR2 GPIO4 0 100k\n");
+        let rig = compiled(dir, &p);
+        let odd: u32 = rig.line("a count", |l| l.trim().parse::<u32>().is_ok()).trim().parse().unwrap();
+        println!("odd periods: {odd}");
+        assert!(odd < 40, "{odd}");
+    });
+}
+
+#[test]
+fn the_circuit_answers_a_compiled_program_as_quickly() {
+    let (dir, p) = project(ECHO, WIRE);
+    let rig = compiled(dir, &p);
+    let mut lines = Vec::new();
+    while lines.len() < 40 {
+        lines.push(rig.line("a delay", |l| l.trim().parse::<f64>().is_ok()));
+    }
+    let mut us = delays(&lines);
+    us.sort_by(f64::total_cmp);
+    println!("native: {us:?}");
+    // Usually 6 to 8 ms, depending on the computer. With steps of 10 ms none was below 17.
+    assert!(us.len() > 20 && us[us.len() / 2] < 12000., "{us:?}");
+}

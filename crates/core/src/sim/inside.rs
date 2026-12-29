@@ -70,9 +70,11 @@ pub(super) struct Runner {
     /// Real time that has passed and is not simulated yet.
     owed: Duration,
     ticks: u32,
-    /// Steps from one frame to the next.
+    /// The length of a step.
+    tick: Duration,
+    /// Tens of milliseconds from one frame to the next.
     pub each: u32,
-    /// When this run of the sketch began, in ticks.
+    /// When this run of the sketch began, in steps.
     begun: u32,
     fresh: bool,
     on_event: Box<dyn Fn(Duration, Event) + Send>,
@@ -81,11 +83,13 @@ pub(super) struct Runner {
 impl Runner {
     pub fn new(program: Program, setting: Setting, board: &'static Board, shown: Arc<Shown>, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
         let bus = Bus::new(&setting.circuit, board);
+        let world = beside::engine(setting, board);
         Self {
             program,
             board,
             vm: None,
-            world: beside::engine(setting, board),
+            tick: world.pace(),
+            world,
             bus,
             recorder: Recorder::new(shown),
             pins: Pins::default(),
@@ -102,7 +106,7 @@ impl Runner {
     }
 
     fn say(&self, e: Event) {
-        (self.on_event)(TICK * self.ticks, e);
+        (self.on_event)(self.tick * self.ticks, e);
     }
 
     /// Catches up with `real` more time, as far as the computer manages. The rest is dropped.
@@ -135,7 +139,17 @@ impl Runner {
         }
     }
 
+    /// How many steps make up a [`TICK`].
+    fn steps(&self) -> u32 {
+        (TICK.as_micros() / self.tick.as_micros()) as u32
+    }
+
+    /// Simulates a [`TICK`].
     pub fn tick(&mut self, shared: &mut Shared) {
+        (0..self.steps()).for_each(|_| self.step(shared));
+    }
+
+    fn step(&mut self, shared: &mut Shared) {
         let restart = std::mem::take(&mut shared.restart);
         if restart {
             self.say(Event::Line("Simulated board restarted.".into()));
@@ -144,7 +158,7 @@ impl Runner {
             self.begin();
         }
         self.ticks += 1;
-        if let Some(c) = shared.rewired(&mut *self.world) {
+        if let Some(c) = shared.rewired(&mut *self.world, self.tick) {
             self.bus.set_circuit(&c);
             self.world.set_circuit(c);
         }
@@ -156,7 +170,7 @@ impl Runner {
         shared.input.drain(..).for_each(|l| vm.send(&l));
         self.fresh |= self.recorder.choose(&mut *self.world);
 
-        let dt = TICK.as_secs_f64();
+        let dt = self.tick.as_secs_f64();
         let mut step = vm.advance(dt, &self.sensed, &mut self.bus);
         self.record(&step);
         self.pins.held = step.held(dt);
@@ -186,9 +200,9 @@ impl Runner {
             && let Some(vm) = &mut self.vm
             && let Some(left) = vm.sleeps()
         {
-            let ticks = (left * SKIP / TICK.as_secs_f64()) as u32;
-            if ticks > 1 && self.world.rest((TICK * ticks).as_secs_f64()) {
-                vm.doze((TICK * ticks).as_secs_f64());
+            let ticks = (left * SKIP / dt) as u32;
+            if ticks > 1 && self.world.rest((self.tick * ticks).as_secs_f64()) {
+                vm.doze((self.tick * ticks).as_secs_f64());
                 self.ticks += ticks;
             }
         }
@@ -217,7 +231,7 @@ impl Runner {
         self.pins.moved.extend(&self.turned);
         self.pins.moved.extend(sensed.encoders.iter().filter(|e| e.2 != 0).flat_map(|e| [e.0, e.1]));
         self.sensed = sensed;
-        if self.ticks.is_multiple_of(self.each) {
+        if self.ticks.is_multiple_of(self.each * self.steps()) {
             frame.pins = frame.gpio.keys().map(|g| (*g, self.pins.activity(*g, self.levels.get(g) == Some(&true)))).collect();
             frame.values = Arc::new(self.vm.as_ref().map(Vm::numbers).unwrap_or_default());
             self.pins.moved.clear();
@@ -231,7 +245,7 @@ impl Runner {
 
     /// Tells the scope what the pins did in this step.
     fn record(&mut self, step: &crate::sketch::Step) {
-        let length = TICK.as_nanos() as i64;
+        let length = self.tick.as_nanos() as i64;
         let start = (self.ticks - 1 - self.begun) as i64 * length;
         let state = |g: &u8, p: Pin| State::of(p, self.levels.get(g) == Some(&true));
         let held = |g: &u8| step.pins.get(g).copied().unwrap_or(Pin::Input);
