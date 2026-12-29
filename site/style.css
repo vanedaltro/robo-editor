@@ -184,3 +184,4 @@ nav a { white-space: nowrap; }
 .steps img { border: 1px solid var(--line); border-radius: 10px; margin-top: .6rem; }
 .next { display: grid; gap: 1.1rem; }
 .next ul { padding-left: 1.2rem; display: grid; gap: .6rem; }
+#verilog > p:not(.small) { margin: 3rem 0 1.5rem; }
