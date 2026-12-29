@@ -155,5 +155,9 @@
  "In your browser, no parts needed.": "Dans votre navigateur, sans aucun composant.",
  "It builds robots with two or four driven wheels, in Arduino C++. Nobody has built one of them for real yet, only in the simulator.": "Il construit des robots à deux ou quatre roues motrices, en C++ Arduino. Personne n'en a encore construit un pour de vrai, seulement dans le simulateur.",
  "Robot": "Robot",
- "Tutorial": "Tutoriel"
+ "Tutorial": "Tutoriel",
+ "Verilog and analog in one circuit": "Verilog et analogique dans un même circuit",
+ "Put a module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS on the schematic, and it runs beside the resistors and transistors. Here a few lines of Verilog make a sine out of one digital output, and two resistors and two capacitors smooth it.": "Placez un module en Verilog, SystemVerilog, Verilog-A ou Verilog-AMS sur le schéma, et il fonctionne à côté des résistances et des transistors. Ici, quelques lignes de Verilog produisent une sinusoïde à partir d’une seule sortie numérique, et deux résistances et deux condensateurs la lissent.",
+ "A schematic with a Verilog module as a part, two resistors and two capacitors, its SPICE code beside it, and below the fast digital pulses with the smooth sine that the filter makes of them": "Un schéma avec un module Verilog comme composant, deux résistances et deux condensateurs, son code SPICE à côté, et en dessous les impulsions numériques rapides avec la sinusoïde lisse que le filtre en tire",
+ "Drawn and simulated in the browser demo. The program of your ESP32 does not run together with such a circuit yet.": "Dessiné et simulé dans la démo du navigateur. Le programme de votre ESP32 ne s’exécute pas encore avec un tel circuit."
 }
