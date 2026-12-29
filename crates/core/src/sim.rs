@@ -14,6 +14,7 @@ mod net_tests;
 #[cfg(test)]
 mod runtime_tests;
 
+use crate::beside::{self, Setting};
 use crate::board::{Board, Chip};
 use crate::capture::Capture;
 use crate::circuit::Circuit;
@@ -409,14 +410,17 @@ const SKIP: f64 = 0.02;
 const MEMORY: usize = 1 << 18;
 
 impl Simulation {
-    pub fn start(program: PathBuf, circuit: Circuit, board: &'static Board, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        Self::debugged(program, circuit, board, None, on_event)
+    pub fn start(program: PathBuf, setting: impl Into<Setting>, board: &'static Board, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self::debugged(program, setting, board, None, on_event)
     }
 
+    /// `setting` is the circuit on the breadboard, and with it what runs beside the program.
     /// Like `start`, for a program that a debugger may stop. The circuit stops with it.
-    pub fn debugged(program: PathBuf, circuit: Circuit, board: &'static Board, tether: Option<Tether>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+    pub fn debugged(program: PathBuf, setting: impl Into<Setting>, board: &'static Board, tether: Option<Tether>, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let setting = setting.into();
+        let circuit = setting.circuit.clone();
         let bus = Buses::new(&circuit, board);
-        let mut sim = Self::start_tied(program, engine::builtin(circuit.clone(), board), bus, tether, on_event);
+        let mut sim = Self::start_tied(program, beside::engine(setting, board), bus, tether, on_event);
         sim.circuit = Mutex::new(Some((circuit, board)));
         sim
     }
@@ -456,15 +460,17 @@ impl Simulation {
 
     /// Interprets the sketch inside this program. It only goes on in `advance`, and
     /// events come with the simulated time since the start.
-    pub fn inside(program: inside::Program, circuit: Circuit, board: &'static Board, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
+    pub fn inside(program: inside::Program, setting: impl Into<Setting>, board: &'static Board, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
         let shown = Arc::new(Shown { capture: Arc::new(Mutex::new(Capture::new(MEMORY))), points: Mutex::default() });
-        let runner = inside::Runner::new(program, &circuit, board, shown.clone(), on_event);
+        let setting = setting.into();
+        let circuit = setting.circuit.clone();
+        let runner = inside::Runner::new(program, setting, board, shown.clone(), on_event);
         Self { shared: Arc::default(), shown, circuit: Mutex::new(Some((circuit, board))), stop: Arc::default(), thread: None, runner: Some(Mutex::new(runner)) }
     }
 
     /// Like `inside`, with a frame for every step, so that nothing short is missed.
-    pub fn watched(program: inside::Program, circuit: Circuit, board: &'static Board, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
-        let mut sim = Self::inside(program, circuit, board, on_event);
+    pub fn watched(program: inside::Program, setting: impl Into<Setting>, board: &'static Board, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
+        let mut sim = Self::inside(program, setting, board, on_event);
         if let Some(r) = &mut sim.runner {
             r.get_mut().unwrap().each = 1;
         }
@@ -479,8 +485,8 @@ impl Simulation {
     }
 
     /// `start` under a name that is there for every kind of program.
-    pub fn program(program: PathBuf, circuit: Circuit, board: &'static Board, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        Self::debugged(program, circuit, board, None, on_event)
+    pub fn program(program: PathBuf, setting: impl Into<Setting>, board: &'static Board, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self::debugged(program, setting, board, None, on_event)
     }
 
     /// Lets this much time pass for a sketch that runs `inside`, or less on a slow computer.
@@ -582,7 +588,7 @@ impl Drop for Guard {
 }
 
 /// The level that a pin reads, by the same thresholds as in the sketch's runtime.
-fn reads_high(volts: f64, (low, high): (f64, f64), before: Option<bool>) -> bool {
+pub(crate) fn reads_high(volts: f64, (low, high): (f64, f64), before: Option<bool>) -> bool {
     if volts > high { true } else if volts < low { false } else { before.unwrap_or(false) }
 }
 
@@ -787,6 +793,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             world.set_sleep(pins.nap.as_ref().map_or(Sleep::Awake, Nap::sleep));
             pins.now()
         };
+        recorder.hear(world);
         let (mut frame, sensed) = world.step(&held, TICK.as_secs_f64());
         {
             let mut bus = bus.lock().unwrap();

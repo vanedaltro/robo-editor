@@ -942,8 +942,8 @@ impl Circuit {
             }
         };
         match template {
-            // The builder adds its parts.
-            Template::Robot => {}
+            // The builder adds its parts, and the other one has them in a schematic.
+            Template::Robot | Template::Circuit => {}
             Template::Blink | Template::Web | Template::RustBlink => {
                 if template == Template::Blink && !matches!(board.led, Led::None) {
                     return c;

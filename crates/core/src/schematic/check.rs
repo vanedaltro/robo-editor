@@ -297,7 +297,9 @@ impl Checker<'_> {
         for (i, n) in wired.nets.iter().enumerate() {
             let port = n.labels.iter().filter_map(|l| sheet.label(*l)).any(|l| l.kind.is_port());
             // What comes from another sheet is checked there.
-            if n.name == "0" || port || n.global && self.schematic.sheets.len() > 1 {
+            // The board of the program holds its pins, whichever board that is.
+            let pin = || !inner && self.schematic.beside && std::iter::once(&n.name).chain(&n.also).any(|name| crate::board::BOARDS.iter().any(|b| super::build::pad(name, b).is_some()));
+            if n.name == "0" || port || n.global && self.schematic.sheets.len() > 1 || n.named && pin() {
                 join(i, ground);
             }
         }

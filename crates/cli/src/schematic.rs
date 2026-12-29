@@ -48,6 +48,8 @@ pub struct Doc {
     drawn: Option<(u64, usize, Arc<Vec<Drawn>>)>,
     pub code: text::Side,
     pub done: Option<simulate::Done>,
+    /// The circuit as it was when it began to run with the program, for as long as it does.
+    live: Option<Arc<solder_core::schematic::netlist::Netlist>>,
     allowed: simulate::Allowed,
     waves: waves::Waves,
 }
@@ -56,7 +58,7 @@ impl Doc {
     fn new(path: PathBuf, schematic: Schematic, on_disk: Option<String>) -> Self {
         let ed = Editor::new(schematic);
         let saved = ed.schematic().clone();
-        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None, code: Default::default(), done: None, allowed: Default::default(), waves: Default::default() };
+        let mut doc = Self { path, ed, saved, on_disk, cursor: pt(0, 0), tool: Tool::None, card: None, held: false, above: Vec::new(), drawn: None, code: Default::default(), done: None, live: None, allowed: Default::default(), waves: Default::default() };
         doc.start();
         doc
     }

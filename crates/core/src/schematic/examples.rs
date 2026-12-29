@@ -79,6 +79,20 @@ impl Draw {
     }
 }
 
+/// A filter between two pins of a board, which runs with the program of a new project.
+pub fn between_pins(out: &str, sensor: &str) -> Schematic {
+    let mut d = Draw::new("Filter for the program", &[".tran 100u 1"]);
+    d.s.beside = true;
+    d.part("resistor", "R1", "10k", (6, 0), 3, &[]);
+    d.part("capacitor", "C1", "10u", (11, 2), 0, &[]);
+    d.wires(&[&[(0, 0), (4, 0)], &[(8, 0), (15, 0)]]);
+    d.grounds(&[(11, 4)]);
+    d.names(&[(out, (0, 0)), (sensor, (15, 0))]);
+    d.note(&format!("The program drives {out} and measures {sensor}."), (0, 8));
+    d.note("Simulate the program to see both.", (0, 10));
+    d.done()
+}
+
 fn rc_low_pass() -> Schematic {
     let mut d = Draw::new("RC low-pass", &[".ac dec 20 10 1meg", ".tran 5u 5m"]);
     d.part("vsine", "V1", "1", (0, 2), 0, &[("ac", "1")]);

@@ -131,7 +131,7 @@ impl Schem {
         self.suggest_curves();
         self.plots.near = None;
     }
-    fn suggest_curves(&mut self) {
+    pub(super) fn suggest_curves(&mut self) {
         let names: Vec<String> = setup::signals(&mut self.stage.ed).iter().map(|n| format!("v({n})")).collect();
         self.plots.waves.suggest(&names);
     }

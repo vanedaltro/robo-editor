@@ -969,7 +969,24 @@ module half(input clk, output reg q);
 endmodule
 ```
 
-This runs beside the circuit of a schematic. The program of your ESP32 does not take part in it yet.
+### Together with your program
+
+A schematic can run in the same simulation as the program of the project. The pins of the board drive it, and `digitalRead`, `analogRead` and interrupts read from it, also through a module in Verilog. To see it, create a project "Program and circuit": its program holds a voltage in `filter.schem` steady.
+
+1. Put the schematic into the folder of the project.
+2. Name each net that belongs to a pin after that pin, such as `GPIO25`, or `D9` on an Arduino board. Nets named `3V3` and `5V` get the supply of the board, unless the drawing has its own source there.
+3. Press the button with the chip in the bar over the drawing. In the terminal, it is Ctrl+P and "run it with the program". Solder says which pins it found. Save the file.
+4. Start the simulation of the program. The voltages on the drawing and the curves are those of now, and the curves show the last 0.2 seconds. The scope can probe the pins as always.
+
+`solder-cli simulate`, the robot tests, the debugger and assistants take the schematic along too. What to know:
+
+- **Simulator.** It is always Ohmic here, also if you chose ngspice for the rest.
+- **Delay.** The program sees what the circuit did 10 to 20 ms later. For a slow control loop that is enough. A reaction that has to be faster belongs into the circuit.
+- **Changes** of the drawing count from the next start on.
+- **One schematic** of a project can run this way. The breadboard runs beside it, but shares only the pins with it. A pin that is on both follows the schematic.
+- **Load.** An output has 30 ohms inside, and the supply can give any current. Solder does not warn about too much current from a pin here.
+- **Speed.** A circuit that needs too much work stops with a message, and the program goes on without it. Fast signals, such as a PWM above some 10 kHz, are the usual reason.
+- **In the browser** this does not work yet.
 
 ### A second simulator
 
@@ -1089,7 +1106,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
 - Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
-- Schematics have no buses of their own; those of KiCad become names. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
+- Schematics have no buses of their own; those of KiCad become names. Together with a program they run with a delay of 10 to 20 ms, and not in the browser. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.

@@ -85,6 +85,10 @@ impl Schem {
                     cx.notify();
                 }))))
                 .child(toggle("auto", IconName::Zap, sim.auto, "Run again after each change").on_click(cx.listener(|this, _, window, cx| this.set_auto(!this.sim.auto, window, cx))))
+                .child(toggle("beside", IconName::Cpu, self.stage.ed.schematic().beside, "Run with the program. Nets with the name of a pin, such as GPIO25, belong to that pin").on_click(cx.listener(|this, _, window, cx| {
+                    this.act(window, cx, |s| s.ed.edit(|d| d.beside = !d.beside));
+                    cx.emit(Happened::Beside);
+                })))
                 .child(run)
                 .children(choice)
             })

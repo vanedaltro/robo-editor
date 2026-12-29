@@ -30,7 +30,9 @@ impl Tape {
         Self { moments: Vec::new(), most: most.max(8) }
     }
 
-    pub fn push(&mut self, at: f64, frame: Frame) {
+    pub fn push(&mut self, at: f64, mut frame: Frame) {
+        // The curves of a schematic are too large to keep all of them.
+        frame.beside = None;
         // A clock that starts anew belongs to another run.
         if self.moments.last().is_some_and(|m| at < m.at) {
             self.moments.clear();

@@ -27,7 +27,7 @@ pub struct Run {
 
 /// What the last simulation said, with the circuit it was about.
 pub struct Done {
-    pub results: Results,
+    pub results: Arc<Results>,
     pub netlist: Arc<Netlist>,
 }
 
@@ -166,6 +166,49 @@ impl App {
         }
     }
 
+    /// Whether the open schematic runs with the program, and which pins they share.
+    pub fn switch_beside(&mut self) {
+        self.settle_move();
+        let board = self.project.board;
+        let Some(doc) = self.desk.doc() else { return };
+        doc.ed.edit(|s| s.beside = !s.beside);
+        let s = doc.ed.schematic().clone();
+        if !s.beside {
+            return self.say("The program runs without this circuit from the next simulation on. Ctrl+S saves it.", Tone::Plain);
+        }
+        match solder_core::beside::plan(&s, "", doc.folder(), board) {
+            Ok(plan) => {
+                let pins: Vec<String> = plan.pins.iter().map(|(g, _)| board.pin(*g)).collect();
+                self.say(format!("From the next simulation on, the program has {} of this circuit. Ctrl+S saves it, F5 in the code starts it.", pins.join(", ")), Tone::Success);
+            }
+            Err(e) => self.say(format!("This cannot run with the program yet: {e}."), Tone::Warning),
+        }
+    }
+
+    /// What a circuit does at this moment beside the program.
+    pub fn show_beside(&mut self, seen: &solder_core::beside::Seen) {
+        let path = self.project.root.join(&seen.file);
+        let Some(at) = self.desk.docs.iter().position(|d| d.path == path) else { return };
+        let doc = &mut self.desk.docs[at];
+        // There are more frames than pictures.
+        if doc.done.as_ref().is_some_and(|d| Arc::ptr_eq(&d.results, &seen.results)) {
+            return;
+        }
+        let netlist = doc.live.get_or_insert_with(|| doc.ed.netlist()).clone();
+        let drawing = doc.ed.schematic().clone();
+        doc.waves.renew(&seen.results, |p| crate::spice::usual(p, Some(&drawing)).0);
+        // The first curves show themselves, as after a simulation.
+        let first = doc.done.is_none() && !seen.results.plots.is_empty();
+        doc.done = Some(Done { results: seen.results.clone(), netlist });
+        if first && at == self.desk.at && !self.desk.curves {
+            self.desk.curves = true;
+            self.fit_drawing();
+        }
+    }
+    pub fn beside_over(&mut self) {
+        self.desk.docs.iter_mut().for_each(|d| d.live = None);
+    }
+
     /// F5: simulates, or stops the simulation.
     pub fn simulate_schematic(&mut self) {
         if let Some(run) = &self.desk.run {
@@ -247,7 +290,7 @@ impl App {
         doc.waves.renew(&results, |p| crate::spice::usual(p, Some(&drawing)).0);
         // The first curves show themselves, if there is room. After that the user decides.
         let first = doc.done.is_none() && results.plots.iter().any(|p| p.axis.is_some());
-        doc.done = Some(Done { results, netlist: run.netlist.clone() });
+        doc.done = Some(Done { results: Arc::new(results), netlist: run.netlist.clone() });
         if first && at == self.desk.at && !self.desk.curves {
             self.desk.curves = true;
             self.fit_drawing();

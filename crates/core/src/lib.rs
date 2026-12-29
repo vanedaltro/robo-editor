@@ -10,6 +10,7 @@ pub mod analog;
 pub mod api;
 #[cfg(feature = "assistant")]
 pub mod assistant;
+pub mod beside;
 pub mod board;
 pub mod bus;
 pub mod capture;

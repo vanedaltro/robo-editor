@@ -161,11 +161,15 @@ pub fn choices(library: &Library, text: &str) -> Vec<Choice> {
         }
     }
     // Words choose the symbol, numbers after them are its values.
-    let (numbers, names): (Vec<&str>, Vec<&str>) = words.iter().partition(|w| number(w).is_some());
+    // `period=1u` is a value with the name of its field.
+    let (given, plain): (Vec<&str>, Vec<&str>) = words.iter().partition(|w| w.split_once('=').is_some_and(|(k, v)| !v.is_empty() && !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_')));
+    let given: Vec<(&str, String)> = given.iter().filter_map(|w| w.split_once('=')).map(|(k, v)| (k, value::clean(v))).collect();
+    let (numbers, names): (Vec<&str>, Vec<&str>) = plain.iter().partition(|w| number(w).is_some());
     if !names.is_empty() {
         let mut found: Vec<(u32, &Symbol)> = Library::builtin()
             .iter()
             .chain(library.own())
+            .filter(|s| given.iter().all(|(k, _)| s.field(k).is_some()))
             .filter_map(|s| Some((names.iter().map(|w| rank(s, w)).sum::<Option<u32>>()?, s)))
             .collect();
         found.sort_by_key(|(r, _)| *r);
@@ -183,7 +187,16 @@ pub fn choices(library: &Library, text: &str) -> Vec<Choice> {
                 }
             }
             let model = s.field("value").filter(|f| matches!(f.kind, FieldKind::Model(_))).map(|f| f.default.clone());
-            let note = if numbers.is_empty() { model.unwrap_or_default() } else { numbers.join(" ") };
+            for (key, v) in &given {
+                if *key == "value" {
+                    value = v.clone();
+                } else {
+                    params.retain(|(k, _)| k != key);
+                    params.push((key, v.clone()));
+                }
+            }
+            let typed: Vec<&str> = words.iter().copied().filter(|w| !names.contains(w)).collect();
+            let note = if typed.is_empty() { model.unwrap_or_default() } else { typed.join(" ") };
             let params: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
             out.push(part(s, &value, &params, &note));
         }
@@ -234,6 +247,17 @@ mod tests {
         assert_eq!(c.thing, Thing::Part { symbol: "vsine".into(), value: String::new(), params: vec![("freq".into(), "2k".into())] });
         let c = &choices(&library, "V sin 3 1kHz")[0];
         assert_eq!(c.thing, Thing::Part { symbol: "vsine".into(), value: "3".into(), params: vec![("freq".into(), "1k".into())] });
+    }
+
+    #[test]
+    fn values_can_have_the_name_of_their_field() {
+        let library = Library::of(&Schematic::default());
+        let c = &choices(&library, "V pulse 5 period=1u width=490n")[0];
+        let params = [("period", "1u"), ("width", "490n")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+        assert_eq!(c.thing, Thing::Part { symbol: "vpulse".into(), value: "5".into(), params });
+        assert_eq!(c.note, "5 period=1u width=490n");
+        assert_eq!(best("r value=4k7"), ("resistor".into(), "4.7k".into()));
+        assert!(choices(&library, "resistor period=1u").is_empty(), "a resistor has no period");
     }
 
     #[test]

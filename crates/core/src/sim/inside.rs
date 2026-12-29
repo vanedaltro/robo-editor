@@ -79,13 +79,14 @@ pub(super) struct Runner {
 }
 
 impl Runner {
-    pub fn new(program: Program, circuit: &Circuit, board: &'static Board, shown: Arc<Shown>, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
+    pub fn new(program: Program, setting: Setting, board: &'static Board, shown: Arc<Shown>, on_event: impl Fn(Duration, Event) + Send + 'static) -> Self {
+        let bus = Bus::new(&setting.circuit, board);
         Self {
             program,
             board,
             vm: None,
-            world: engine::builtin(circuit.clone(), board),
-            bus: Bus::new(circuit, board),
+            world: beside::engine(setting, board),
+            bus,
             recorder: Recorder::new(shown),
             pins: Pins::default(),
             levels: BTreeMap::new(),
@@ -191,6 +192,7 @@ impl Runner {
                 self.ticks += ticks;
             }
         }
+        self.recorder.hear(&mut *self.world);
         let (mut frame, sensed) = self.world.step(&self.pins.held, dt);
         self.bus.follow(&mut frame, dt);
         self.world.hold_low(self.bus.low());

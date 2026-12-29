@@ -360,10 +360,11 @@ pub enum Template {
     Level,
     RustBlink,
     Robot,
+    Circuit,
 }
 
 impl Template {
-    pub const ALL: [Template; 10] = [
+    pub const ALL: [Template; 11] = [
         Template::Robot,
         Template::Blink,
         Template::MotorPid,
@@ -373,6 +374,7 @@ impl Template {
         Template::Sensor,
         Template::Web,
         Template::Level,
+        Template::Circuit,
         Template::RustBlink,
     ];
 
@@ -407,6 +409,7 @@ impl Template {
             Template::Level => "Tilt level",
             Template::RustBlink => "Blink in Rust",
             Template::Robot => "Robot builder",
+            Template::Circuit => "Program and circuit",
         }
     }
 
@@ -422,6 +425,7 @@ impl Template {
             Template::Level => "Motion sensor and OLED display on one I2C bus.",
             Template::RustBlink => "Bare-metal Rust with esp-hal.",
             Template::Robot => "Choose wheels, motors and sensors. Solder wires them and writes the first code.",
+            Template::Circuit => "Holds a voltage steady in a schematic that runs with the program.",
         }
     }
 
@@ -441,6 +445,7 @@ impl Template {
             Template::Level => "tilt-level",
             Template::RustBlink => "rust-blink",
             Template::Robot => "robot",
+            Template::Circuit => "program-and-circuit",
         }
     }
 
@@ -455,6 +460,7 @@ impl Template {
             Template::Web => include_str!("../templates/web.cpp"),
             Template::Level => include_str!("../templates/level.cpp"),
             Template::RustBlink => include_str!("../templates/blink.rs"),
+            Template::Circuit => include_str!("../templates/program_and_circuit.cpp"),
             Template::Robot => return crate::robot::build::starter(&Plan::default(), b),
         };
         let s = b.suggested;
@@ -625,6 +631,10 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
             t.values = ["kp", "ki", "kd"].map(String::from).to_vec();
         }
         files.push((Suite::FILE, suite.to_text()));
+    }
+    if template == Template::Circuit {
+        let s = board.suggested;
+        files.push(("filter.schem", crate::schematic::examples::between_pins(&board.pin(s.pwm), &board.pin(s.analog)).to_text()));
     }
     if template == Template::Robot {
         let params = crate::tune::find(Path::new(""), &template.main_source(board));

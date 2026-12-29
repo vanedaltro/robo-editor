@@ -286,8 +286,8 @@ impl Workspace {
             .tooltip("Ask about the project, or let another assistant work on it")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)));
 
-        // The ESP32 has nothing to do with a schematic, but what runs can be stopped.
-        let drawing = self.active_schematic().is_some();
+        // The ESP32 has nothing to do with most schematics, but what runs can be stopped.
+        let drawing = self.active_schematic().is_some_and(|s| !s.read(cx).stage.ed.schematic().beside);
         let busy = simulating || s.job.is_some() || debugging != State::Off;
         // The bar drags the window, so controls must keep their own mouse presses.
         bar.child(

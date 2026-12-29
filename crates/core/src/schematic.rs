@@ -324,11 +324,13 @@ pub struct Schematic {
     /// The first is the circuit. The others count where a part `sheet:NAME` uses them.
     /// There is always one.
     pub sheets: Vec<Sheet>,
+    /// It runs beside the program of its project. See [`crate::beside`].
+    pub beside: bool,
 }
 
 impl Default for Schematic {
     fn default() -> Self {
-        Self { title: String::new(), analyses: Vec::new(), symbols: Vec::new(), sheets: vec![Sheet::named("Main")] }
+        Self { title: String::new(), analyses: Vec::new(), symbols: Vec::new(), sheets: vec![Sheet::named("Main")], beside: false }
     }
 }
 
@@ -367,6 +369,9 @@ impl Schematic {
         let mut out = format!("{{\n  \"solder_schematic\": {format},\n  \"title\": {},\n", text(&self.title));
         let analyses: Vec<String> = self.analyses.iter().map(|s| format!("{}{}", if s.on { "" } else { "* " }, s.analysis)).collect();
         list(&mut out, "  ", "analyses", &analyses, false);
+        if self.beside {
+            out.push_str("  \"with_program\": true,\n");
+        }
         if !self.symbols.is_empty() {
             list(&mut out, "  ", "symbols", &self.symbols, false);
         }
@@ -401,6 +406,8 @@ impl Schematic {
             symbols: Vec<Imported>,
             #[serde(default)]
             sheets: Vec<FileSheet>,
+            #[serde(default)]
+            with_program: bool,
         }
         #[derive(Deserialize)]
         #[serde(default)]
@@ -433,7 +440,7 @@ impl Schematic {
             })
             .collect::<Result<_>>()?;
         let sheets = file.sheets.into_iter().map(|s| Sheet { name: s.name, parts: s.parts, wires: s.wires, labels: s.labels, directives: s.directives, notes: s.notes }).collect();
-        let mut out = Self { title: file.title, analyses, symbols: file.symbols, sheets };
+        let mut out = Self { title: file.title, analyses, symbols: file.symbols, sheets, beside: file.with_program };
         if out.sheets.is_empty() {
             out.sheets.push(Sheet::named("Main"));
         }

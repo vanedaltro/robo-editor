@@ -200,7 +200,7 @@ fn simulated(o: &Options) -> Result<Picture> {
     let trigger = o.trigger.as_ref().map(|t| simulated_trigger(t, o, &points, &project, &circuit)).transpose()?;
     let Some(program) = batch::prepare(&project)? else { bail!("The simulation could not be built. The messages above say why.") };
     let (tx, rx) = mpsc::channel();
-    let simulation = Simulation::start(program, circuit.clone(), project.board, move |e| drop(tx.send(e)));
+    let simulation = Simulation::start(program, (circuit.clone(), crate::batch::schematic_beside(&project)), project.board, move |e| drop(tx.send(e)));
     crate::world::enter(&simulation, &scene);
     simulation.set_probes(points.clone());
     let alive = || match rx.try_iter().find_map(|e| if let sim::Event::Ended(why) = e { Some(why) } else { None }) {
