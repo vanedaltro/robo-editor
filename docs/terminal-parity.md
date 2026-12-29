@@ -30,6 +30,7 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Simulate a schematic | F5, and again after each change if wanted; sliders for values | F5 | `spice run` | |
 | Run a schematic with the program | The button with the chip | Ctrl+P, "run it with the program" | `simulate` takes it along | |
 | Choose the simulator | The arrow beside Run | Ctrl+P, "choose the simulator" | `--simulator` | |
+| Buses for Verilog vectors | Thick wires, their number, a curve for it | The same, with heavy lines | `--plot "bus(q[3:0])"` | |
 | Parts from a Verilog, Verilog-A or SPICE file | Part from a file, in the list of parts | Ctrl+P, "part from a Verilog" | `.hdl`, `.include` in the file | |
 | Curves of a simulation | Cursors, Bode, FFT, measurements, probing by click, CSV | Cursors, Bode, measurements, CSV | `spice run --plot`, `--measure`, `--csv` | |
 | Build, clean, upload, cancel | Yes | Yes | `build`, `upload` | |

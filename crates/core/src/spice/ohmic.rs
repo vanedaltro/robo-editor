@@ -392,8 +392,15 @@ pub(super) fn convert(info: &TableInfo, columns: Vec<Vec<f64>>, run: &Run) -> Ve
     let mut columns = columns.into_iter();
     let mut vectors: Vec<Vector> = Vec::with_capacity(info.variables.len());
     let mut seen = HashSet::new();
+    let levels = if info.variables.iter().any(|v| v.quantity == Quantity::Logic) { levels(&run.deck.lines) } else { HashMap::new() };
     for (i, v) in info.variables.iter().enumerate() {
-        let first = columns.next().unwrap_or_default();
+        let mut first = columns.next().unwrap_or_default();
+        // A net that only digital modules touch has a level from 0 to 1. The same net with a
+        // resistor on it has volts, and nobody should have to know which one it is.
+        let level = Some(&v.name).filter(|_| v.quantity == Quantity::Logic).and_then(|n| levels.get(n.strip_prefix("v(")?.strip_suffix(')')?.rsplit('.').next()?));
+        if let Some((low, high)) = level {
+            first.iter_mut().for_each(|v| *v = low + *v * (high - low));
+        }
         let data = if !info.complex {
             Data::Real(first)
         } else {
@@ -411,6 +418,7 @@ pub(super) fn convert(info: &TableInfo, columns: Vec<Vec<f64>>, run: &Run) -> Ve
             Quantity::NoiseDensity => if input && name.starts_with("inoise") { "A/√Hz" } else { "V/√Hz" },
             _ if name.ends_with("resistance") => "Ω",
             Quantity::Other => unit(&name),
+            _ if level.is_some() => "V",
             q => q.unit(),
         };
         // Ohmic keeps the value of an outer sweep in a column of its own.
@@ -427,6 +435,29 @@ pub(super) fn convert(info: &TableInfo, columns: Vec<Vec<f64>>, run: &Run) -> Ve
         Analysis::Dc(sweeps) => runs::split(whole, sweeps),
         _ => vec![whole],
     }
+}
+
+/// The voltages of a zero and a one on the nets of digital modules, by the names of the nets.
+fn levels(lines: &[Line]) -> HashMap<String, (f64, f64)> {
+    let models: HashMap<String, (f64, f64)> = lines
+        .iter()
+        .filter_map(|l| {
+            let m = super::parse::model(&l.text)?;
+            let volts = |name: &str, usual: f64| m.params.iter().find(|p| p.0.eq_ignore_ascii_case(name)).and_then(|p| super::value::parse(&p.1)).unwrap_or(usual);
+            Some((m.name.to_lowercase(), (volts("vlow", 0.), volts("vhigh", 5.))))
+        })
+        .collect();
+    let mut out = HashMap::new();
+    for l in lines.iter().filter(|l| l.text.starts_with(['n', 'N'])) {
+        let words: Vec<String> = l.text.split_whitespace().skip(1).map(str::to_lowercase).collect();
+        // The last word that is a model. Without one, the name of the module stands there.
+        let end = words.iter().rposition(|w| models.contains_key(w));
+        let volts = end.map_or((0., 5.), |e| models[&words[e]]);
+        for net in &words[..end.unwrap_or(words.len())] {
+            out.entry(net.clone()).or_insert(volts);
+        }
+    }
+    out
 }
 
 /// `i(x1.v1)` as `i(v.x1.v1)`, the way SPICE names parts inside subcircuits.

@@ -7,6 +7,7 @@ use crate::assistant::About;
 use crate::picker::{Item, Pick};
 use anyhow::Result;
 use solder_core::pins::Severity;
+use solder_core::schematic::nets;
 use solder_core::schematic::netlist::{Netlist, Target};
 use solder_core::schematic::{LabelKind, Point, pt};
 use solder_core::spice::{self, Event, Failure, Job, Permission, PlotKind, Problem, Progress, Results, Running, Trust, deck, value};
@@ -120,8 +121,18 @@ impl Doc {
         let n = self.ed.netlist();
         let sheet = self.ed.sheet();
         let mut out = Vec::new();
+        let in_bus: std::collections::HashSet<&str> = n.connections[0].nets.iter().flat_map(|b| &b.bits).map(|b| n.net_name(0, *b)).collect();
         for net in n.connections[0].nets.iter().filter(|n| n.name != "0") {
-            let Some(v) = op.net(&net.name) else { continue };
+            let bits: Option<Vec<f64>> = net.bits.iter().map(|b| op.net(n.net_name(0, *b))).collect();
+            let text = match bits {
+                Some(v) if !v.is_empty() => nets::number(&v, nets::high(sheet, net)),
+                // Those of a bus have its number.
+                _ if net.wires.is_empty() && net.labels.is_empty() && in_bus.contains(net.name.as_str()) => continue,
+                _ => match op.net(&net.name) {
+                    Some(v) => short(v, "V"),
+                    None => continue,
+                },
+            };
             // In the middle of the longest wire is the most room.
             let long = |w: &solder_core::schematic::Wire| (w.to.x - w.from.x).abs() * 2 + (w.to.y - w.from.y).abs();
             let wire = net.wires.iter().filter_map(|w| sheet.wire(*w)).max_by_key(|w| (long(w), std::cmp::Reverse(w.id)));
@@ -129,7 +140,7 @@ impl Doc {
             let pin = || net.pins.iter().find_map(|(id, pin)| sheet.part(*id)?.pins(self.ed.library().get(&sheet.part(*id)?.symbol)?).nth(*pin)).map(|p| (p.x as f32, p.y as f32));
             let at = wire.map(|w| ((w.from.x + w.to.x) as f32 / 2., (w.from.y + w.to.y) as f32 / 2.));
             if let Some((x, y)) = at.or(label).or_else(pin) {
-                out.push((x, y, short(v, "V")));
+                out.push((x, y, text));
             }
         }
         for p in sheet.parts.iter().filter(|_| currents) {

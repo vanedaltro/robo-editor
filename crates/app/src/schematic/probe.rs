@@ -4,6 +4,8 @@
 pub enum Probe {
     /// A net by its name.
     Net(String),
+    /// The expression for the number on a bus.
+    Bus(String),
     /// The expression of a current.
     Current(String),
 }

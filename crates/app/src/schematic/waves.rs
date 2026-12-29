@@ -560,6 +560,10 @@ pub fn about(text: &str) -> Vec<(bool, String)> {
         if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
             continue;
         }
+        if let Some(of) = small[i..].strip_prefix("bus(") {
+            out.extend(of.split([',', ')']).next().map(|n| (true, n.trim().to_string())));
+            continue;
+        }
         let net = small[i..].starts_with("v(");
         if !net && !small[i..].starts_with("i(") {
             continue;

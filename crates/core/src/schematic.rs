@@ -17,6 +17,7 @@ pub mod draw;
 pub mod edit;
 pub mod editor;
 pub mod examples;
+pub mod flatten;
 pub mod from_kicad;
 pub mod import;
 pub mod kicad;
@@ -48,7 +49,7 @@ use std::path::Path;
 /// The ending of schematic files.
 pub const EXTENSION: &str = "schem";
 /// Higher than this was written by a newer Solder.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 /// A place on the grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -365,7 +366,8 @@ impl Schematic {
         }
         let text = |t: &str| serde_json::to_string(t).expect("text");
         // Older versions of Solder can read it as long as nothing in it is new to them.
-        let format = if self.symbols.iter().any(|s| !s.places.is_empty()) { FORMAT } else if self.sheets.iter().flat_map(|s| &s.labels).any(|l| l.kind == LabelKind::Junction) { 2 } else { 1 };
+        let buses = self.sheets.iter().any(|s| s.parts.iter().any(|p| p.symbol.starts_with(symbols::BUSES)) || s.labels.iter().any(|l| nets::vector(&l.text).is_some()));
+        let format = if buses { FORMAT } else if self.symbols.iter().any(|s| !s.places.is_empty()) { 3 } else if self.sheets.iter().flat_map(|s| &s.labels).any(|l| l.kind == LabelKind::Junction) { 2 } else { 1 };
         let mut out = format!("{{\n  \"solder_schematic\": {format},\n  \"title\": {},\n", text(&self.title));
         let analyses: Vec<String> = self.analyses.iter().map(|s| format!("{}{}", if s.on { "" } else { "* " }, s.analysis)).collect();
         list(&mut out, "  ", "analyses", &analyses, false);
@@ -504,5 +506,7 @@ impl Schematic {
     }
 }
 
+#[cfg(test)]
+mod bus_tests;
 #[cfg(test)]
 mod tests;

@@ -216,3 +216,20 @@ fn many_steps_and_a_stop() {
     drop(start(Arc::new(Ohmic), job, move |e| drop(tx.send(e))));
     assert!(matches!(rx.iter().last(), Some(crate::spice::Event::Finished(_))));
 }
+
+#[test]
+fn a_net_between_modules_has_volts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("m.v"), "module one(output y); assign y = 1; endmodule\nmodule inv(input a, output y); assign y = ~a; endmodule\n").unwrap();
+    for (vhigh, volts) in [("", 5.), ("(vhigh=3.3)", 3.3)] {
+        // Nothing else is on `a` and `b`. On `c`, a resistor is.
+        let text = format!("t\n.hdl \"m.v\"\n.model m1 one {vhigh}\n.model m2 inv {vhigh}\nN1 a m1\nN2 a b m2\nN3 b c m2\nR1 c 0 1meg\nV1 d 0 1\nR2 d 0 1k\n.tran 1u 10u\n");
+        let r = Ohmic.run(&Job::new(text, dir.path()), &|_| {}, &Stop::default()).unwrap();
+        assert_eq!(r.problems, []);
+        let p = r.plot(PlotKind::Tran).unwrap();
+        for (net, v) in [("a", volts), ("b", 0.), ("c", volts), ("d", 1.)] {
+            assert!((at(p, &format!("v({net})"), 5e-6) - v).abs() < 0.01, "{net} {vhigh}: {}", at(p, &format!("v({net})"), 5e-6));
+            assert_eq!(p.vector(&format!("v({net})")).unwrap().unit, "V");
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! Writes a schematic as SPICE, and remembers which part of the text is which part of the
 //! drawing. Fast enough to run after every edit.
 
-use super::nets::word;
+use super::nets::{vector, width, word};
 use super::symbols::FieldKind;
 use super::{Connections, Library, Part, Schematic, Symbol, connections, models};
 use crate::spice::{Operating, Problem, parse, value};
@@ -286,10 +286,12 @@ impl<'a> Writer<'a> {
         let name = spice_name(letter, &part.name);
         self.mark(&name, Target::Part(part.id));
         for n in nodes {
-            self.put(" ");
-            match wired.of_pin.get(&(part.id, n)) {
-                Some(net) => self.mark(&wired.nets[*net].name, Target::Net { sheet, net: *net }),
-                None => self.put("0"),
+            for net in wired.nodes(part.id, n, symbol.pins.get(n).map_or(1, |p| width(&p.name))) {
+                self.put(" ");
+                match net {
+                    Some(net) => self.mark(&wired.nets[net].name, Target::Net { sheet, net }),
+                    None => self.put("0"),
+                }
             }
         }
         self.put(" ");
@@ -430,10 +432,10 @@ pub fn netlist_with(schematic: &Schematic, library: &Library) -> Netlist {
         let sheet = &schematic.sheets[i];
         w.end(None);
         w.put(&format!(".subckt {}", word(&sheet.name)));
-        for (port, _) in sheet.ports() {
-            let name = word(port);
+        for port in sheet.ports().into_iter().flat_map(|(p, _)| vector(p).unwrap_or_else(|| vec![p.into()])) {
+            let name = word(&port);
             // Two names on one net are still one net, and SPICE needs the one that is used inside.
-            let net = w.out.connections[i].nets.iter().position(|n| n.name.eq_ignore_ascii_case(&name) || n.also.iter().any(|a| a.eq_ignore_ascii_case(&name)));
+            let net = w.out.connections[i].nets.iter().position(|n| n.bits.is_empty() && (n.name.eq_ignore_ascii_case(&name) || n.also.iter().any(|a| a.eq_ignore_ascii_case(&name))));
             w.put(" ");
             match net {
                 Some(net) => {

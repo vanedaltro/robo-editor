@@ -4,6 +4,7 @@
 use super::stage::text_box;
 use solder_core::schematic::draw::{Drawn, Ink, Side, What};
 use solder_core::schematic::edit::LETTER;
+use solder_core::schematic::nets::{self, Net};
 use solder_core::schematic::symbols::Shape;
 use solder_core::schematic::{Library, Netlist, Schematic, Sheet};
 use solder_core::spice::{Data, Operating, Plot, Vector, measure, value};
@@ -59,14 +60,32 @@ impl Names<'_> {
         let n = self.netlist.connections.get(sheet)?.nets.get(net)?;
         let Some(((outer, part), before)) = path.split_last().filter(|_| !n.global && n.name != "0") else { return Some(n.name.clone()) };
         let s = &self.schematic.sheets[sheet];
-        let port = n.labels.iter().filter_map(|l| s.label(*l)).find(|l| l.kind.is_port());
-        if let Some(port) = port {
+        let port = |n: &Net| n.labels.iter().filter_map(|l| s.label(*l)).find(|l| l.kind.is_port());
+        // A bit of a bus that leads outside.
+        let within = || self.netlist.connections[sheet].nets.iter().find_map(|b| Some((port(b)?, b.bits.iter().position(|b| *b == net)?, b.bits.len())));
+        if let Some((port, bit)) = port(n).map(|p| (p, None)).or_else(|| within().map(|(p, at, of)| (p, Some((at, of))))) {
             let around = self.schematic.part(*part)?.1;
             let pin = self.library.get(&around.symbol)?.pins.iter().position(|p| p.name.eq_ignore_ascii_case(&port.text))?;
-            let net = *self.netlist.connections.get(*outer)?.of_pin.get(&(*part, pin))?;
+            let around = self.netlist.connections.get(*outer)?;
+            let net = match bit {
+                Some((at, of)) => (*around.nodes(*part, pin, of).get(at)?)?,
+                None => *around.of_pin.get(&(*part, pin))?,
+            };
             return self.net_in(before, *outer, net);
         }
         Some(format!("{}{}", self.inside(path), n.name))
+    }
+    /// The bits of a bus for the simulator, and the voltage of a one. None for a single wire.
+    pub fn bits(&self, net: usize) -> Option<(Vec<String>, f64)> {
+        let n = self.netlist.connections.get(self.sheet)?.nets.get(net).filter(|n| !n.bits.is_empty())?;
+        let bits = n.bits.iter().map(|b| self.net(*b)).collect::<Option<_>>()?;
+        Some((bits, nets::high(&self.schematic.sheets[self.sheet], n)))
+    }
+    /// What plots a net.
+    pub fn curve(&self, net: usize) -> Option<String> {
+        let name = self.net(net)?;
+        let Some((bits, high)) = self.bits(net) else { return Some(format!("v({name})")) };
+        Some(nets::curve("", &name, &bits, high))
     }
     /// The part as the simulator calls it: `R1`, or `r.X1.R1` inside of X1.
     pub fn part(&self, id: u32) -> Option<String> {
@@ -113,9 +132,15 @@ pub fn place(sheet: &Sheet, drawn: &[Drawn], names: &Names, op: &Operating) -> V
             out.push(Reading { at, side, text, amps });
         }
     };
-    let nets = names.netlist.connections.get(names.sheet).map(|c| c.nets.as_slice()).unwrap_or_default();
-    for (i, net) in nets.iter().enumerate().filter(|(_, n)| n.name != "0") {
-        let Some(v) = names.net(i).and_then(|n| op.net(&n)) else { continue };
+    let all = names.netlist.connections.get(names.sheet).map(|c| c.nets.as_slice()).unwrap_or_default();
+    for (i, net) in all.iter().enumerate().filter(|(_, n)| n.name != "0") {
+        let text = match names.bits(i) {
+            Some((bits, high)) => bits.iter().map(|b| op.net(b)).collect::<Option<Vec<f64>>>().map(|v| nets::number(&v, high)),
+            // The bus says it for the bits that have no wire of their own.
+            None if net.wires.is_empty() && net.labels.is_empty() && all.iter().any(|b| b.bits.contains(&i)) => None,
+            None => names.net(i).and_then(|n| op.net(&n)).map(|v| show(v, "V")),
+        };
+        let Some(text) = text else { continue };
         let mut wires: Vec<_> = net.wires.iter().filter_map(|w| sheet.wire(*w)).collect();
         wires.sort_by_key(|w| -(w.from.x - w.to.x).abs().max((w.from.y - w.to.y).abs()) * 2 - i32::from(w.level()));
         let mut spots = Vec::new();
@@ -140,7 +165,7 @@ pub fn place(sheet: &Sheet, drawn: &[Drawn], names: &Names, op: &Operating) -> V
             let (x, y) = (p.x as f32, p.y as f32);
             spots.extend([((x + 0.4, y - 0.3), Side::Left), ((x - 0.4, y - 0.3), Side::Right), ((x + 0.4, y + 0.6), Side::Left), ((x - 0.4, y + 0.6), Side::Right)]);
         }
-        put(spots, show(v, "V"), false);
+        put(spots, text, false);
     }
     for p in &sheet.parts {
         let Some(i) = names.part(p.id).and_then(|n| op.current(&n)) else { continue };
@@ -197,7 +222,7 @@ impl Taken {
                 (What::Text { .. }, _) => all.extend(text_box(d).map(|b| (b, 10))),
                 // Piece by piece, because the box of a wire with a corner is mostly empty.
                 (What::Shape(Shape::Line(p)), ink) => {
-                    let cost = if ink == Ink::Wire { 3 } else { 6 };
+                    let cost = if matches!(ink, Ink::Wire | Ink::Bus) { 3 } else { 6 };
                     all.extend(p.windows(2).map(|w| ((w[0].0.min(w[1].0), w[0].1.min(w[1].1), w[0].0.max(w[1].0), w[0].1.max(w[1].1)), cost)));
                 }
                 _ => all.extend(shape_box(d).map(|b| (b, 6))),
@@ -272,6 +297,55 @@ mod tests {
         let open = n.connections[1].of_pin[&(100, 1)];
         assert_eq!(names.net(open).unwrap(), format!("{x}.{}", n.net_name(1, open)));
         assert_eq!(names.part(100).unwrap(), format!("r.{x}.R1"));
+    }
+
+    /// A module without its file: only its pins count here.
+    fn with_bus() -> Editor {
+        let pins = ["q[1]", "q[0]", "clk"].map(String::from).to_vec();
+        let symbols = vec![solder_core::schematic::Imported { name: "m".into(), pins, params: Vec::new(), file: "m.v".into(), module: true, places: Vec::new(), body: None }];
+        Editor::new(Schematic { symbols, ..Schematic::default() })
+    }
+
+    #[test]
+    fn a_bus_shows_its_number() {
+        let mut ed = with_bus();
+        let mut part = ed.new_part("bus:m").unwrap();
+        part.params.insert("vhigh".into(), "3.3".into());
+        let id = ed.place(part);
+        let at = ed.sheet().part(id).unwrap().pins(ed.library().get("bus:m").unwrap()).next().unwrap();
+        ed.wire(&[at, pt(at.x - 10, at.y)]);
+        let n = ed.netlist();
+        let mut op = Operating::default();
+        op.nets.extend([("n1_q_1_".to_string(), 3.3), ("n1_q_0_".to_string(), 0.), ("n1_clk".to_string(), 3.3)]);
+        let drawn = draw::sheet(ed.sheet(), ed.library());
+        let names = Names { schematic: ed.schematic(), library: ed.library(), netlist: &n, path: &[], sheet: 0 };
+        let texts: Vec<String> = place(ed.sheet(), &drawn, &names, &op).into_iter().map(|r| r.text).collect();
+        assert_eq!(texts, ["0x2", "3.3 V"]);
+        let c = &n.connections[0];
+        assert_eq!(names.curve(c.of_pin[&(id, 0)]).unwrap(), "bus(N1_q[1:0], 3.3)");
+        assert_eq!(names.curve(c.of_pin[&(id, 1)]).unwrap(), "v(N1_clk)");
+        assert_eq!(super::super::waves::about("bus(N1_q[1:0], 3.3)*2"), [(true, "n1_q[1:0]".to_string())]);
+    }
+
+    #[test]
+    fn a_bus_goes_through_the_sheets() {
+        let mut ed = with_bus();
+        ed.edit(|s| s.sheets.push(Sheet::named("half")));
+        ed.open_sheet(1);
+        let id = ed.place(ed.new_part("bus:m").unwrap());
+        let at = ed.sheet().part(id).unwrap().pins(ed.library().get("bus:m").unwrap()).next().unwrap();
+        ed.place_label(LabelKind::Output, "q[1:0]", at, 0);
+        ed.open_sheet(0);
+        let mut x = ed.new_part("sheet:half").unwrap();
+        x.at = pt(30, 0);
+        let x = ed.place(x);
+        let at = ed.sheet().part(x).unwrap().pins(ed.library().get("sheet:half").unwrap()).next().unwrap();
+        ed.place_label(LabelKind::Net, "data[7:6]", at, 0);
+        let n = ed.netlist();
+        let names = Names { schematic: ed.schematic(), library: ed.library(), netlist: &n, path: &[(0, x)], sheet: 1 };
+        let bus = n.connections[1].of_pin[&(id, 0)];
+        assert_eq!(names.bits(bus).unwrap().0, ["data_7_", "data_6_"]);
+        assert_eq!(names.curve(bus).unwrap(), "bus(data[7:6])");
     }
 
     #[test]

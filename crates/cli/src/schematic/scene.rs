@@ -37,7 +37,7 @@ pub struct Scene {
 fn colour(ink: Ink) -> Color {
     match ink {
         Ink::Symbol => SYMBOL,
-        Ink::Wire | Ink::Junction => GREEN,
+        Ink::Wire | Ink::Bus | Ink::Junction => GREEN,
         Ink::Label => BLUE,
         Ink::Name => COPPER,
         Ink::Value => SILK,
@@ -59,7 +59,8 @@ struct Text<'a> {
 impl Scene {
     fn look(&self, id: u32, ink: Ink) -> Look {
         let mut look = Look::new(colour(ink));
-        look.bold = matches!(ink, Ink::Name | Ink::Junction);
+        // Bold lines are thick ones.
+        look.bold = matches!(ink, Ink::Name | Ink::Bus | Ink::Junction);
         if id != 0 && self.chosen.contains(&id) {
             (look.ink, look.bold, look.reverse) = (YELLOW, true, self.mono && matches!(ink, Ink::Name | Ink::Label | Ink::Value));
         }

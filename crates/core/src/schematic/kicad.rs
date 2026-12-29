@@ -22,6 +22,8 @@ const PAPERS: &[(&str, f64, f64)] = &[("A4", 297., 210.), ("A3", 420., 297.), ("
 
 /// The files for a schematic, with their names. The first one is the one to open.
 pub fn files(s: &Schematic, name: &str) -> Vec<(String, String)> {
+    // Pins of parts are single wires there.
+    let s = &*super::flatten::without_buses(s);
     let name = &tidy(name);
     let mut all = Uses { s, places: vec![Vec::new(); s.sheets.len()], names: HashMap::new(), taken: BTreeSet::new() };
     all.visit(0, &format!("/{}", id(name, "root")), 0);

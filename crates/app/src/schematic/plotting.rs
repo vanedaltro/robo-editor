@@ -200,7 +200,8 @@ impl Schem {
     fn net_probe(&mut self, hit: Hit) -> Option<Probe> {
         let net = self.stage.net_of(hit)?;
         let sheet = self.stage.ed.sheet_index();
-        self.full_name(Target::Net { sheet, net }).map(Probe::Net)
+        let curve = self.net_curve(net).filter(|c| c.starts_with("bus("));
+        curve.map(Probe::Bus).or_else(|| self.full_name(Target::Net { sheet, net }).map(Probe::Net))
     }
 
     pub(super) fn plot(&mut self, hit: Hit, against: bool, cx: &mut Context<Self>) {
@@ -216,7 +217,7 @@ impl Schem {
             }
             (Probe::Net(n), Some(other)) if n != other => format!("v({n},{other})"),
             (Probe::Net(n), _) => format!("v({n})"),
-            (Probe::Current(text), _) => text,
+            (Probe::Current(text) | Probe::Bus(text), _) => text,
         };
         self.said = None;
         if !self.plot_text(&text, cx) {

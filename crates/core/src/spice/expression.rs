@@ -1,6 +1,7 @@
 //! Expressions over the vectors of a plot, such as `v(out)-v(in)` or `db(v(out))`.
 
 use super::{Data, Plot, Vector, value};
+use crate::schematic::nets;
 
 type C = [f64; 2];
 
@@ -37,6 +38,7 @@ pub const FUNCTIONS: &[(&str, &str)] = &[
     ("atan", "Angle in radians"),
     ("min", "The smaller of two"),
     ("max", "The larger of two"),
+    ("bus", "The number on a bus such as q[3:0], or on nets from the highest bit down. After them, the voltage of a one if it is not 5"),
     ("deriv", "Slope along the axis"),
     ("integ", "Sum along the axis"),
     ("avg", "Mean over the whole plot"),
@@ -222,6 +224,9 @@ impl Parser<'_> {
                 _ => self.current(inner.trim()),
             };
         }
+        if low == "bus" {
+            return self.bus();
+        }
         if !FUNCTIONS.iter().any(|(n, _)| *n == low) {
             return Err(format!("There is no function `{name}`. Known are {}", FUNCTIONS.iter().map(|f| f.0).collect::<Vec<_>>().join(", ")));
         }
@@ -231,6 +236,27 @@ impl Parser<'_> {
             return Err(format!("`{}` lacks a closing bracket", self.text));
         }
         self.call(&low, a, b)
+    }
+
+    fn bus(&mut self) -> Result<Value, String> {
+        let rest = &self.text[self.at..];
+        let end = rest.find(')').ok_or_else(|| format!("`{}` lacks a closing bracket", self.text))?;
+        let mut names: Vec<&str> = rest[..end].split(',').map(str::trim).collect();
+        self.at += end + 1;
+        let there = |n: &str| self.plot.vector(&format!("v({n})")).is_some();
+        let high = names.last().filter(|n| names.len() > 1 && !there(n)).and_then(|n| value::parse(n));
+        names.truncate(names.len() - usize::from(high.is_some()));
+        let half = high.unwrap_or(5.) / 2.;
+        let mut out = self.constant(0.);
+        for name in names {
+            // Brackets are none in the names that SPICE gets.
+            let bits = nets::vector(name).map_or_else(|| vec![name.to_string()], |v| v.iter().map(|b| nets::word(b)).collect());
+            for bit in bits {
+                let bit = self.find(&format!("v({bit})"))?;
+                out.points.iter_mut().zip(bit.points).for_each(|(n, v)| n[0] = n[0] * 2. + f64::from(v[0] > half));
+            }
+        }
+        Ok(out)
     }
 
     fn vector(&self, v: &Vector) -> Value {
@@ -361,6 +387,19 @@ mod tests {
         assert!((v.data.real(0).unwrap() + 20.).abs() < 1e-9 && v.unit == "dB");
         assert_eq!(evaluate(&p, "ph(v(out))").unwrap().data.real(0), Some(90.));
         assert_eq!(evaluate(&p, "v(out)*v(out)").unwrap().data.complex(1), Some([-4., 0.]));
+    }
+
+    #[test]
+    fn a_bus_is_a_number() {
+        let v = |name: &str, d: [f64; 3]| Vector { name: name.into(), unit: "V".into(), data: Data::Real(d.to_vec()) };
+        let p = Plot { vectors: vec![v("v(q_1_)", [0., 5., 4.9]), v("v(q_0_)", [5., 0.1, 5.]), v("v(x1.a)", [0., 3.3, 3.3])], ..plot(false) };
+        let at = |t: &str| evaluate(&p, t).unwrap().data.magnitudes();
+        assert_eq!(at("bus(q[1:0])"), [1., 2., 3.]);
+        assert_eq!(at("bus(x1.a, q_1_)*10"), [0., 30., 30.]);
+        assert_eq!(at("bus(x1.a, x1.a, 3.3)"), [0., 3., 3.]);
+        assert!(evaluate(&p, "bus(q[2:0])").err().unwrap().contains("no `q_2_`") && evaluate(&p, "bus(q").is_err());
+        assert_eq!(nets::curve("", "q[1:0]", &["q_1_".into(), "Q_0_".into()], 5.), "bus(q[1:0])");
+        assert_eq!(nets::curve("X1.", "q[1:0]", &["x1.q_1_".into(), "led".into()], 3.3), "bus(x1.q_1_, led, 3.3)");
     }
 
     #[test]

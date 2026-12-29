@@ -3,6 +3,7 @@
 
 use super::edit::{self, Align, Change, Hit, Ids};
 use super::{Connections, Finding, Label, LabelKind, Library, Netlist, Note, Directive, Part, Point, Schematic, Setup, Sheet, Target, apply, check, import, netlist, nets, pt};
+use super::symbols::{VECTORS, drawn_as};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -276,7 +277,7 @@ impl Editor {
     pub fn select_net(&mut self, at: Point) {
         let c = self.connections();
         if let Some(n) = c.at(self.sheet(), &self.library, at) {
-            self.selection = c.nets[n].wires.iter().chain(&c.nets[n].labels).copied().collect();
+            self.selection = c.with(n).into_iter().flat_map(|n| c.nets[n].wires.iter().chain(&c.nets[n].labels)).copied().collect();
         }
     }
     pub fn hits(&self, x: f32, y: f32, reach: f32) -> Vec<Hit> {
@@ -291,6 +292,7 @@ impl Editor {
             match key {
                 "value" => p.value = text.into(),
                 "name" => p.name = text.trim().into(),
+                VECTORS => p.symbol = drawn_as(&p.symbol, text.trim()).unwrap_or_else(|| p.symbol.clone()),
                 _ if text.trim().is_empty() => drop(p.params.remove(key)),
                 _ => drop(p.params.insert(key.into(), text.into())),
             }
@@ -330,7 +332,7 @@ impl Editor {
         let n = self.netlist();
         let ids: Vec<u32> = match target {
             Target::Part(id) | Target::Field { part: id, .. } | Target::Directive(id) => vec![id],
-            Target::Net { sheet, net } => n.connections.get(sheet).and_then(|c| c.nets.get(net)).map(|n| n.wires.iter().chain(&n.labels).copied().collect()).unwrap_or_default(),
+            Target::Net { sheet, net } => n.connections.get(sheet).filter(|c| net < c.nets.len()).map(|c| c.with(net).into_iter().flat_map(|n| c.nets[n].wires.iter().chain(&c.nets[n].labels)).copied().collect()).unwrap_or_default(),
             _ => return,
         };
         if let Some(sheet) = self.schematic.sheets.iter().position(|s| s.ids().any(|id| ids.contains(&id))) {
@@ -346,7 +348,8 @@ impl Editor {
         let mut nets = Ids::new();
         for id in &self.selection {
             match c.of_wire.get(id).or_else(|| c.of_label.get(id)) {
-                Some(net) => drop(nets.insert(*net as u32)),
+                // SPICE has only the bits of a bus.
+                Some(net) => nets.extend(std::iter::once(net).chain(&c.nets[*net].bits).map(|n| *n as u32)),
                 None => {
                     // The whole line says it all.
                     out.extend(n.find(Target::Part(*id)).into_iter().filter(|(_, s)| s.start == 0));

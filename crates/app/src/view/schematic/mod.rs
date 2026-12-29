@@ -201,7 +201,8 @@ impl Schem {
         let mut lit_pins = Vec::new();
         if let Some(net) = net.filter(|_| !s.moving()) {
             let n = s.ed.netlist();
-            if let Some(net) = n.connections[s.ed.sheet_index()].nets.get(net) {
+            let c = &n.connections[s.ed.sheet_index()];
+            for net in c.with(net).into_iter().filter_map(|i| c.nets.get(i)) {
                 lit.extend(net.wires.iter().chain(&net.labels));
                 let library = s.ed.library();
                 lit_pins.extend(net.pins.iter().filter_map(|(part, pin)| {
@@ -454,7 +455,7 @@ impl Schem {
                         Some(a) => format!("Click to plot v({n},{a})"),
                         None => format!("Click to plot v({n}), Alt-click to measure from it"),
                     },
-                    Some(Probe::Current(t)) => format!("Click to plot {t}"),
+                    Some(Probe::Current(t) | Probe::Bus(t)) => format!("Click to plot {t}"),
                     None => "No single current here. Click a pin or a wire".into(),
                 }
                 .into()

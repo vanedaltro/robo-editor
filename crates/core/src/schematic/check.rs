@@ -2,6 +2,7 @@
 
 use super::netlist::defined;
 use super::symbols::FieldKind;
+use super::nets::{Net, vector, width};
 use super::{LabelKind, Library, Netlist, Part, Point, Schematic, Symbol, models, netlist};
 use crate::pins::Severity;
 use crate::spice::{Analysis, parse, value};
@@ -23,6 +24,7 @@ pub enum Rule {
     NoPathToGround,
     ShortedSource,
     ShortedPart,
+    BusWidth,
     ParallelSources,
     TwoNames,
     SheetInItself,
@@ -231,7 +233,16 @@ impl Checker<'_> {
             Some((p, s, p.place(s.pins[pin.1].at)))
         };
         let mut found = Vec::new();
-        for n in &wired.nets {
+        let mut in_bus = vec![false; wired.nets.len()];
+        wired.nets.iter().flat_map(|n| &n.bits).for_each(|b| in_bus[*b] = true);
+        for (i, n) in wired.nets.iter().enumerate() {
+            if !n.bits.is_empty() {
+                self.widths(n);
+            }
+            // A bit that nobody takes from a bus is no mistake.
+            if in_bus[i] && n.labels.is_empty() && n.wires.is_empty() {
+                continue;
+            }
             let port = n.labels.iter().filter_map(|l| sheet.label(*l)).any(|l| l.kind.is_port());
             match &n.pins[..] {
                 [] if n.labels.is_empty() => {
@@ -301,19 +312,17 @@ impl Checker<'_> {
             let pin = || !inner && self.schematic.beside && std::iter::once(&n.name).chain(&n.also).any(|name| crate::board::BOARDS.iter().any(|b| super::build::pad(name, b).is_some()));
             if n.name == "0" || port || n.global && self.schematic.sheets.len() > 1 || n.named && pin() {
                 join(i, ground);
+                n.bits.iter().for_each(|b| join(*b, ground));
             }
         }
         for p in &sheet.parts {
             let Some(s) = self.library.get(&p.symbol) else { continue };
-            let net = |pin: usize| wired.of_pin.get(&(p.id, pin)).copied();
+            let nets = |pin: &usize| wired.nodes(p.id, *pin, width(&s.pins[*pin].name)).into_iter().flatten();
             for pins in &s.conducts {
-                for w in pins.windows(2) {
-                    if let (Some(a), Some(b)) = (net(w[0]), net(w[1])) {
-                        join(a, b);
-                    }
-                }
+                let all: Vec<usize> = pins.iter().flat_map(nets).collect();
+                all.windows(2).for_each(|w| join(w[0], w[1]));
             }
-            s.grounded.iter().filter_map(|pin| net(*pin)).for_each(|n| join(n, ground));
+            s.grounded.iter().flat_map(nets).for_each(|n| join(n, ground));
         }
         let held = root(&mut group, ground);
         let mut told = HashSet::new();
@@ -321,12 +330,40 @@ impl Checker<'_> {
             let r = root(&mut group, i);
             let n = &wired.nets[i];
             // A pin alone was reported already.
-            if r == held || n.pins.len() < 2 || !told.insert(r) {
+            if r == held || !n.bits.is_empty() || n.pins.len() < 2 || !told.insert(r) {
                 continue;
             }
             let at = place(&n.pins[0]).map(|p| p.2);
             let ids = n.wires.iter().copied().chain(n.pins.iter().map(|p| p.0)).collect();
             self.error(Rule::NoPathToGround, format!("Nothing fixes the voltage of {}: no direct current can flow from it to ground. Connect a large resistor to ground, such as 10meg", n.name), at, ids);
+        }
+    }
+
+    /// Everything on a bus must have as many bits as the bus.
+    fn widths(&mut self, n: &Net) {
+        let sheet = &self.schematic.sheets[self.sheet];
+        let bits = n.bits.len();
+        let first = vector(&n.name).and_then(|v| v.into_iter().next()).unwrap_or_default();
+        for (part, pin) in &n.pins {
+            let Some((p, s)) = sheet.part(*part).and_then(|p| Some((p, self.library.get(&p.symbol)?))) else { continue };
+            let pin = &s.pins[*pin];
+            let (at, own) = (Some(p.place(pin.at)), width(&pin.name));
+            if own == 1 {
+                self.error(Rule::BusWidth, format!("Pin {} of {} takes one wire, but {} has {bits}. Give the pin a wire of its own, and name that after the bit it needs, such as {first}", pin.name, p.name, n.name), at, vec![p.id]);
+            } else if own != bits {
+                self.error(Rule::BusWidth, format!("Pin {} of {} has {own} bits, but {} has {bits}. Give the pin a wire of its own with a name of {own} bits", pin.name, p.name, n.name), at, vec![p.id]);
+            }
+        }
+        for l in n.labels.iter().filter_map(|l| sheet.label(*l)) {
+            let (text, own) = (l.text.trim(), width(&l.text));
+            let one = own == 1 && text.ends_with(']');
+            if one || own > 1 && own != bits {
+                self.error(Rule::BusWidth, format!("The name {text} is for {}, but {} has {bits}. Put it on a wire of its own", if one { "one bit".into() } else { format!("{own} bits") }, n.name), Some(l.at), vec![l.id]);
+            } else if own == 1 && l.kind.is_port() {
+                self.error(Rule::BusWidth, format!("The port {text} is on a bus. Call it {}, so that it has all bits outside too", n.name), Some(l.at), vec![l.id]);
+            } else if l.kind == LabelKind::Ground || parse::is_ground(text) {
+                self.error(Rule::BusWidth, format!("Ground is one wire, but {} has {bits}. Connect each bit by its name, such as {first}", n.name), Some(l.at), vec![l.id]);
+            }
         }
     }
 
