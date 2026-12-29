@@ -156,9 +156,12 @@ mod joined {
     use crate::spice::Problem;
     use crate::spice::live::{Live, Outside, Source, Stretch};
     use crate::sim::reads_high;
+    use std::time::Duration;
 
     /// Without news from the program for so long, as while it sleeps, the time goes on without it.
     const SILENCE: f64 = 0.05;
+    /// The length of a step. The sketch tells what it did about every 2 ms.
+    const PACE: Duration = Duration::from_millis(2);
     /// Pictures are made this often, in seconds.
     const PICTURE: f64 = 0.05;
 
@@ -179,9 +182,12 @@ mod joined {
         problems: Vec<Problem>,
         now: Vec<f64>,
         levels: Vec<bool>,
-        /// What the pins saw at last, and whether that is news for the next step.
+        /// What the pins saw at last, and whether the next step still has to come.
         heard: Stretch,
         fresh: bool,
+        /// What the sketch has not seen of it yet. The reports of the sketch do not come at the
+        /// pace of the steps, and a signal must not run faster or slower because of that.
+        due: Stretch,
         silence: f64,
         /// Time that has passed already without the program.
         ahead: f64,
@@ -217,7 +223,7 @@ mod joined {
             let part = circuit.parts.iter().find(|p| p.kind == Kind::Board).map_or(0, |p| p.id);
             let n = plan.pins.len();
             let seen = Arc::new(Seen { file: plan.file.clone(), ..Seen::default() });
-            Self { inner, plan, board, part, run: Run::Ready, problems: Vec::new(), now: vec![0.; n], levels: vec![false; n], heard: Stretch::default(), fresh: false, silence: 0., ahead: 0., probes: Vec::new(), seen, drawn: -1. }
+            Self { inner, plan, board, part, run: Run::Ready, problems: Vec::new(), now: vec![0.; n], levels: vec![false; n], heard: Stretch::default(), fresh: false, due: Stretch::default(), silence: 0., ahead: 0., probes: Vec::new(), seen, drawn: -1. }
         }
 
         fn mask(&self) -> PinSet {
@@ -242,7 +248,34 @@ mod joined {
         fn end(&mut self, why: Vec<Problem>) {
             self.problems = why;
             self.run = Run::Over;
-            self.heard = Stretch::default();
+            (self.heard, self.due) = (Stretch::default(), Stretch::default());
+        }
+
+        /// The voltages for the next `dt` seconds of the sketch, and where they end. Nothing
+        /// while less than that is there.
+        fn play(&mut self, dt: f64) -> Option<Stretch> {
+            let (first, last) = (*self.due.times.first()?, *self.due.times.last()?);
+            let there = last - first;
+            if there < dt * 0.999 {
+                return None;
+            }
+            // Behind, as after a pause of the computer: a tenth faster until it has caught up, or
+            // all but the last step at once if that would take long.
+            let end = if there > 6. * dt { last - dt } else { (first + if there > 2. * dt { 1.1 } else { 1. } * dt).min(last) };
+            let cut = self.due.times.partition_point(|t| *t < end - 1e-12);
+            let ends: Vec<f64> = self.due.volts.iter().map(|v| between(&self.due.times, v, end).unwrap_or(0.)).collect();
+            let part = |mut all: Vec<f64>, last: f64| {
+                all.push(last);
+                all
+            };
+            let now = Stretch {
+                times: part(self.due.times[..cut].to_vec(), end),
+                volts: self.due.volts.iter().zip(&ends).map(|(v, e)| part(v[..cut].to_vec(), *e)).collect(),
+            };
+            let rest = self.due.times.partition_point(|t| *t <= end + 1e-12);
+            self.due.times.splice(..rest, [end]);
+            self.due.volts.iter_mut().zip(ends).for_each(|(v, e)| drop(v.splice(..rest, [e])));
+            Some(now)
         }
 
         fn advance(&mut self, changes: &[(f64, usize, Source)], dt: f64) {
@@ -250,6 +283,12 @@ mod joined {
             match live.advance(changes, dt) {
                 Ok(s) => {
                     self.now = live.volts()[..self.plan.pins.len()].to_vec();
+                    if self.due.times.is_empty() {
+                        self.due = s.clone();
+                    } else {
+                        self.due.times.extend(&s.times[1..]);
+                        self.due.volts.iter_mut().zip(&s.volts).for_each(|(a, b)| a.extend(&b[1..]));
+                    }
                     if self.fresh && !self.heard.times.is_empty() {
                         // Two in one step belong together.
                         self.heard.times.extend(&s.times[1..]);
@@ -294,19 +333,22 @@ mod joined {
                 if live.time() - self.drawn >= PICTURE {
                     self.draw();
                 }
-                let news = std::mem::take(&mut self.fresh);
-                let heard = &self.heard;
-                let span = heard.times.last().zip(heard.times.first()).map_or(0., |(b, a)| b - a);
+                self.fresh = false;
+                let played = self.play(dt);
+                let span = played.as_ref().map_or(0., |p| p.times[p.times.len() - 1] - p.times[0]);
                 for (i, (g, _)) in self.plan.pins.iter().enumerate() {
                     frame.gpio.insert(*g, self.now[i]);
-                    sensed.gpio.insert(*g, self.now[i]);
+                    // What the sketch has come to, which can be a little before that.
+                    let volts = self.due.volts.get(i).and_then(|v| v.first()).copied().unwrap_or(self.now[i]);
+                    sensed.gpio.insert(*g, volts);
                     sensed.waves.retain(|w| w.gpio != *g);
                     let before = self.levels[i];
-                    self.levels[i] = reads_high(self.now[i], self.board.reads(), Some(before));
-                    if matches!(pins.get(g), Some(Pin::Drive { .. } | Pin::Volts(_))) || span <= 0. || !news {
+                    self.levels[i] = reads_high(volts, self.board.reads(), Some(before));
+                    if matches!(pins.get(g), Some(Pin::Drive { .. } | Pin::Volts(_))) || span <= 0. {
                         continue;
                     }
-                    let points: Vec<(f64, f64)> = heard.times.iter().zip(&heard.volts[i]).map(|(t, v)| ((t - heard.times[0]) / span, *v)).collect();
+                    let Some(played) = &played else { continue };
+                    let points: Vec<(f64, f64)> = played.times.iter().zip(&played.volts[i]).map(|(t, v)| ((t - played.times[0]) / span, *v)).collect();
                     if let Some(w) = Wave::new(*g, &points, before) {
                         self.levels[i] = w.last();
                         sensed.waves.push(w);
@@ -318,6 +360,10 @@ mod joined {
             }
             frame.beside = Some(self.seen.clone());
             (frame, sensed)
+        }
+
+        fn pace(&self) -> Duration {
+            PACE
         }
 
         fn listens(&self) -> PinSet {

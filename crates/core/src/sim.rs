@@ -376,9 +376,9 @@ struct Shared {
 
 impl Shared {
     /// The circuit as it is now, if it was edited or something on it broke or lost contact.
-    fn rewired(&mut self, world: &mut dyn Engine) -> Option<Circuit> {
+    fn rewired(&mut self, world: &mut dyn Engine, tick: Duration) -> Option<Circuit> {
         let (edited, mishaps) = (self.circuit.take(), self.mishaps.take());
-        self.wear.step(edited, mishaps, world, TICK.as_secs_f64())
+        self.wear.step(edited, mishaps, world, tick.as_secs_f64())
     }
 
     fn arrange(&mut self, world: &mut dyn Engine) {
@@ -403,7 +403,8 @@ pub struct Simulation {
     runner: Option<Mutex<inside::Runner>>,
 }
 
-const TICK: Duration = Duration::from_millis(10);
+/// The length of one step, unless the engine wants shorter ones.
+pub(crate) const TICK: Duration = Duration::from_millis(10);
 /// The share of what is left of a long sleep that each step leaves out, if nothing moves.
 const SKIP: f64 = 0.02;
 /// Samples or edges kept for each channel: at most 8 MB with the picture held.
@@ -689,6 +690,10 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         (bus.board, bus.board.reads())
     };
     world.set_sleep(Sleep::Awake);
+    // A debugger stops the sketch between steps, and gets on better with long ones.
+    let tick = if tether.is_some() { TICK } else { world.pace() };
+    // A picture for about every 30 ms.
+    let each = 3 * (TICK.as_micros() / tick.as_micros()) as u32;
     // The parts have power before the sketch starts, or its first words on the bus go unheard.
     bus.lock().unwrap().follow(&mut world.step(&BTreeMap::new(), TICK.as_secs_f64()).0, TICK.as_secs_f64());
     recorder.choose(world);
@@ -758,7 +763,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             if std::mem::take(&mut s.restart) {
                 return Ok(Exit::Restart);
             }
-            if let Some(c) = s.rewired(world) {
+            if let Some(c) = s.rewired(world, tick) {
                 bus.lock().unwrap().set_circuit(&c);
                 world.set_circuit(c);
             }
@@ -794,10 +799,10 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
             pins.now()
         };
         recorder.hear(world);
-        let (mut frame, sensed) = world.step(&held, TICK.as_secs_f64());
+        let (mut frame, sensed) = world.step(&held, tick.as_secs_f64());
         {
             let mut bus = bus.lock().unwrap();
-            bus.follow(&mut frame, TICK.as_secs_f64());
+            bus.follow(&mut frame, tick.as_secs_f64());
             world.hold_low(bus.low()); world.set_registers(bus.registers());
         }
         recorder.feed(world);
@@ -847,13 +852,13 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         let mut napping = false;
         if let Some(nap) = &mut pins.lock().unwrap().nap {
             // A long sleep would be dull to watch.
-            if let Some(left) = nap.left().filter(|l| nap.slept > 1. && l * SKIP > TICK.as_secs_f64())
+            if let Some(left) = nap.left().filter(|l| nap.slept > 1. && l * SKIP > tick.as_secs_f64())
                 && world.rest(left * SKIP)
             {
                 nap.slept += left * SKIP;
             }
             let (timer, before) = (nap.left(), nap.slept);
-            match nap.step(TICK.as_secs_f64(), |g| levels.get(&g) == Some(&true)) {
+            match nap.step(tick.as_secs_f64(), |g| levels.get(&g) == Some(&true)) {
                 Some((cause, wakers)) if nap.deep => return Ok(Exit::Woke(cause, wakers)),
                 Some((cause, wakers)) => {
                     // The physics slept in whole steps, and the sketch as long as it asked for.
@@ -865,7 +870,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         }
         if !napping {
             pins.lock().unwrap().nap = None;
-            out += &format!("\x01T {} {}\n", TICK.as_micros(), paused.as_micros());
+            out += &format!("\x01T {} {}\n", tick.as_micros(), paused.as_micros());
         }
         let send = || {
             let mut input = input.lock().unwrap();
@@ -879,7 +884,7 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         // The level of an output is the sketch's doing, and noted there.
         moved.retain(|g| !matches!(pins.held.get(g), Some(Pin::Drive { .. })));
         pins.moved.extend(moved);
-        if ticks.is_multiple_of(3) {
+        if ticks.is_multiple_of(each) {
             frame.pins = frame.gpio.keys().map(|g| (*g, pins.activity(*g, levels.get(g) == Some(&true)))).collect();
             frame.values = pins.values.clone();
             pins.moved.clear();
@@ -889,11 +894,11 @@ fn run(program: &Path, world: &mut dyn Engine, bus: &Arc<Mutex<Buses>>, recorder
         let pause = pins.owed.min(TICK * 10);
         pins.owed -= pause;
         drop(pins);
-        if ticks.is_multiple_of(3) {
+        if ticks.is_multiple_of(each) {
             on_event(Event::Frame(frame));
         }
         ticks = ticks.wrapping_add(1);
-        next += TICK + pause;
+        next += tick + pause;
         paused += pause;
         let now = Instant::now();
         match next.checked_duration_since(now) {
