@@ -11,6 +11,10 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
+# Simulates schematics.
+ohmic-session = "0.1"
+ohmic-base = "0.1"
+ohmic-results = "0.1"
 toml = { version = "1", default-features = false, features = ["std", "parse", "display", "serde"] }
 
 # For `assistant` and `secure` only. ureq's own `rustls` feature would add a C library

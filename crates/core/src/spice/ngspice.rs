@@ -1,16 +1,16 @@
 //! Simulates with the `ngspice` program, as a process of its own for each analysis.
 //!
 //! ngspice runs in batch mode in an empty temporary folder, with a circuit that
-//! [`deck::prepare`] made harmless, and writes a raw file. Runs do not share
+//! [`deck::prepare`](super::deck::prepare) made harmless, and writes a raw file. Runs do not share
 //! anything, so several go at the same time, and a crash of ngspice is only an error.
 
-use super::analysis::Sweep;
-use super::deck::{self, Deck};
-use super::{Analysis, Data, Failure, Job, Plot, PlotKind, Problem, Progress, Results, Simulator, Stop, Unavailable, Vector, explain, raw, value, veriloga};
+use super::deck::Deck;
+use super::runs::{self, Outcome, Run, split};
+use super::{Analysis, Data, Failure, Job, Plot, PlotKind, Problem, Progress, Results, Simulator, Stop, Unavailable, explain, raw, value, veriloga};
 use crate::toolchain::{self, Step as Command};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 
 /// Older ones lack options and models that Solder uses.
 const OLDEST: u32 = 36;
@@ -91,20 +91,7 @@ impl Drop for Folder {
     }
 }
 
-/// One start of ngspice.
-struct Run {
-    analysis: Analysis,
-    line: Option<usize>,
-    step: Vec<(String, f64)>,
-    deck: Arc<Deck>,
-}
-
 impl Run {
-    fn title(&self) -> String {
-        let steps: String = self.step.iter().map(|(n, v)| format!(", {n} = {}", value::format(*v))).collect();
-        format!("{}{steps}", self.analysis)
-    }
-
     /// The whole file. The circuit starts on the second line, as [`explain::problems`] expects.
     fn text(&self, currents: bool, compiled: usize, control: &[String]) -> String {
         let mut t = String::from("* Solder\n");
@@ -187,79 +174,23 @@ impl Simulator for Ngspice {
 
     fn run(&self, job: &Job, progress: &(dyn Fn(Progress) + Sync), stop: &Stop) -> Result<Results, Failure> {
         let program = self.find().map_err(Failure::Unavailable)?;
-        let mut deck = deck::prepare(&job.text, &job.folder, job.trust);
-        let mut results = Results { problems: std::mem::take(&mut deck.problems), ..Results::default() };
-        let analyses: Vec<(Analysis, Option<usize>)> =
-            if job.analyses.is_empty() { deck.analyses.clone() } else { job.analyses.iter().map(|a| (a.clone(), deck.analyses.iter().find(|(b, _)| a == b).and_then(|b| b.1))).collect() };
-        if analyses.is_empty() {
-            results.problems.push(Problem::error("There is nothing to compute. Add an analysis, such as .tran 1u 10m or .op"));
-        }
-        // ngspice would only say that the matrix is singular, or crash.
-        if deck.elements().next().is_none() {
-            results.problems.push(Problem::error("The circuit is empty. Add parts to it"));
-        }
-        if results.failed() {
-            return Ok(results);
+        let mut ready = runs::prepare(job);
+        if ready.results.failed() {
+            return Ok(ready.results);
         }
         let folder = match Folder::new() {
             Ok(f) => f,
             Err(e) => {
-                results.problems.push(Problem::error(format!("Cannot make a temporary folder: {e}. Is the disk full?")));
-                return Ok(results);
+                ready.results.problems.push(Problem::error(format!("Cannot make a temporary folder: {e}. Is the disk full?")));
+                return Ok(ready.results);
             }
         };
-        let compiled = self.models(&deck, &folder.0, stop, &mut results);
+        let compiled = self.models(&ready.deck, &folder.0, stop, &mut ready.results);
         if stop.asked() {
             return Err(Failure::Stopped);
         }
-        let Some(compiled) = compiled else { return Ok(results) };
-        let steps = if job.steps.is_empty() { deck.steps.clone() } else { job.steps.iter().map(|s| (s.clone(), None)).collect() };
-        let runs = match plan(deck, &analyses, &steps) {
-            Ok(r) => r,
-            Err(p) => {
-                results.problems.push(p);
-                return Ok(results);
-            }
-        };
-
-        let (tx, rx) = mpsc::channel::<(usize, Option<f64>)>();
-        let next = AtomicUsize::new(0);
-        let done: Vec<Mutex<Option<(Vec<String>, Vec<Plot>, Vec<Problem>)>>> = runs.iter().map(|_| Mutex::new(None)).collect();
-        let jobs = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4).min(runs.len());
-        std::thread::scope(|s| {
-            for _ in 0..jobs {
-                let (tx, runs, next, done, program, folder) = (tx.clone(), &runs, &next, &done, &program, &folder.0);
-                s.spawn(move || {
-                    while !stop.asked() {
-                        let i = next.fetch_add(1, Ordering::SeqCst);
-                        let Some(run) = runs.get(i) else { break };
-                        *done[i].lock().unwrap() = Some(one(program, folder, i, run, job.currents, compiled, stop, tx.clone()));
-                        let _ = tx.send((i, None));
-                    }
-                });
-            }
-            drop(tx);
-            let mut parts = vec![0f64; runs.len()];
-            for (i, at) in rx {
-                parts[i] = at.unwrap_or(1.);
-                progress(Progress { done: parts.iter().sum::<f64>() / parts.len() as f64, what: runs[i].title() });
-            }
-        });
-        if stop.asked() {
-            return Err(Failure::Stopped);
-        }
-        for (run, done) in runs.iter().zip(done) {
-            let Some((log, plots, problems)) = done.into_inner().unwrap() else { continue };
-            results.log.push_str(&format!("== {}\n{}\n", run.title(), log.join("\n")));
-            results.plots.extend(plots);
-            for p in problems {
-                // The same mistake shows in every analysis.
-                if !results.problems.contains(&p) {
-                    results.problems.push(p);
-                }
-            }
-        }
-        Ok(results)
+        let Some(compiled) = compiled else { return Ok(ready.results) };
+        ready.run(progress, stop, |i, run, part| one(&program, &folder.0, i, run, job.currents, compiled, stop, part))
     }
 }
 
@@ -296,30 +227,8 @@ impl Ngspice {
     }
 }
 
-/// Every analysis with every combination of the stepped values.
-fn plan(deck: Deck, analyses: &[(Analysis, Option<usize>)], steps: &[(super::Step, Option<usize>)]) -> Result<Vec<Run>, Problem> {
-    let mut decks = vec![(Vec::new(), deck)];
-    for (step, line) in steps {
-        let mut more = Vec::new();
-        for (set, deck) in &decks {
-            for v in &step.values {
-                let (mut set, mut deck): (Vec<(String, f64)>, Deck) = (set.clone(), deck.clone());
-                deck.set(&step.what, *v).map_err(|e| Problem::error(e).at(*line))?;
-                set.push((step.what.clone(), *v));
-                more.push((set, deck));
-            }
-        }
-        if more.len() > 1000 {
-            return Err(Problem::error("The steps together give more than 1000 runs. Use fewer values").at(*line));
-        }
-        decks = more;
-    }
-    let decks: Vec<_> = decks.into_iter().map(|(s, d)| (s, Arc::new(d))).collect();
-    Ok(analyses.iter().flat_map(|(a, line)| decks.iter().map(|(s, d)| Run { analysis: a.clone(), line: *line, step: s.clone(), deck: d.clone() })).collect())
-}
-
 #[allow(clippy::too_many_arguments)]
-fn one(program: &Path, folder: &Path, i: usize, run: &Run, currents: bool, compiled: usize, stop: &Stop, tx: mpsc::Sender<(usize, Option<f64>)>) -> (Vec<String>, Vec<Plot>, Vec<Problem>) {
+fn one(program: &Path, folder: &Path, i: usize, run: &Run, currents: bool, compiled: usize, stop: &Stop, part: Arc<dyn Fn(f64) + Send + Sync>) -> Outcome {
     let (circuit, result) = (format!("run{i}.cir"), format!("run{i}.raw"));
     if let Err(e) = std::fs::write(folder.join(&circuit), run.text(currents, compiled, &run.deck.control)) {
         return (Vec::new(), Vec::new(), vec![Problem::error(format!("Cannot write the circuit for ngspice: {e}. Is the disk full?"))]);
@@ -328,8 +237,8 @@ fn one(program: &Path, folder: &Path, i: usize, run: &Run, currents: bool, compi
     let span = span(&run.analysis);
     let on_line = move |l: &str| {
         if let (Some((from, to, log)), Some(at)) = (span, l.strip_prefix(" Reference value :").and_then(|v| v.trim().parse::<f64>().ok())) {
-            let part = if log { (at / from).ln() / (to / from).ln() } else { (at - from) / (to - from) };
-            let _ = tx.send((i, Some(part.clamp(0., 0.99))));
+            let done = if log { (at / from).ln() / (to / from).ln() } else { (at - from) / (to - from) };
+            part(done);
         }
     };
     // Without -n it would read commands from the user's .spiceinit, which can change what a circuit means.
@@ -408,43 +317,6 @@ fn convert(p: raw::RawPlot, run: &Run) -> Vec<Plot> {
         Analysis::Dc(sweeps) => split(whole, sweeps),
         _ => vec![whole],
     }
-}
-
-/// A sweep inside a sweep comes as one long plot. One for each value of the outer source is
-/// what people want to see.
-fn split(mut whole: Plot, sweeps: &[Sweep]) -> Vec<Plot> {
-    if let Some(a) = &mut whole.axis {
-        a.name = sweeps[0].what.clone();
-        a.unit = match sweeps[0].what.chars().next().map(|c| c.to_ascii_uppercase()) {
-            Some('I') => "A",
-            Some('R') => "Ω",
-            Some('T') => "°C",
-            _ => "V",
-        }
-        .into();
-    }
-    let (Some(outer), Some(Data::Real(at))) = (sweeps.get(1), whole.axis.as_ref().map(|a| a.data.clone())) else { return vec![whole] };
-    let start = at.first().copied();
-    let starts: Vec<usize> = (0..at.len()).filter(|i| Some(at[*i]) == start).collect();
-    let number = |t: &str| value::parse(t).unwrap_or(f64::NAN);
-    let cut = |v: &Vector, from: usize, to: usize| Vector {
-        name: v.name.clone(),
-        unit: v.unit.clone(),
-        data: match &v.data {
-            Data::Real(d) => Data::Real(d[from..to].to_vec()),
-            Data::Complex(d) => Data::Complex(d[from..to].to_vec()),
-        },
-    };
-    starts
-        .iter()
-        .enumerate()
-        .map(|(n, from)| {
-            let to = starts.get(n + 1).copied().unwrap_or(at.len());
-            let mut step = whole.step.clone();
-            step.push((outer.what.clone(), number(&outer.from) + number(&outer.step) * n as f64));
-            Plot { step, axis: whole.axis.as_ref().map(|a| cut(a, *from, to)), vectors: whole.vectors.iter().map(|v| cut(v, *from, to)).collect(), ..whole.clone() }
-        })
-        .collect()
 }
 
 #[cfg(test)]

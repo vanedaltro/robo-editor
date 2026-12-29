@@ -365,7 +365,6 @@ mod tests {
     /// A battery with a regulator, an LED, each kind of transistor as a switch, and a divider.
     #[test]
     fn the_simulator_finds_the_expected_voltages() {
-        let Some(ng) = crate::spice::ngspice::tests::ngspice() else { return };
         let board = by_id("esp32-devkit-v1").unwrap();
         let mut c = Circuit::default();
         let mut add = |kind: Kind, model: usize, value: f64| {
@@ -394,22 +393,23 @@ mod tests {
         let s = drawn(&c, board);
         fine(&s);
         let made = netlist(&s);
-        use crate::spice::Simulator as _;
-        let results = ng.run(&crate::spice::Job::new(made.text.clone(), "."), &|_| {}, &crate::spice::Stop::default()).unwrap();
-        assert_eq!(results.problems, [], "{}", results.log);
-        let op = results.operating().unwrap();
-        let wired = connections(&s.sheets[0], &Library::of(&s));
-        let volts = |part: u32, pin: &str| {
-            let p = s.sheets[0].parts.iter().find(|p| p.name.trim_start_matches(|c: char| c.is_alphabetic()) == part.to_string()).unwrap();
-            let at = Library::of(&s).get(&p.symbol).unwrap().pins.iter().position(|x| x.name == pin).unwrap();
-            op.nets.get(&made.net_name(0, wired.of_pin[&(p.id, at)]).to_lowercase()).copied().unwrap_or(0.)
-        };
-        assert!((volts(reg, "OUT") - 5.).abs() < 0.01, "{:?}\n{}", op.nets, made.text);
-        assert!((volts(led, "A") - 1.85).abs() < 0.15, "{}", volts(led, "A"));
-        // Three quarters of the way down.
-        assert!((volts(knob, "W") - 3.75).abs() < 0.05, "{}", volts(knob, "W"));
-        let low: Vec<f64> = switches.iter().map(|(k, q, ..)| volts(*q, if *k == Kind::Npn { "C" } else { "D" })).collect();
-        // A Darlington stays about a diode above ground.
-        assert!(low[0] < 0.3 && (0.5..1.2).contains(&low[1]) && low[2] < 0.1 && low[3] < 0.01, "{low:?}\n{}", made.text);
+        for ng in crate::spice::ngspice::tests::both() {
+            let results = ng.run(&crate::spice::Job::new(made.text.clone(), "."), &|_| {}, &crate::spice::Stop::default()).unwrap();
+            assert_eq!(results.problems, [], "{}", results.log);
+            let op = results.operating().unwrap();
+            let wired = connections(&s.sheets[0], &Library::of(&s));
+            let volts = |part: u32, pin: &str| {
+                let p = s.sheets[0].parts.iter().find(|p| p.name.trim_start_matches(|c: char| c.is_alphabetic()) == part.to_string()).unwrap();
+                let at = Library::of(&s).get(&p.symbol).unwrap().pins.iter().position(|x| x.name == pin).unwrap();
+                op.nets.get(&made.net_name(0, wired.of_pin[&(p.id, at)]).to_lowercase()).copied().unwrap_or(0.)
+            };
+            assert!((volts(reg, "OUT") - 5.).abs() < 0.01, "{:?}\n{}", op.nets, made.text);
+            assert!((volts(led, "A") - 1.85).abs() < 0.15, "{}", volts(led, "A"));
+            // Three quarters of the way down.
+            assert!((volts(knob, "W") - 3.75).abs() < 0.05, "{}", volts(knob, "W"));
+            let low: Vec<f64> = switches.iter().map(|(k, q, ..)| volts(*q, if *k == Kind::Npn { "C" } else { "D" })).collect();
+            // A Darlington stays about a diode above ground.
+            assert!(low[0] < 0.3 && (0.5..1.2).contains(&low[1]) && low[2] < 0.1 && low[3] < 0.01, "{low:?}\n{}", made.text);
+        }
     }
 }

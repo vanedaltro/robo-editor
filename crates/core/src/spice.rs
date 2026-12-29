@@ -1,9 +1,8 @@
 //! SPICE: reading circuits as text, simulating them, and measuring the result.
 //!
 //! [`Simulator`] is the boundary to the program or library that computes. It knows
-//! nothing of ngspice, the first one behind it, nor of schematics. The front ends only
-//! use the types here, so another simulator can take over without changes there.
-//! The plan is one in Rust, built on rustscape.
+//! nothing of [`Ohmic`], which is part of Solder, nor of [`Ngspice`], a program that the user
+//! can choose instead, nor of schematics. The front ends only use the types here.
 
 pub mod analysis;
 pub mod deck;
@@ -11,8 +10,10 @@ pub mod explain;
 pub mod expression;
 pub mod measure;
 pub mod ngspice;
+pub mod ohmic;
 pub mod parse;
 pub mod raw;
+mod runs;
 pub mod text;
 pub mod value;
 pub mod veriloga;
@@ -20,6 +21,7 @@ pub mod veriloga;
 pub use analysis::{Analysis, Scale, Step, Sweep};
 pub use deck::Trust;
 pub use ngspice::Ngspice;
+pub use ohmic::Ohmic;
 
 use crate::pins::Severity;
 use std::collections::BTreeMap;
@@ -55,9 +57,23 @@ pub trait Simulator: Send + Sync {
     fn run(&self, job: &Job, progress: &(dyn Fn(Progress) + Sync), stop: &Stop) -> Result<Results, Failure>;
 }
 
-/// The simulator used unless a caller chooses another.
+/// The simulator used unless a caller chooses another: Ohmic, or the one that the variable
+/// `SOLDER_SIMULATOR` names.
 pub fn builtin() -> Arc<dyn Simulator> {
-    Arc::new(Ngspice::default())
+    std::env::var("SOLDER_SIMULATOR").ok().and_then(|n| named(&n)).unwrap_or_else(|| Arc::new(Ohmic))
+}
+
+/// Every simulator there is here, the usual one first.
+pub fn all() -> Vec<Arc<dyn Simulator>> {
+    let mut all: Vec<Arc<dyn Simulator>> = vec![Arc::new(Ohmic)];
+    if !cfg!(target_family = "wasm") {
+        all.push(Arc::new(Ngspice::default()));
+    }
+    all
+}
+
+pub fn named(name: &str) -> Option<Arc<dyn Simulator>> {
+    all().into_iter().find(|s| s.name().eq_ignore_ascii_case(name.trim()))
 }
 
 /// What to simulate.

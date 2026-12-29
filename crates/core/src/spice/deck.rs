@@ -248,6 +248,11 @@ fn quoted(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether a subcircuit begins here.
+pub(super) fn starts_part(line: &str) -> bool {
+    starts(line, ".subckt") || starts(line, ".macro")
+}
+
 impl Deck {
     /// The lines with one stepped value in place. The error is for the user.
     pub fn set(&mut self, what: &str, to: f64) -> Result<(), String> {
@@ -260,7 +265,7 @@ impl Deck {
         let mut depth = 0;
         let mut done = false;
         for l in &mut self.lines {
-            if starts(&l.text, ".subckt") || starts(&l.text, ".macro") {
+            if starts_part(&l.text) {
                 depth += 1;
             } else if starts(&l.text, ".ends") || starts(&l.text, ".eom") {
                 depth -= 1;
@@ -281,7 +286,7 @@ impl Deck {
     pub fn elements(&self) -> impl Iterator<Item = &Line> {
         let mut depth = 0;
         self.lines.iter().filter(move |l| {
-            if starts(&l.text, ".subckt") || starts(&l.text, ".macro") {
+            if starts_part(&l.text) {
                 depth += 1;
             } else if starts(&l.text, ".ends") || starts(&l.text, ".eom") {
                 depth -= 1;

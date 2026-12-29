@@ -2,8 +2,8 @@ use super::edit::{Align, Change, Hit, Ids};
 use super::*;
 use crate::pins::Severity;
 use crate::spice::measure::{self, Measure};
-use crate::spice::ngspice::tests::ngspice;
-use crate::spice::{Job, PlotKind, Results, Simulator as _, Stop, parse};
+use crate::spice::ngspice::tests::both;
+use crate::spice::{Job, PlotKind, Results, Stop, parse};
 use std::collections::BTreeSet;
 
 fn example(slug: &str) -> Schematic {
@@ -502,7 +502,7 @@ fn a_sheet_becomes_a_subcircuit() {
     s.sheets[1].parts.push(Part { id: 200, symbol: "sheet:half it".into(), name: "X9".into(), at: pt(20, 0), ..Part::default() });
     assert!(errors(&s).iter().any(|f| f.rule == check::Rule::SheetInItself && f.sheet == 1));
     netlist(&s);
-    if let Some(ng) = ngspice() {
+    for ng in both() {
         let n = netlist(&hierarchy());
         let mut job = Job::new(n.text, ".");
         job.analyses = vec![Analysis::dc("V1", "0", "2", "1")];
@@ -725,12 +725,11 @@ fn the_documented_loop() {
     ed.selection = [id].into();
     ed.delete();
     let n = ed.netlist();
-    let Some(ng) = ngspice() else { return };
     let mut job = Job::new(n.text.clone(), ".");
     job.currents = true;
     job.analyses = vec![Analysis::dc("V1", "0", "2", "1"), Analysis::Op];
     let (tx, rx) = std::sync::mpsc::channel();
-    let _run = crate::spice::start(std::sync::Arc::new(ng), job, move |e| drop(tx.send(e)));
+    let _run = crate::spice::start(crate::spice::builtin(), job, move |e| drop(tx.send(e)));
     let r = loop {
         if let crate::spice::Event::Finished(r) = rx.recv().unwrap() { break r.unwrap() }
     };
@@ -821,11 +820,14 @@ fn drawing_covers_everything() {
 
 // ---- The examples against the textbook ----
 
-fn simulate(slug: &str) -> Option<(Schematic, Results)> {
+fn simulate(slug: &str) -> Vec<(Schematic, Results)> {
     let s = example(slug);
-    let r = ngspice()?.run(&Job::new(netlist(&s).text, "."), &|_| {}, &Stop::default()).unwrap();
-    assert_eq!(r.problems, [], "{}", r.log);
-    Some((s, r))
+    let run = |ng: std::sync::Arc<dyn crate::spice::Simulator>| {
+        let r = ng.run(&Job::new(netlist(&s).text, "."), &|_| {}, &Stop::default()).unwrap();
+        assert_eq!(r.problems, [], "{}: {}", ng.name(), r.log);
+        (s.clone(), r)
+    };
+    both().into_iter().map(run).collect()
 }
 
 #[track_caller]
@@ -848,89 +850,95 @@ const PI: f64 = std::f64::consts::PI;
 
 #[test]
 fn rc_low_pass_as_in_theory() {
-    let Some((_, r)) = simulate("rc-low-pass") else { return };
-    let ac = r.plot(PlotKind::Ac).unwrap();
-    let out = ac.vector("out").unwrap();
-    let corner = 1. / (2. * PI * 1e3 * 100e-9);
-    near(Measure::HighCorner.of(ac, out).unwrap().0, corner, 2e-3);
-    let (f, phase) = curve(ac, "ph(v(out))");
-    near(measure::value_at(&f, &phase, corner).unwrap(), -45., 0.02);
-    let (t, y) = later(curve(r.plot(PlotKind::Tran).unwrap(), "v(out)"), 1e-3);
-    near(measure::extremes(&t, &y).unwrap().1.1, 1. / (1f64 + (1000. / corner).powi(2)).sqrt(), 5e-3);
+    for (_, r) in simulate("rc-low-pass") {
+        let ac = r.plot(PlotKind::Ac).unwrap();
+        let out = ac.vector("out").unwrap();
+        let corner = 1. / (2. * PI * 1e3 * 100e-9);
+        near(Measure::HighCorner.of(ac, out).unwrap().0, corner, 2e-3);
+        let (f, phase) = curve(ac, "ph(v(out))");
+        near(measure::value_at(&f, &phase, corner).unwrap(), -45., 0.02);
+        let (t, y) = later(curve(r.plot(PlotKind::Tran).unwrap(), "v(out)"), 1e-3);
+        near(measure::extremes(&t, &y).unwrap().1.1, 1. / (1f64 + (1000. / corner).powi(2)).sqrt(), 5e-3);
+    }
 }
 
 #[test]
 fn amplifier_as_in_theory() {
-    let Some((s, r)) = simulate("amplifier") else { return };
-    let op = r.operating().unwrap();
-    let q1 = s.sheets[0].part_named("Q1").unwrap().id;
-    let ic = netlist(&s).current(&op, q1).unwrap();
-    let vb = op.net("C1_p").unwrap();
-    // The base takes a little current out of the divider.
-    near(vb, 12. * 12. / 80., 0.05);
-    near(ic, (vb - 0.66) / 1e3, 0.05);
-    let gm = op.devices["q1"]["gm"];
-    near(gm, ic / 0.02585, 0.05);
-    let parallel = |r: &[f64]| 1. / r.iter().map(|r| 1. / r).sum::<f64>();
-    let gain = gm * parallel(&[4.7e3, 47e3, 75. / ic]);
-    let (f, y) = curve(r.plot(PlotKind::Ac).unwrap(), "v(out)");
-    near(measure::value_at(&f, &y, 10e3).unwrap(), gain, 0.05);
-    assert!((150. ..200.).contains(&gain), "the description says 170: {gain}");
+    for (s, r) in simulate("amplifier") {
+        let op = r.operating().unwrap();
+        let q1 = s.sheets[0].part_named("Q1").unwrap().id;
+        let ic = netlist(&s).current(&op, q1).unwrap();
+        let vb = op.net("C1_p").unwrap();
+        // The base takes a little current out of the divider.
+        near(vb, 12. * 12. / 80., 0.05);
+        near(ic, (vb - 0.66) / 1e3, 0.05);
+        let gm = op.devices["q1"]["gm"];
+        near(gm, ic / 0.02585, 0.05);
+        let parallel = |r: &[f64]| 1. / r.iter().map(|r| 1. / r).sum::<f64>();
+        let gain = gm * parallel(&[4.7e3, 47e3, 75. / ic]);
+        let (f, y) = curve(r.plot(PlotKind::Ac).unwrap(), "v(out)");
+        near(measure::value_at(&f, &y, 10e3).unwrap(), gain, 0.05);
+        assert!((150. ..200.).contains(&gain), "the description says 170: {gain}");
+    }
 }
 
 #[test]
 fn active_filter_as_in_theory() {
-    let Some((_, r)) = simulate("active-filter") else { return };
-    let ac = r.plot(PlotKind::Ac).unwrap();
-    let f0 = 1. / (2. * PI * 10e3 * (22e-9f64 * 11e-9).sqrt());
-    near(Measure::HighCorner.of(ac, ac.vector("out").unwrap()).unwrap().0, f0, 0.01);
-    let (f, y) = curve(ac, "db(v(out))");
-    assert!(measure::extremes(&f, &y).unwrap().1.1 < 0.05, "no peak");
-    // Second order: 40 dB for each factor of ten. Far above, a real op-amp lets some through again.
-    near(measure::value_at(&f, &y, 5. * f0).unwrap(), -10. * (1f64 + 625.).log10(), 0.01);
+    for (_, r) in simulate("active-filter") {
+        let ac = r.plot(PlotKind::Ac).unwrap();
+        let f0 = 1. / (2. * PI * 10e3 * (22e-9f64 * 11e-9).sqrt());
+        near(Measure::HighCorner.of(ac, ac.vector("out").unwrap()).unwrap().0, f0, 0.01);
+        let (f, y) = curve(ac, "db(v(out))");
+        assert!(measure::extremes(&f, &y).unwrap().1.1 < 0.05, "no peak");
+        // Second order: 40 dB for each factor of ten. Far above, a real op-amp lets some through again.
+        near(measure::value_at(&f, &y, 5. * f0).unwrap(), -10. * (1f64 + 625.).log10(), 0.01);
+    }
 }
 
 #[test]
 fn timer_as_in_theory() {
-    let Some((_, r)) = simulate("timer-555") else { return };
-    let p = r.plot(PlotKind::Tran).unwrap();
-    let (t, y) = later(curve(p, "v(out)"), 2e-3);
-    near(measure::period(&t, &y).unwrap(), 2f64.ln() * 21e3 * 100e-9, 0.02);
-    near(measure::duty(&t, &y).unwrap(), 11. / 21., 0.02);
-    // Also with the start, where the capacitor is empty.
-    let (t, y) = curve(p, "v(cap)");
-    near(measure::period(&t, &y).unwrap(), 2f64.ln() * 21e3 * 100e-9, 0.02);
-    let (t, y) = later((t, y), 2e-3);
-    let ((_, low), (_, high)) = measure::extremes(&t, &y).unwrap();
-    near(low, 5. / 3., 0.02);
-    near(high, 10. / 3., 0.02);
+    for (_, r) in simulate("timer-555") {
+        let p = r.plot(PlotKind::Tran).unwrap();
+        let (t, y) = later(curve(p, "v(out)"), 2e-3);
+        near(measure::period(&t, &y).unwrap(), 2f64.ln() * 21e3 * 100e-9, 0.02);
+        near(measure::duty(&t, &y).unwrap(), 11. / 21., 0.02);
+        // Also with the start, where the capacitor is empty.
+        let (t, y) = curve(p, "v(cap)");
+        near(measure::period(&t, &y).unwrap(), 2f64.ln() * 21e3 * 100e-9, 0.02);
+        let (t, y) = later((t, y), 2e-3);
+        let ((_, low), (_, high)) = measure::extremes(&t, &y).unwrap();
+        near(low, 5. / 3., 0.02);
+        near(high, 10. / 3., 0.02);
+    }
 }
 
 #[test]
 fn motor_driver_as_in_theory() {
-    let Some((_, r)) = simulate("motor-driver") else { return };
-    let p = r.plot(PlotKind::Tran).unwrap();
-    let (t, i) = later(curve(p, "i(LM)"), 4e-3);
-    let mean = measure::mean(&t, &i).unwrap();
-    // Half of the time 12 V, the other half the diode's drop below zero.
-    near(mean, (0.5 * 12. - 0.5 * 0.45 - 3.) / 2.03, 0.05);
-    let ((_, low), (_, high)) = measure::extremes(&t, &i).unwrap();
-    near(high - low, 12. * 0.25 / (1e-3 * 20e3), 0.1);
-    let (t, drain) = later(curve(p, "v(drain)"), 1e-3);
-    let top = measure::extremes(&t, &drain).unwrap().1.1;
-    assert!((12.2..13.5).contains(&top), "the diode holds the drain near the supply: {top}");
+    for (_, r) in simulate("motor-driver") {
+        let p = r.plot(PlotKind::Tran).unwrap();
+        let (t, i) = later(curve(p, "i(LM)"), 4e-3);
+        let mean = measure::mean(&t, &i).unwrap();
+        // Half of the time 12 V, the other half the diode's drop below zero.
+        near(mean, (0.5 * 12. - 0.5 * 0.45 - 3.) / 2.03, 0.05);
+        let ((_, low), (_, high)) = measure::extremes(&t, &i).unwrap();
+        near(high - low, 12. * 0.25 / (1e-3 * 20e3), 0.1);
+        let (t, drain) = later(curve(p, "v(drain)"), 1e-3);
+        let top = measure::extremes(&t, &drain).unwrap().1.1;
+        assert!((12.2..13.5).contains(&top), "the diode holds the drain near the supply: {top}");
+    }
 }
 
 #[test]
 fn buck_converter_as_in_theory() {
-    let Some((_, r)) = simulate("buck-converter") else { return };
-    let p = r.plot(PlotKind::Tran).unwrap();
-    let (t, y) = later(curve(p, "v(out)"), 3e-3);
-    let out = measure::mean(&t, &y).unwrap();
-    // The gate is low for 4.5 µs of 10 µs, and what the MOSFET and the diode lose is missing.
-    let on = 0.45;
-    near(out, on * (12. - out / 5. * 0.05) - (1. - on) * 0.44, 0.05);
-    near(out, 5., 0.05);
-    let (t, i) = later(curve(p, "i(L1)"), 3e-3);
-    near(measure::mean(&t, &i).unwrap(), out / 5., 0.02);
+    for (_, r) in simulate("buck-converter") {
+        let p = r.plot(PlotKind::Tran).unwrap();
+        let (t, y) = later(curve(p, "v(out)"), 3e-3);
+        let out = measure::mean(&t, &y).unwrap();
+        // The gate is low for 4.5 µs of 10 µs, and what the MOSFET and the diode lose is missing.
+        let on = 0.45;
+        near(out, on * (12. - out / 5. * 0.05) - (1. - on) * 0.44, 0.05);
+        near(out, 5., 0.05);
+        let (t, i) = later(curve(p, "i(L1)"), 3e-3);
+        near(measure::mean(&t, &i).unwrap(), out / 5., 0.02);
+    }
 }
