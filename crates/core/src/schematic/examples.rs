@@ -88,7 +88,8 @@ pub fn between_pins(out: &str, sensor: &str) -> Schematic {
     d.wires(&[&[(0, 0), (4, 0)], &[(8, 0), (15, 0)]]);
     d.grounds(&[(11, 4)]);
     d.names(&[(out, (0, 0)), (sensor, (15, 0))]);
-    d.note(&format!("The program drives {out} and measures {sensor}. Start the simulation of the program to see both."), (0, 8));
+    d.note(&format!("The program drives {out} and measures {sensor}."), (0, 8));
+    d.note("Simulate the program to see both.", (0, 10));
     d.done()
 }
 

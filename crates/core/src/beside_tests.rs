@@ -145,3 +145,15 @@ fn the_template_holds_its_voltage_on_every_kind_of_board() {
 fn p_analog(id: &str) -> u8 {
     by_id(id).unwrap().suggested.analog
 }
+
+#[test]
+fn a_pin_of_the_program_holds_its_net() {
+    let mut s = schematic::examples::between_pins("GPIO25", "GPIO34");
+    assert!(schematic::check(&s).is_empty(), "{:?}", schematic::check(&s));
+    s.beside = false;
+    assert!(schematic::check(&s).iter().any(|f| f.message.contains("Nothing fixes the voltage")));
+    // Another name is no pin.
+    let mut s = schematic::examples::between_pins("GPIOx", "sensor");
+    s.beside = true;
+    assert!(!schematic::check(&s).is_empty());
+}

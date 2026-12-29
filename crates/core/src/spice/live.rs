@@ -420,7 +420,7 @@ impl Live {
     }
 
     fn plot(&self, seconds: f64) -> Option<Plot> {
-        let first = self.kept.partition_point(|r| r[0] < self.time - seconds).saturating_sub(1);
+        let first = self.kept.partition_point(|r| r[0] <= self.time - seconds + 1e-12).saturating_sub(1);
         let mut columns: Vec<Vec<f64>> = vec![Vec::with_capacity(self.kept.len() - first.min(self.kept.len())); self.info.row_len()];
         for row in self.kept.iter().skip(first) {
             columns.iter_mut().zip(row).for_each(|(c, v)| c.push(*v));

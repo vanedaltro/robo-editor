@@ -575,3 +575,39 @@ fn a_verilog_file_becomes_a_part() {
     b.app.add_part_file("gone.v");
     assert!(b.app.status.as_ref().is_some_and(|s| s.0.contains("Cannot read gone.v")));
 }
+
+#[test]
+fn a_schematic_beside_the_program_shows_what_happens_now() {
+    use solder_core::engine::Pin;
+    let mut b = Bench::sized(Template::Circuit, 120, 40);
+    let path = b.app.project.root.join("filter.schem");
+    b.app.open_schematic(&path, &mut b.session).unwrap();
+    b.settle();
+    // Off and on again: it says which pins they share.
+    b.app.switch_beside();
+    assert!(!b.doc().ed.schematic().beside);
+    b.app.switch_beside();
+    let said = b.app.status.clone().unwrap().0;
+    let board = b.app.project.board;
+    let (out, sensor) = (board.suggested.pwm, board.suggested.analog);
+    assert!(said.contains(&board.pin(out)) && said.contains(&board.pin(sensor)), "{said}");
+    let plan = b.app.schematic_beside().expect("the file wants it");
+    let circuit = b.app.circuit.clone().unwrap();
+    let mut engine = solder_core::beside::engine((circuit, Some(plan)).into(), board);
+    let pins = std::collections::BTreeMap::from([(out, Pin::Drive { duty: 1., hz: 0. })]);
+    // Five time constants of 100 ms.
+    let mut frame = None;
+    for i in 0..50 {
+        frame = Some(engine.step(&pins, 0.01).0);
+        // The program puts the pin high at the start.
+        let edge = [(0., out, Pin::Drive { duty: 1., hz: 0. })];
+        engine.follow(if i == 0 { &edge } else { &[] }, 0.01);
+        b.app.show_beside(frame.as_ref().unwrap().beside.as_ref().unwrap());
+    }
+    b.keys("V");
+    b.settle();
+    b.shoot("beside");
+    let screen = b.screen();
+    assert!(screen.contains("3.28V") || screen.contains("3.27V"), "{screen}\n{:?}", frame.unwrap().beside.unwrap().pins);
+    assert!(screen.contains("Curves over time") && screen.contains(&format!("v({})", board.pin(sensor).to_lowercase())), "{screen}");
+}

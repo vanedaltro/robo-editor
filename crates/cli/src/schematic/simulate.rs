@@ -188,7 +188,8 @@ impl App {
     /// What a circuit does at this moment beside the program.
     pub fn show_beside(&mut self, seen: &solder_core::beside::Seen) {
         let path = self.project.root.join(&seen.file);
-        let Some(doc) = self.desk.docs.iter_mut().find(|d| d.path == path) else { return };
+        let Some(at) = self.desk.docs.iter().position(|d| d.path == path) else { return };
+        let doc = &mut self.desk.docs[at];
         // There are more frames than pictures.
         if doc.done.as_ref().is_some_and(|d| Arc::ptr_eq(&d.results, &seen.results)) {
             return;
@@ -196,7 +197,13 @@ impl App {
         let netlist = doc.live.get_or_insert_with(|| doc.ed.netlist()).clone();
         let drawing = doc.ed.schematic().clone();
         doc.waves.renew(&seen.results, |p| crate::spice::usual(p, Some(&drawing)).0);
+        // The first curves show themselves, as after a simulation.
+        let first = doc.done.is_none() && !seen.results.plots.is_empty();
         doc.done = Some(Done { results: seen.results.clone(), netlist });
+        if first && at == self.desk.at && !self.desk.curves {
+            self.desk.curves = true;
+            self.fit_drawing();
+        }
     }
     pub fn beside_over(&mut self) {
         self.desk.docs.iter_mut().for_each(|d| d.live = None);
