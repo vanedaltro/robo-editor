@@ -25,7 +25,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 
 ![A simulated motor circuit on a breadboard, with live pins and the encoder and PWM signals on the scope](docs/scope.png)
 
-**[Try it in your browser](https://vanedaltro.github.io/robo-editor/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 8 MB and needs a computer. State machines run there too, and schematics can be drawn. Simulating those, uploading, debugging, real boards and the assistant need the desktop app.
+**[Try it in your browser](https://vanedaltro.github.io/robo-editor/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 8 MB and needs a computer. State machines run there too, and so do schematics, also together with your program. Uploading, debugging, real boards and the assistant need the desktop app.
 
 ## Simulate the whole robot
 

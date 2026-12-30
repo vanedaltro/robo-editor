@@ -854,7 +854,7 @@ The key is kept in the system's keychain, never in the project or a settings fil
 
 ## In the browser
 
-The [demo](https://vanedaltro.github.io/robo-editor/demo/) is the desktop app compiled to WebAssembly. The circuit, the solver, the live pins, the plotter, the scope and the editors for state machines and schematics are the same code. Schematics cannot be simulated there. It needs WebGPU or WebGL 2.
+The [demo](https://vanedaltro.github.io/robo-editor/demo/) is the desktop app compiled to WebAssembly. The circuit, the solver, the live pins, the plotter, the scope and the editors for state machines and schematics are the same code. Schematics are simulated there with Ohmic, also [together with your program](#together-with-your-program). It needs WebGPU or WebGL 2.
 
 A web page has no C++ compiler, so there a small interpreter in `crates/core/src/sketch.rs` runs the sketch. The desktop app uses it only for the [code in your own parts](parts.md#code).
 
@@ -999,7 +999,7 @@ A schematic can run in the same simulation as the program of the project. The pi
 - **One schematic** of a project can run this way. The breadboard runs beside it, but shares only the pins with it. A pin that is on both follows the schematic.
 - **Load.** An output has 30 ohms inside, and the supply can give any current. Solder does not warn about too much current from a pin here.
 - **Speed.** A circuit that needs too much work stops with a message, and the program goes on without it. Fast signals, such as a PWM above some 10 kHz, are the usual reason.
-- **In the browser** this does not work yet.
+- **In the browser** it works too. Start the project "Program and circuit" there. A step that takes longer than a second stops the circuit, because the page stands still meanwhile.
 
 ### A second simulator
 
@@ -1119,7 +1119,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
 - Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
-- Only modules in Verilog and sheets have pins for buses, and Verilog-A alone knows no vectors: use Verilog-AMS for those. Buses from KiCad become names. Together with a program they run with a delay of some milliseconds, and not in the browser. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
+- Only modules in Verilog and sheets have pins for buses, and Verilog-A alone knows no vectors: use Verilog-AMS for those. Buses from KiCad become names. Together with a program they run with a delay of some milliseconds. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.

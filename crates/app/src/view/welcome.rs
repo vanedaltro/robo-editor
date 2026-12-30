@@ -12,7 +12,7 @@ impl Workspace {
         let muted = theme.muted_foreground;
         let board = w.board;
 
-        let templates = Template::ALL.into_iter().filter(|t| !DEMO || !matches!(t, Template::RustBlink | Template::Web | Template::Circuit)).enumerate().map(|(ix, t)| {
+        let templates = Template::ALL.into_iter().filter(|t| !DEMO || !matches!(t, Template::RustBlink | Template::Web)).enumerate().map(|(ix, t)| {
             let selected = t == w.template;
             v_flex()
                 .id(("template", ix))
