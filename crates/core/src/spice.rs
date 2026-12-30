@@ -8,7 +8,6 @@ pub mod analysis;
 pub mod deck;
 pub mod explain;
 pub mod expression;
-#[cfg(not(target_family = "wasm"))]
 pub mod live;
 pub mod measure;
 pub mod ngspice;

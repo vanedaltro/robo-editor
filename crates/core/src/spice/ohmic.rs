@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The version of the crates in Cargo.toml.
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
 /// Numbers in the results of one analysis: 400 MB, or 64 MB in a browser.
 const MOST: usize = if cfg!(target_family = "wasm") { 8 << 20 } else { 50 << 20 };
 /// A page stands still while it computes.

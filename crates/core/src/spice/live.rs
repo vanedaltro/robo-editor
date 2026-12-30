@@ -1,21 +1,22 @@
 //! A circuit that goes on for as long as somebody asks: it runs in Ohmic beside a program,
 //! which drives some of its nets and reads the voltages of others.
 //!
-//! Ohmic asks each device for the next moment that it must not step over. Here the pins are such
-//! a device, and it answers only when the program has come that far. So the simulator waits for
-//! the program without knowing of it, and the other way round.
+//! They take turns on one thread, so that it works in a browser too: the program says what its
+//! pins did in the next few milliseconds, and the circuit goes on for exactly that long.
 
 use super::ohmic::{self, Files};
 use super::runs::{self, Run};
 use super::{Analysis, Data, Job, Plot, PlotKind, Problem, Results, Vector, explain};
 use crate::disk;
-use ohmic_base::{CancelToken, MatrixSlot, SimError, SimResult, SimWarning, Unknown};
-use ohmic_device::{AnalysisSpec, Batch, DeviceModel, EvalContext, Stamps};
+use crate::clock::Instant;
+use ohmic_base::{CancelToken, SimError, SimResult, SimWarning};
+use ohmic_device::AnalysisSpec;
 use ohmic_results::{Observer, ResultSink, TableInfo};
-use ohmic_session::{LoadContext, Session};
+use ohmic_session::{AfterStep, LoadContext, PausedTransient, Pauses, Session};
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// A pin does not change at once, but within these seconds.
 pub const EDGE: f64 = 10e-9;
@@ -31,7 +32,9 @@ const KEPT: usize = 20_000;
 const MOST: usize = 8 << 20;
 /// For the first solution, with modules to compile, and for each step after it.
 const BEGIN: Duration = Duration::from_secs(20);
-const PATIENCE: Duration = Duration::from_secs(3);
+/// A page stands still while it computes.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(target_family = "wasm") { 1 } else { 3 });
+const TOO_MUCH: &str = "The circuit is too much work to run beside a program. Make its clocks slower, or simulate it alone";
 
 /// What a pin does to its net: volts behind a conductance in siemens.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,112 +59,20 @@ pub struct Stretch {
     pub volts: Vec<Vec<f64>>,
 }
 
+/// Takes what Ohmic computes and says.
 #[derive(Default)]
-struct State {
-    /// How far the circuit may go, and how far it has come.
-    until: f64,
-    reached: Option<f64>,
-    /// For each source where it is at which time, in order. It moves evenly in between.
-    knots: Vec<Vec<(f64, Source)>>,
+struct Sink {
     info: Option<TableInfo>,
     rows: Vec<Vec<f64>>,
-    /// It does not go on, because of these.
-    over: Option<Vec<Problem>>,
-    warnings: Vec<SimWarning>,
-    said: Vec<String>,
 }
-
-#[derive(Default)]
-struct Shared {
-    state: Mutex<State>,
-    turned: Condvar,
-    cancel: CancelToken,
-}
-
-impl std::fmt::Debug for Shared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Shared")
-    }
-}
-
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-/// One source inside of Ohmic's circuit.
-#[derive(Clone, Debug)]
-struct Socket {
-    name: String,
-    number: usize,
-    node: Unknown,
-    own: MatrixSlot,
-    shared: Arc<Shared>,
-}
-
-fn at(knots: &[(f64, Source)], time: f64) -> Source {
-    let next = knots.partition_point(|k| k.0 <= time);
-    match (next.checked_sub(1).and_then(|i| knots.get(i)), knots.get(next)) {
-        (Some((t0, a)), Some((t1, b))) => {
-            let part = (time - t0) / (t1 - t0);
-            let mix = |a: f64, b: f64| a + (b - a) * part;
-            Source { volts: mix(a.volts, b.volts), siemens: mix(a.siemens, b.siemens) }
-        }
-        (Some((_, one)), None) | (None, Some((_, one))) => *one,
-        (None, None) => Source { volts: 0., siemens: 0. },
-    }
-}
-
-impl DeviceModel for Socket {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    // It is linear at every moment, but Ohmic would then take its conductance for constant, and
-    // an input that becomes an output changes it.
-    fn is_linear(&self) -> bool {
-        false
-    }
-    fn eval(&self, cx: &EvalContext<'_>, out: &mut Stamps<'_>) {
-        let s = at(&self.shared.lock().knots[self.number], if cx.transient { cx.time } else { 0. });
-        let amps = s.siemens * (cx.at(self.node) - s.volts * cx.source_scale);
-        out.add_f(self.node, amps);
-        out.add_f(Unknown::GROUND, -amps);
-        out.add_g(self.own, s.siemens);
-    }
-    /// Waits here until the program has come further than `time`.
-    fn next_breakpoint(&self, time: f64) -> Option<f64> {
-        let mut state = self.shared.lock();
-        loop {
-            if let Some(k) = state.knots[self.number].iter().find(|k| k.0 > time && k.0 < state.until) {
-                return Some(k.0);
-            }
-            if state.until > time {
-                return Some(state.until);
-            }
-            // The simulator looks at this right after.
-            if self.shared.cancel.check().is_err() {
-                return Some(f64::INFINITY);
-            }
-            if state.reached != Some(state.until) {
-                state.reached = Some(state.until);
-                self.shared.turned.notify_all();
-            }
-            state = self.shared.turned.wait(state).unwrap_or_else(|e| e.into_inner());
-        }
-    }
-}
-
-struct Sink(Arc<Shared>);
 
 impl ResultSink for Sink {
     fn begin(&mut self, info: &TableInfo) -> SimResult<()> {
-        self.0.lock().info = Some(info.clone());
+        self.info = Some(info.clone());
         Ok(())
     }
     fn row(&mut self, row: &[f64]) -> SimResult<()> {
-        self.0.cancel.check()?;
-        self.0.lock().rows.push(row.to_vec());
+        self.rows.push(row.to_vec());
         Ok(())
     }
     fn end(&mut self) -> SimResult<()> {
@@ -169,30 +80,75 @@ impl ResultSink for Sink {
     }
 }
 
-impl Observer for Sink {
+#[derive(Default)]
+struct Heard {
+    warnings: Vec<SimWarning>,
+    said: Vec<String>,
+}
+
+impl Observer for Heard {
     fn progress(&mut self, progress: &ohmic_results::Progress) {
-        if let ohmic_results::Progress::Text(t) = progress {
-            let mut state = self.0.lock();
-            // A module that never stops talking must not fill the memory.
-            if state.said.len() < 1000 {
-                state.said.extend(t.lines().map(String::from));
-            }
+        // A module that never stops talking must not fill the memory.
+        if let ohmic_results::Progress::Text(t) = progress && self.said.len() < 1000 {
+            self.said.extend(t.lines().map(String::from));
         }
     }
     fn warning(&mut self, warning: &SimWarning) {
-        let mut state = self.0.lock();
-        if !state.warnings.contains(warning) {
-            state.warnings.push(warning.clone());
+        if !self.warnings.contains(warning) {
+            self.warnings.push(warning.clone());
         }
     }
 }
 
-/// A circuit that runs on a thread of its own and stands still between two calls of
-/// [`Live::advance`]. Dropping it ends it.
+/// Cancels work that takes too long even between two steps, where nothing else looks at the
+/// clock. A browser has no second thread for it.
+#[derive(Default)]
+struct Guard {
+    cancel: CancelToken,
+    #[cfg(not(target_family = "wasm"))]
+    end: Arc<std::sync::Mutex<Option<Instant>>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Guard {
+    fn new() -> Self {
+        let guard = Self::default();
+        let (cancel, end) = (guard.cancel.clone(), Arc::downgrade(&guard.end));
+        std::thread::spawn(move || {
+            // It ends with the circuit.
+            while let Some(end) = end.upgrade() {
+                if end.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|e| Instant::now() > e) {
+                    return cancel.cancel();
+                }
+                drop(end);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        guard
+    }
+    fn set(&self, patience: Option<Duration>) {
+        *self.end.lock().unwrap_or_else(|e| e.into_inner()) = patience.map(|p| Instant::now() + p);
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl Guard {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn set(&self, _: Option<Duration>) {}
+}
+
+/// A circuit that stands still between two calls of [`Live::advance`].
 pub struct Live {
-    shared: Arc<Shared>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    run: Arc<Run>,
+    session: Session,
+    spec: AnalysisSpec,
+    waiting: Option<PausedTransient>,
+    guard: Guard,
+    heard: Heard,
+    run: Run,
+    /// Where each source is, and when it has come there.
+    now: Vec<(f64, Source)>,
     /// The column of each source's net.
     columns: Vec<usize>,
     info: TableInfo,
@@ -208,9 +164,11 @@ fn nothing() -> TableInfo {
     TableInfo { analysis: "tran", title: String::new(), complex: false, variables: Vec::new() }
 }
 
-/// The name of what holds the place of a source in the netlist.
+/// In the names of the sources, which nobody should see.
+const OURS: &str = "solder_outside_";
+
 fn place(number: usize) -> String {
-    format!("rsolder_outside_{}", number + 1)
+    format!("v{OURS}{}", number + 1)
 }
 
 impl Live {
@@ -234,37 +192,27 @@ impl Live {
             }
             _ => Analysis::Tran { step: own.clone(), stop, start: None, max: Some(own), uic: false },
         };
-        let run = Arc::new(Run { analysis, line: None, step: Vec::new(), deck });
-        let shared = Arc::new(Shared::default());
-        shared.lock().knots = outside.iter().map(|o| vec![(0., o.source)]).collect();
+        let run = Run { analysis, line: None, step: Vec::new(), deck };
+        let guard = Guard::new();
+        guard.set(Some(BEGIN));
 
         let root = disk::canonicalize(&job.folder).unwrap_or_else(|_| job.folder.clone());
         let files = Arc::new(Files::new(root.clone(), job.trust));
-        let context = LoadContext { files: files.clone(), cancel: shared.cancel.clone(), ..LoadContext::default() };
+        let context = LoadContext { files: files.clone(), cancel: guard.cancel.clone(), ..LoadContext::default() };
         let (mut text, from) = ohmic::text(&run, false);
         let end = text.rfind(".end").unwrap_or(text.len());
         text.truncate(end);
         for (i, o) in outside.iter().enumerate() {
-            text.push_str(&format!("{} {} 0 1e12\n", place(i), o.net));
+            text.push_str(&format!("{} {} 0 {:e} external rser={:e}\n", place(i), o.net, o.source.volts, 1. / o.source.siemens));
         }
         text.push_str(".end\n");
         let (session, loaded) = Session::parse_in(root.join("circuit.cir"), text, &[], context);
         problems.extend(ohmic::found(&loaded, &from, &run).1);
         problems.splice(0..0, files.refused());
-        let Some(session) = session else { return Err(problems) };
-        let mut circuit = session.deck().circuit.clone();
-        let nodes = &circuit.topology;
-        let mut sockets = Vec::new();
-        for (number, o) in outside.iter().enumerate() {
-            let node = nodes.unknowns.iter().position(|u| u.name.eq_ignore_ascii_case(&o.net)).map(|i| Unknown(i as u32));
-            let own = node.and_then(|n| nodes.entries.iter().position(|e| *e == (n, n))).map(|i| MatrixSlot(i as u32));
-            let (Some(node), Some(own)) = (node, own) else {
-                problems.push(Problem::error(format!("The net {} is not in the circuit", o.net)));
-                return Err(problems);
-            };
-            sockets.push(Socket { name: place(number), number, node, own, shared: shared.clone() });
+        if guard.cancel.check().is_err() {
+            return Err(vec![Problem::error(TOO_MUCH)]);
         }
-        circuit.batches.push(Box::new(Batch(sockets)));
+        let Some(session) = session else { return Err(problems) };
         let Some(mut spec) = session.analyses().iter().find(|a| matches!(a, AnalysisSpec::Tran { .. })).cloned() else {
             problems.push(Problem::error("The circuit cannot run in time"));
             return Err(problems);
@@ -278,56 +226,55 @@ impl Live {
             *step = *longest;
         }
 
-        let thread = std::thread::spawn({
-            let (shared, run) = (shared.clone(), run.clone());
-            move || {
-                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let (mut sink, mut observer) = (Sink(shared.clone()), Sink(shared.clone()));
-                    let mut one = ohmic_results::Run { sink: &mut sink, observer: &mut observer, cancel: &shared.cancel };
-                    ohmic_engine::run(&mut circuit, &spec, &mut one)
-                }));
-                let why = match done {
-                    Ok(Ok(())) => vec![Problem::error("The circuit has run for ten hours, which is the most it can. Start the program again")],
-                    Ok(Err(SimError::Cancelled)) => Vec::new(),
-                    Ok(Err(e)) => vec![explain::ohmic_error(&e, &run.deck.lines, None)],
-                    Err(_) => vec![Problem::error("The simulator ohmic failed, which is a mistake in it")],
-                };
-                shared.lock().over = Some(why);
-                shared.turned.notify_all();
-            }
-        });
-        let mut live = Self { shared, thread: Some(thread), run, columns: Vec::new(), info: nothing(), kept: VecDeque::new(), time: 0., problems, over: false };
-        live.wait(BEGIN).map_err(|mut why| {
+        let now = outside.iter().map(|o| (0., o.source)).collect();
+        let mut live = Self { session, spec, waiting: None, guard, heard: Heard::default(), run, now, columns: Vec::new(), info: nothing(), kept: VecDeque::new(), time: 0., problems, over: false };
+        // The first row is the circuit at rest.
+        let mut sink = Sink::default();
+        live.go(0., &mut sink, BEGIN).map_err(|mut why| {
             why.append(&mut live.problems);
             why
         })?;
-        let info = live.shared.lock().info.clone().unwrap_or_else(nothing);
+        let info = sink.info.unwrap_or_else(nothing);
         let column = |net: &str| info.variables.iter().position(|v| v.name.eq_ignore_ascii_case(&format!("v({net})")));
         live.columns = outside.iter().map(|o| column(&o.net).unwrap_or(0)).collect();
         live.info = info;
-        live.take();
+        live.keep(&sink.rows);
         Ok(live)
     }
 
-    /// Until the circuit has come as far as it may.
-    fn wait(&mut self, patience: Duration) -> Result<(), Vec<Problem>> {
-        let begun = Instant::now();
-        let mut state = self.shared.lock();
-        loop {
-            if let Some(why) = state.over.take() {
-                self.over = true;
-                return Err(why);
-            }
-            if state.reached == Some(state.until) {
+    /// Goes on until `until`. An error is the end.
+    fn go(&mut self, until: f64, sink: &mut Sink, patience: Duration) -> Result<(), Vec<Problem>> {
+        if self.waiting.as_ref().is_some_and(|w| w.time() >= until) {
+            return Ok(());
+        }
+        self.guard.set(Some(patience));
+        let (begun, mut late) = (Instant::now(), false);
+        let mut after_step = || {
+            late = begun.elapsed() > patience;
+            if late { AfterStep::Pause } else { AfterStep::GoOn }
+        };
+        let mut pauses = Pauses { until: Some(until), after_step: Some(&mut after_step), ..Pauses::default() };
+        let mut one = ohmic_results::Run { sink, observer: &mut self.heard, cancel: &self.guard.cancel };
+        let (session, spec, waiting) = (&mut self.session, &self.spec, self.waiting.take());
+        // A mistake in the simulator must not take the program with it.
+        let done = catch_unwind(AssertUnwindSafe(|| match waiting {
+            None => session.begin_transient(spec, &mut pauses, &mut one),
+            Some(w) => session.resume_transient(spec, (w, false), &mut pauses, &mut one),
+        }));
+        self.guard.set(None);
+        let why = match done {
+            _ if late => Problem::error(TOO_MUCH),
+            Ok(Ok(Some(w))) => {
+                self.waiting = Some(w);
                 return Ok(());
             }
-            let Some(left) = patience.checked_sub(begun.elapsed()).filter(|l| !l.is_zero()) else {
-                self.shared.cancel.cancel();
-                self.over = true;
-                return Err(vec![Problem::error("The circuit is too much work to run beside a program. Make its clocks slower, or simulate it alone")]);
-            };
-            state = self.shared.turned.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
-        }
+            Ok(Ok(None)) => Problem::error("The circuit has run for ten hours, which is the most it can. Start the program again"),
+            Ok(Err(SimError::Cancelled)) => Problem::error(TOO_MUCH),
+            Ok(Err(e)) => explain::ohmic_error(&e, &self.run.deck.lines, None),
+            Err(_) => Problem::error("The simulator ohmic failed, which is a mistake in it"),
+        };
+        self.over = true;
+        Err(vec![why])
     }
 
     /// Lets `dt` seconds pass. The sources change at these seconds after now, in order.
@@ -337,41 +284,56 @@ impl Live {
             return Err(Vec::new());
         }
         let (start, until) = (self.time, self.time + dt.max(1e-6));
-        {
-            let mut state = self.shared.lock();
-            for (number, knots) in state.knots.iter_mut().enumerate() {
-                // Those before now are done, except for the one that lasts.
-                let done = knots.partition_point(|k| k.0 <= start).saturating_sub(1);
-                knots.drain(..done);
-                for (after, _, to) in changes.iter().filter(|c| c.1 == number) {
-                    let last = knots.last().map_or(0., |k| k.0);
-                    let when = (start + after.clamp(0., dt)).max(last + EDGE / 10.);
-                    let before = knots.last().map_or(*to, |k| k.1);
-                    if before != *to {
-                        knots.extend([(when, before), (when + EDGE, *to)]);
-                    }
-                }
-            }
-            (state.until, state.reached) = (until, None);
-        }
-        self.shared.turned.notify_all();
-        self.time = until;
-        let done = self.wait(PATIENCE);
         let before = self.volts();
-        let rows = self.take();
+        let mut sink = Sink::default();
+        let done = self.pass(changes, (start, until), &mut sink);
+        self.time = until;
+        self.keep(&sink.rows);
+        let rows = sink.rows;
         done.map(|()| Stretch {
             times: std::iter::once(start).chain(rows.iter().map(|r| r[0])).collect(),
             volts: self.columns.iter().zip(before).map(|(c, v)| std::iter::once(v).chain(rows.iter().map(|r| r[*c])).collect()).collect(),
         })
     }
 
-    /// Keeps the new rows, and returns them.
-    fn take(&mut self) -> Vec<Vec<f64>> {
-        let rows = std::mem::take(&mut self.shared.lock().rows);
+    fn pass(&mut self, changes: &[(f64, usize, Source)], (start, until): (f64, f64), sink: &mut Sink) -> Result<(), Vec<Problem>> {
+        let mut changes = changes.to_vec();
+        changes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut points: Vec<Vec<(f64, f64)>> = vec![Vec::new(); self.now.len()];
+        for (after, number, to) in changes {
+            let Some((since, from)) = self.now.get(number).copied().filter(|n| n.1 != to) else { continue };
+            let when = (start + after.max(0.)).min(until).max(since + EDGE / 10.);
+            // The volts can change while the circuit runs, but the resistance only between two runs.
+            if from.siemens != to.siemens {
+                self.tell(&mut points)?;
+                self.go(when.min(until), sink, PATIENCE)?;
+                self.session.set_resistance(&place(number), 1. / to.siemens).map_err(|e| self.refused(&e))?;
+            }
+            points[number].extend([(when, from.volts), (when + EDGE, to.volts)]);
+            self.now[number] = (when + EDGE, to);
+        }
+        self.tell(&mut points)?;
+        self.go(until, sink, PATIENCE)
+    }
+
+    /// Tells Ohmic where the sources go, and forgets it.
+    fn tell(&mut self, points: &mut [Vec<(f64, f64)>]) -> Result<(), Vec<Problem>> {
+        for (number, list) in points.iter_mut().enumerate().filter(|(_, l)| !l.is_empty()) {
+            self.session.drive(&place(number), list).map_err(|e| self.refused(&e))?;
+            list.clear();
+        }
+        Ok(())
+    }
+
+    fn refused(&mut self, e: &SimError) -> Vec<Problem> {
+        self.over = true;
+        vec![explain::ohmic_error(e, &self.run.deck.lines, None)]
+    }
+
+    fn keep(&mut self, rows: &[Vec<f64>]) {
         self.kept.extend(rows.iter().cloned());
         let most = KEPT.min(MOST / self.info.row_len().max(1));
         self.kept.drain(..self.kept.len().saturating_sub(most));
-        rows
     }
 
     /// Seconds since it began.
@@ -386,13 +348,12 @@ impl Live {
 
     /// What was left out or looks wrong, although the circuit runs.
     pub fn problems(&self) -> Vec<Problem> {
-        let state = self.shared.lock();
-        self.problems.iter().cloned().chain(state.warnings.iter().map(|w| explain::ohmic_warning(w, &self.run.deck.lines, None))).collect()
+        self.problems.iter().cloned().chain(self.heard.warnings.iter().map(|w| explain::ohmic_warning(w, &self.run.deck.lines, None))).collect()
     }
 
     /// What modules have printed since the last call.
-    pub fn said(&self) -> Vec<String> {
-        std::mem::take(&mut self.shared.lock().said)
+    pub fn said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.heard.said)
     }
 
     /// What a run of its own would give: all voltages now, and over the last `seconds`, which
@@ -427,21 +388,8 @@ impl Live {
         }
         let mut plot = ohmic::convert(&self.info, columns, &self.run).into_iter().next()?;
         plot.title = "Beside the program".into();
+        plot.vectors.retain(|v| !v.name.contains(OURS));
         matches!(&plot.axis.as_ref()?.data, Data::Real(t) if !t.is_empty()).then_some(plot)
-    }
-}
-
-impl Drop for Live {
-    fn drop(&mut self) {
-        {
-            // Under the lock, or it could begin to wait right after this.
-            let _state = self.shared.lock();
-            self.shared.cancel.cancel();
-        }
-        self.shared.turned.notify_all();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 

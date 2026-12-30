@@ -97,9 +97,6 @@ pub fn of(project: &Project) -> Result<Option<Plan>, String> {
     }
     let Some((path, s)) = all.pop() else { return Ok(None) };
     let file = name(&path);
-    if cfg!(target_family = "wasm") {
-        return Err(format!("{file} cannot run with the program in a browser, only in the Solder app or its terminal version."));
-    }
     let folder = path.parent().unwrap_or(&project.root);
     plan(&s, &file, folder, project.board).map(Some).map_err(|e| format!("{file} does not run with the program: {e}."))
 }
@@ -143,13 +140,11 @@ pub const WINDOW: f64 = 0.2;
 pub fn engine(setting: Setting, board: &'static Board) -> Box<dyn Engine> {
     let inner = crate::engine::builtin(setting.circuit.clone(), board);
     match setting.beside {
-        #[cfg(not(target_family = "wasm"))]
         Some(plan) => Box::new(joined::Joined::new(inner, plan, &setting.circuit, board)),
-        _ => inner,
+        None => inner,
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 mod joined {
     use super::*;
     use crate::generator::Wave;

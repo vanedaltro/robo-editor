@@ -307,13 +307,21 @@ impl Workspace {
         // Visitors make several to look at, and cannot delete one.
         #[cfg(target_family = "wasm")]
         let name = crate::web::free_name(&w.parent, name.trim());
-        let robot = w.template == Template::Robot;
+        let template = w.template;
         match project::create(&w.parent, name.trim(), w.template, w.board) {
             Ok(p) => {
                 self.show_project(p, window, cx);
-                if robot {
-                    self.open_world(window, cx);
-                    self.start_builder(window, cx);
+                match template {
+                    Template::Robot => {
+                        self.open_world(window, cx);
+                        self.start_builder(window, cx);
+                    }
+                    // The breadboard is empty, and the browser demo has no list of files.
+                    Template::Circuit => {
+                        let drawing = self.project.as_ref().map(|p| p.root.join("filter.schem"));
+                        drawing.into_iter().for_each(|d| self.open_file(&d, None, window, cx));
+                    }
+                    _ => {}
                 }
             }
             Err(e) => self.notify_error(format!("{e:#}"), window, cx),
@@ -673,16 +681,12 @@ impl Workspace {
         }
         let Some(tab) = self.tabs.iter().find(|t| t.schematic.as_ref() == Some(schem)) else { return };
         let board = self.board();
-        let note = if cfg!(target_family = "wasm") {
-            Notification::warning("A schematic runs with the program only in the Solder app or its terminal version, not in a browser.")
-        } else {
-            match solder_core::beside::plan(&drawn, "", tab.path.parent().unwrap_or(Path::new("")), board) {
-                Ok(plan) => {
-                    let pins: Vec<String> = plan.pins.iter().map(|(g, _)| board.pin(*g)).collect();
-                    Notification::success(format!("From the next simulation on, the program has {} of this circuit.", pins.join(", ")))
-                }
-                Err(e) => Notification::warning(format!("This cannot run with the program yet: {e}.")),
+        let note = match solder_core::beside::plan(&drawn, "", tab.path.parent().unwrap_or(Path::new("")), board) {
+            Ok(plan) => {
+                let pins: Vec<String> = plan.pins.iter().map(|(g, _)| board.pin(*g)).collect();
+                Notification::success(format!("From the next simulation on, the program has {} of this circuit.", pins.join(", ")))
             }
+            Err(e) => Notification::warning(format!("This cannot run with the program yet: {e}.")),
         };
         window.push_notification(note, cx);
     }
