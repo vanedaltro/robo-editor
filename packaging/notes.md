@@ -1,13 +1,15 @@
 Write ESP32 or Arduino code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.13.0**
+**New in 0.14.0**: writing code in the desktop app is quicker.
 
-- **Motors, sensors and batteries by their equations.** Describe one in Verilog-A, and the motor turns a wheel of the simulated robot, and the sensor sees what is in front of it. **New block** in the parts list of the breadboard has a gear motor, an infrared distance sensor and a battery to begin with. Drivers with PWM, transistors and diodes work with them. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/parts.md#motors-sensors-and-batteries-in-verilog-a)
-- **Draw a chip.** The state machine editor writes SystemVerilog too, as a Moore or a Mealy machine, with the names and notes of your drawing as comments. The module is then a chip on the breadboard and a part for schematics. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/machines.md#a-chip-in-systemverilog)
+- **Search and commands.** Search in all files with Ctrl+Shift+F, and find every command by its name with Ctrl+Shift+P. Ctrl+P goes to a file by part of its name. [All keys](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#shortcuts)
+- **Parameters while you type.** After the `(` of a call, Solder shows what the function takes, and marks the parameter you are at. The terminal app shows it in its bottom line. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#completion-definitions-and-live-mistakes)
+- **Several cursors.** Ctrl+D selects a word, then also the next place with it, and Ctrl+Shift+L selects all of them. What you type then changes every one. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#several-cursors)
+- **History.** A new tab shows what you changed, keeps versions of a project, and goes back to one that worked. It uses git on your computer, and nothing is sent anywhere. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#versions-of-a-project)
 
-Version 0.12.0 came shortly before, with [chips in Verilog on the breadboard](https://github.com/vanedaltro/robo-editor/blob/main/docs/parts.md#a-part-in-verilog) and new blocks from one line.
+On a Mac, press Cmd instead of Ctrl.
 
-Good to know: a state machine in SystemVerilog does not light up its state while it runs, and its modules were not tried on an FPGA yet. A motor in Verilog-A needs a way to the board's ground. Automatic tests cover the new features, and they were tried in a browser build. They were not tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+Good to know: the desktop app cannot replace a text in all files yet; the terminal app can. Accents typed with a separate key go to one cursor only. Automatic tests cover the new features. Search, parameters and cursors were also tried in a browser build, but none of this was tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |
