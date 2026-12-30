@@ -18,13 +18,14 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, CompletionTriggerKind,
     Documentation, Hover, HoverContents, LocationLink, MarkupContent, MarkupKind, Range, TextEdit,
 };
+use solder_core::call::{self, Call, Help as Parameters};
 use solder_core::debug;
 use solder_core::diagnostics::Diagnostic;
 use solder_core::index::Index;
 use solder_core::lsp::{self, Clients, Item, Pending, Position, Server, Span, Target};
-use solder_core::project::Kind;
+use solder_core::project::{Kind, Project};
 use solder_core::syntax::{self, edit};
-use solder_core::{api, source};
+use solder_core::{api, disk, find, source};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -32,7 +33,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-actions!(solder, [Definition, Comment]);
+actions!(solder, [Definition, Comment, SelectNext, SelectEvery]);
 
 /// After this the editor shows what Solder knows without the server.
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -175,6 +176,34 @@ impl Smart {
                 Some(own) if found.is_empty() => own.await,
                 _ => found,
             }
+        })
+    }
+}
+
+impl Smart {
+    /// The parameters of a call: from Solder's notes on Arduino, from the server, or
+    /// from the functions that this file and then the project declare.
+    pub fn parameters(&self, text: &str, at: usize, call: &Call, project: Option<&Project>, cx: &App) -> Task<Option<Parameters>> {
+        let language = syntax::Language::by_name(&self.path);
+        if language == syntax::Language::Cpp
+            && let Some(help) = call::arduino(&call.name, self.assist.0.borrow().board)
+        {
+            return Task::ready(Some(help));
+        }
+        let (path, name, text, project) = (self.path.clone(), call.name.clone(), text.to_string(), project.cloned());
+        let (line, column) = source::LineIndex::new(&text).position(at);
+        let answer = self.ask(&text, cx, move |c, reply| c.signature(&path, Position { line, column }, reply));
+        let path = self.path.clone();
+        cx.spawn(async move |cx| {
+            if let Some(help) = answer.await.flatten() {
+                return Some(help);
+            }
+            cx.background_executor().spawn(async move {
+                call::declared(language, &text, &name).or_else(|| {
+                    let others = find::files(&project?).into_iter().filter(|p| *p != path && syntax::Language::by_name(p) == language);
+                    others.filter_map(|p| disk::read_to_string(&p).ok()).find_map(|t| call::declared(language, &t, &name))
+                })
+            }).await
         })
     }
 }
@@ -543,18 +572,44 @@ impl Workspace {
         let Some(tab) = self.active_tab().filter(|t| !self.show_circuit && !t.read_only) else { return };
         let language = tab.language;
         tab.editor.update(cx, |e, cx| {
-            let chosen = e.selected_range();
-            let Some((range, new)) = edit::toggle_comment(language, &e.value(), chosen.start..chosen.end) else { return };
-            // The lines stay chosen, so that the same keys undo it.
-            let after = if chosen.is_empty() {
-                let at = (chosen.start + new.len()).saturating_sub(range.len()).clamp(range.start, range.start + new.len());
-                at..at
-            } else {
-                range.start..range.start + new.len()
-            };
+            let chosen = e.selections();
+            let ranges: Vec<_> = chosen.iter().map(|c| c.0.clone()).collect();
+            let Some((range, new, after)) = edit::toggle_comment(language, &e.value(), &ranges) else { return };
             e.set_selected_range(range, cx);
             e.replace(new, window, cx);
-            e.set_selected_range(after, cx);
+            // The lines stay chosen, so that the same keys undo it.
+            e.set_selections(after.into_iter().zip(chosen).map(|(range, (_, reversed))| (range, reversed)).collect(), cx);
+        });
+    }
+
+    /// Selects the word at the caret, and then also the next place with the same text.
+    pub fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_selections(cx, |e, chosen, cx| {
+            let Some(mut more) = edit::select_next(&e.value(), &chosen) else { return };
+            if more.len() == chosen.len() {
+                return e.set_selections(more.into_iter().map(|r| (r, false)).collect(), cx);
+            }
+            // This way the editor scrolls there.
+            if let Some(next) = more.pop() {
+                e.add_selection(next, cx);
+            }
+        });
+    }
+
+    pub fn select_every(&mut self, _: &SelectEvery, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_selections(cx, |e, chosen, cx| {
+            if let Some(all) = edit::select_all(&e.value(), &chosen) {
+                e.set_selections(all.into_iter().map(|r| (r, false)).collect(), cx);
+                cx.notify();
+            }
+        });
+    }
+
+    fn change_selections(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut EditorState, Vec<std::ops::Range<usize>>, &mut Context<EditorState>)) {
+        let Some(tab) = self.active_tab().filter(|t| !self.show_circuit && !t.is_drawn()) else { return };
+        tab.editor.update(cx, |e, cx| {
+            let chosen = e.selections().into_iter().map(|s| s.0).collect();
+            change(e, chosen, cx);
         });
     }
 

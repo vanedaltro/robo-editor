@@ -20,6 +20,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [Debugging in the simulator](#debugging-in-the-simulator)
 - [Assistants](#assistants)
 - [In the browser](#in-the-browser)
+- [Versions of a project](#versions-of-a-project)
 - [Shortcuts](#shortcuts)
 - [Circuits and SPICE](#circuits-and-spice)
 - [Code layout](#code-layout)
@@ -607,7 +608,10 @@ Solder starts clangd for C, C++ and `.ino`, and rust-analyzer for Rust, by itsel
 | Complete | As you type, or Ctrl+Space | F1 or Ctrl+Space, then Enter |
 | Go to definition | F12, or Cmd/Ctrl-click | F12 |
 | Explain a name | Hover | A line at the bottom, or Alt+H |
+| Parameters of a call | Above the line after `(` and each comma, or Ctrl+Shift+Space (Cmd on a Mac). Esc closes it | At the bottom, when the cursor rests in the call |
 | Mistakes while typing | Problems | Problems, the margin and the end of the line |
+
+The parameter that comes next stands out. For the common Arduino functions the text is Solder's own and says what your board needs. For everything else the server is asked. Without one, Solder reads the declarations in your project's files, but not those in libraries.
 
 Library files open for reading only.
 
@@ -876,6 +880,17 @@ crates/app/web/build.sh out
 python3 -m http.server -d out
 ```
 
+## Versions of a project
+
+The **History** tab at the bottom of the desktop app keeps versions of a project, so that you can see what you changed and go back to a version that worked. It needs [git](https://git-scm.com/downloads), and the versions are ordinary git commits in the project's folder. Nothing leaves your computer.
+
+- **Begin** with **Keep versions of this project**. A project that is in a git repository already shows its versions at once.
+- **See what changed:** click a file, and its lines are at the right. Green ones are new, red ones are gone. A double click opens the file.
+- **Keep a version:** say in a few words what you changed, and press **Keep version**. Solder saves your open files first. A file without its tick stays out of the version, and is still there as a change.
+- **Go back:** the arrow beside a version makes the files as they were then. Later versions stay in the list. Solder refuses while you have changes that are in no version, since they would be lost.
+
+In a project that is a folder of a larger repository, only the files of the project count. Branches, conflicts and sending versions to a server such as GitHub are for a terminal or another git program. The browser demo has no History tab.
+
 ## Shortcuts
 
 In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. [State machines](#state-machines) and [schematics](#circuits-and-spice) have keys of their own. The terminal app's keys are [here](#in-the-terminal).
@@ -891,12 +906,30 @@ In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. [St
 | Ctrl+Space or Alt+Esc | Complete |
 | F12 | Go to definition |
 | Ctrl+Shift+O | Go to a symbol in a Verilog or SPICE file |
-| Ctrl+/ | Make lines a comment, or code again |
+| Ctrl+Shift+P, F1 | All commands by name, with their keys |
+| Ctrl+Shift+F | Search in all files, also in changes that are not saved yet |
+| Ctrl+P | Go to a file by name |
+| Ctrl+/ | Make lines a comment, or code again, at every cursor |
+| Ctrl+Shift+Space | Show the parameters of the call at the cursor |
+| Ctrl+D | Select the word, then also the next place with it |
+| Ctrl+Shift+L | Select every place with the same text |
 | F5 / Shift+F5 | Debug or continue / stop debugging |
 | F6 | Pause the program |
 | F9 / Shift+F9 | Set or remove a breakpoint / give it a rule |
 | F10 / F11 / Shift+F11 | Step over / into / out |
 | Shift+F10 | Run to the cursor |
+
+### Several cursors
+
+Type, delete and paste in several places at once. Undo takes it back in all of them, and Esc returns to one cursor.
+
+- **The same word in many places:** press Ctrl+D (Cmd+D) again for each further place, or Ctrl+Shift+L for all of them in the file. A whole word finds only whole words, so `led` leaves `oled` alone. It compares text and does not know what a name means, so look at the places before you type.
+- **Anywhere:** Alt+click adds a cursor.
+- **In a column:** Cmd+Alt+Up or Down on a Mac, Ctrl+Alt+Up or Down on Windows, and Shift+Alt+Up or Down on Linux and in the browser demo. Or drag with Shift+Alt held.
+
+A letter made of two keys, such as `´` and then `e`, or one from an input method, goes to one cursor only, and the others end. That is how the editor component works today. Paste such text instead.
+
+The terminal app has one cursor. There, Ctrl+L finds a text in all files and can replace it.
 
 On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
@@ -1108,7 +1141,7 @@ The mouse chooses, moves parts, scrolls and zooms.
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
-  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
+  - `edit.rs` has what both apps share when editing a circuit, `find.rs` the search in all files, `call.rs` the parameters of a call, `versions.rs` the versions that git keeps, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
   - `motor.rs` is the DC motor, and `reality.rs` compares the simulation with a recording and finds the motors that match.
   - `mishap.rs` has what breaks on purpose: the words for it, and `Wear`, which changes the circuit while it runs.
@@ -1136,7 +1169,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 - Your own parts are simulated in steps of 10 ms, also their code, but not [blocks in Verilog](parts.md#a-part-in-verilog), where every edge counts. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
 - Only modules in Verilog and sheets have pins for buses, and Verilog-A alone knows no vectors: use Verilog-AMS for those. Buses from KiCad become names. Together with a program they run with a delay of some milliseconds. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
-- No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.
+- Help with parameters shows the forms of a function one at a time: the first with room for the argument you are at. It was tried with clangd on macOS, and not with rust-analyzer or a Verilog server. Definitions in the Arduino framework open the header, not the source file.
 - Step debugging has not been tried on a real board. In the simulator, whole sessions were tested with GDB 15 and LLDB 18 on Linux, and with Apple's LLDB on a Mac. Other versions, and Windows, have not been tried.
 - The instrument was tried on one ESP32 only, from the terminal and without wires to another board. Its programs for the S3 and C3 compile, but have not run on a chip. Setting it up from the desktop app has not been tried.
 - Looking for I2C parts ran on a real ESP32 without parts on it. No real part has been found with it yet. A scan cannot be stopped halfway in the desktop app.

@@ -405,6 +405,31 @@ fn a_name_is_explained_in_the_status_line_and_in_full() {
 }
 
 #[test]
+fn the_parameters_of_a_call_are_in_the_status_line_while_it_is_typed() {
+    let mut b = Bench::new();
+    let typed = |b: &mut Bench, text: &str| {
+        b.type_text(text);
+        // The cursor rests for a moment.
+        let end = Instant::now() + Duration::from_secs(30);
+        b.settle();
+        while b.app.language.parameters(b.app.caret(&b.session).line, b.app.caret(&b.session).column).is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            b.settle();
+        }
+        let at = b.app.caret(&b.session);
+        b.app.language.parameters(at.line, at.column).cloned().unwrap_or_default()
+    };
+    assert_eq!(typed(&mut b, "pinMode("), ["void pinMode(", "uint8_t pin", ", uint8_t mode)"]);
+    assert!(b.screen().contains("void pinMode(uint8_t pin, uint8_t mode)"), "{}", b.screen());
+    assert_eq!(typed(&mut b, "2, ")[1], "uint8_t mode");
+    // One that only the file itself declares, without a server.
+    assert_eq!(typed(&mut b, "3);\nvoid turn(int wheel, float by) {}\nvoid x() { turn(1, ")[1], "float by");
+    b.key(KeySymbol::Left);
+    b.settle();
+    assert!(!b.screen().contains("float by)  "));
+}
+
+#[test]
 fn a_colour_display_is_drawn_with_half_blocks_or_dots() {
     let mut b = Bench::sized(Template::Blink, 80, 24);
     let tft = b.app.circuit.as_mut().unwrap().add(Kind::Tft, 4, -3);

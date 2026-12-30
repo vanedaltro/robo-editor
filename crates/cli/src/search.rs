@@ -3,34 +3,12 @@
 use crate::app::{App, MAX_FILE, Prompt, Tone, select};
 use crate::picker::{Item, Pick};
 use anyhow::Result;
-use solder_core::project::{Node, Project};
+use solder_core::find::{files, places};
 use std::path::PathBuf;
 use termite::Session;
 
 /// More places than anybody looks through; the search asks for more letters instead.
 const MOST: usize = 1000;
-
-/// All files of the project, without build output.
-pub fn files(project: &Project) -> Vec<PathBuf> {
-    fn walk(nodes: Vec<Node>, out: &mut Vec<PathBuf>) {
-        for n in nodes {
-            if n.is_dir { walk(n.children, out) } else { out.push(n.path) }
-        }
-    }
-    let mut out = Vec::new();
-    walk(project.tree(), &mut out);
-    out
-}
-
-/// Line, column in characters and text of every line that has `needle`, in any case.
-fn places<'a>(text: &'a str, needle: &str) -> impl Iterator<Item = (u32, u32, &'a str)> {
-    let needle = needle.to_ascii_lowercase();
-    text.lines().enumerate().filter_map(move |(line, l)| {
-        // ASCII only, so that byte positions stay those of the line.
-        let at = l.to_ascii_lowercase().find(&needle)?;
-        Some((line as u32, l[..at].chars().count() as u32, l))
-    })
-}
 
 impl App {
     /// The files that are text, as they are now, saved or not.
@@ -115,16 +93,5 @@ impl App {
         );
         self.show(session)?;
         self.focus_editor(session)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::places;
-
-    #[test]
-    fn a_line_is_found_in_any_case_with_its_column_in_characters() {
-        let found: Vec<_> = places("int a;\n// é LED on\nled led\n", "led").collect();
-        assert_eq!(found, [(1, 5, "// é LED on"), (2, 0, "led led")]);
     }
 }

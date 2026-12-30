@@ -55,6 +55,10 @@ fn bind_keys(cx: &mut App) {
     const INPUT: Option<&str> = Some("Input");
     cx.bind_keys([
         KeyBinding::new("f8", Simulate, None),
+        KeyBinding::new("ctrl-d", crate::language::SelectNext, INPUT),
+        KeyBinding::new("ctrl-/", crate::language::Comment, INPUT),
+        KeyBinding::new("ctrl-shift-l", crate::language::SelectEvery, INPUT),
+        KeyBinding::new("ctrl-shift-space", crate::parameters::Parameters, INPUT),
         // Without a binding the browser pastes, and does not ask for permission first.
         KeyBinding::new("ctrl-v", NoAction, INPUT),
         KeyBinding::new("cmd-v", NoAction, INPUT),
@@ -66,6 +70,7 @@ fn bind_keys(cx: &mut App) {
     crate::schematic::bind_keys("cmd", cx);
     cx.bind_keys([
         KeyBinding::new("cmd-s", crate::workspace::Save, None),
+        KeyBinding::new("cmd-shift-f", crate::finder::Search, None),
         KeyBinding::new("cmd-z", crate::bench::Undo, Some("Solder")),
         KeyBinding::new("cmd-shift-z", crate::bench::Redo, Some("Solder")),
         KeyBinding::new("cmd-c", input::Copy, INPUT),
@@ -74,6 +79,10 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", input::Undo, INPUT),
         KeyBinding::new("cmd-shift-z", input::Redo, INPUT),
         KeyBinding::new("cmd-f", input::Search, INPUT),
+        KeyBinding::new("cmd-d", crate::language::SelectNext, INPUT),
+        KeyBinding::new("cmd-/", crate::language::Comment, INPUT),
+        KeyBinding::new("cmd-shift-l", crate::language::SelectEvery, INPUT),
+        KeyBinding::new("cmd-shift-space", crate::parameters::Parameters, INPUT),
         KeyBinding::new("cmd-left", input::MoveHome, INPUT),
         KeyBinding::new("cmd-right", input::MoveEnd, INPUT),
         KeyBinding::new("cmd-up", input::MoveToStart, INPUT),
