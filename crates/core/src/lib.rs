@@ -68,6 +68,7 @@ pub mod toolchain;
 pub mod rewind;
 pub mod trial;
 pub mod tune;
+pub mod versions;
 pub mod wiring;
 pub mod world;
 #[cfg(target_family = "wasm")]
