@@ -47,7 +47,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 - **From paper to the breadboard.** Open a schematic [from KiCad](docs/guide.md#schematics-from-kicad), or draw one, and Solder [builds it on the breadboard](docs/guide.md#from-a-schematic-to-the-breadboard). Then it [shows you one wire at a time](docs/guide.md#build-it-for-real) to plug in for real.
 - **A camera.** A simulated ESP32-CAM [sees the 3D world](docs/world.md#a-camera-on-the-robot), so you can write code that looks before you have one.
 - **The real robot beside it.** Your robot [drives in the same 3D world](docs/world.md#the-real-robot-beside-it), next to the simulated one.
-- **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
+- **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch, or [a chip in SystemVerilog](docs/machines.md#a-chip-in-systemverilog), Moore or Mealy, for the breadboard and schematics. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
 - **A full parts box.** Batteries, resistors, capacitors, coils, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, op-amps, comparators, the 555 timer, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:
 
@@ -113,7 +113,7 @@ solder-cli test                       # fails if the robot breaks a rule
 solder-cli tune --write               # finds the best values and writes them
 solder-cli scope --pins 21,22 --decode i2c
 solder-cli spice run amplifier.schem  # simulates a schematic
-solder-cli machine generate door.fsm  # writes the C++ or C of a state machine
+solder-cli machine generate door.fsm  # writes the code of a state machine
 ```
 
 ## Install

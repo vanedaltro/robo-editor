@@ -1,0 +1,82 @@
+solder_machine = 1
+name = "EncoderChip"
+language = "SystemVerilog"
+style = "Mealy"
+inputs = ["a", "b"]
+outputs = ["step", "forward"]
+note = "reads the two sensors of a wheel, with a pulse for each step"
+start = "BothLow"
+
+[[state]]
+name = "BothLow"
+at = [0, 0]
+note = "Neither sensor sees a mark"
+
+[[state]]
+name = "OnlyA"
+at = [500, 0]
+note = "The first sensor sees it"
+
+[[state]]
+name = "BothHigh"
+at = [500, 220]
+note = "Both see it"
+
+[[state]]
+name = "OnlyB"
+at = [0, 220]
+note = "The second one still sees it"
+
+[[transition]]
+from = "BothLow"
+to = "OnlyA"
+when = "a && !b"
+do = "step = 1; forward = 1;"
+note = "The wheel turns forward"
+
+[[transition]]
+from = "BothLow"
+to = "OnlyB"
+when = "!a && b"
+do = "step = 1;"
+bend = 110
+note = "It turns back"
+
+[[transition]]
+from = "OnlyA"
+to = "BothHigh"
+when = "a && b"
+do = "step = 1; forward = 1;"
+bend = 110
+
+[[transition]]
+from = "OnlyA"
+to = "BothLow"
+when = "!a && !b"
+do = "step = 1;"
+
+[[transition]]
+from = "BothHigh"
+to = "OnlyB"
+when = "!a && b"
+do = "step = 1; forward = 1;"
+
+[[transition]]
+from = "BothHigh"
+to = "OnlyA"
+when = "a && !b"
+do = "step = 1;"
+bend = 110
+
+[[transition]]
+from = "OnlyB"
+to = "BothLow"
+when = "!a && !b"
+do = "step = 1; forward = 1;"
+bend = 110
+
+[[transition]]
+from = "OnlyB"
+to = "BothHigh"
+when = "a && b"
+do = "step = 1;"

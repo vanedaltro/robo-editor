@@ -9,7 +9,7 @@ Solder should take a robot from idea to working hardware, with code, wiring, sim
 
 Also done, and in version 0.4.0:
 
-- [State machines](docs/machines.md), drawn and turned into C++ or C. Next for them would be states inside states.
+- [State machines](docs/machines.md), drawn and turned into C++ or C, and into [a chip in SystemVerilog](docs/machines.md#a-chip-in-systemverilog). Next for them would be states inside states.
 - [More debugging in the simulator](docs/guide.md#more-than-stopping): breakpoints with rules, run to the cursor, values in the code, stop when a pin changes.
 - Junctions on [schematic](docs/guide.md#circuits-and-spice) wires, and wires that find their pins.
 

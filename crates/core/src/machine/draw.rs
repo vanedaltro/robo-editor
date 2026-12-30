@@ -158,7 +158,7 @@ pub fn hit(m: &Machine, p: Point, near: f32) -> Option<Item> {
     let mut best: Option<(f32, usize)> = None;
     for (ix, a) in arrows(m).iter().enumerate() {
         let Some(a) = a else { continue };
-        let wide = m.transitions[ix].label().chars().count() as f32 * 3.6 + 6.;
+        let wide = m.line(&m.transitions[ix]).chars().count() as f32 * 3.6 + 6.;
         let on_label = (p[0] - a.label[0]).abs() < wide && (p[1] - a.label[1]).abs() < 11.;
         let d = if on_label { 0. } else { a.points.windows(2).map(|w| distance(p, w[0], w[1])).fold(f32::MAX, f32::min) };
         if d <= near && best.is_none_or(|b| d < b.0) {
@@ -228,7 +228,7 @@ pub fn svg(m: &Machine) -> String {
         out += &format!("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"17\" fill=\"#345\"/><text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" fill=\"#fff\">Any state</text>\n", a.x, a.y, a.w, a.h, a.center()[0], a.y + 22.);
     }
     for (a, t) in arrows.iter().zip(&m.transitions) {
-        let (Some(a), label) = (a, t.label()) else { continue };
+        let (Some(a), label) = (a, m.line(t)) else { continue };
         if !label.is_empty() {
             let w = label.chars().count() as f32 * 6.6 + 10.;
             out += &format!("<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"18\" rx=\"4\" fill=\"#fff\"/><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"12\" fill=\"#234\">{}</text>\n", a.label[0] - w / 2., a.label[1] - 9., a.label[0], a.label[1] + 4., plain(&label));

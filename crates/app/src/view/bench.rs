@@ -753,7 +753,8 @@ fn draw_own(pen: &mut Pen, part: &Part, own: Own, live: &Live) {
         let sideways = !(l..=r).contains(&x);
         let at = if sideways { (step(x, l, r) + if x < l { 0.3 } else { -0.3 }, y) } else { (x, step(y, t, b)) };
         // Long names get smaller, so that they do not run into the next leg.
-        let room = if sideways { 1. } else { (3.4 / name.chars().count() as f32).clamp(0.45, 1.) };
+        let gap = legs.iter().filter(|(_, x2, y2)| (*x2 as f32, *y2 as f32) != (x, y) && *y2 as f32 == y).map(|(_, x2, _)| (*x2 as f32 - x).abs()).fold(4., f32::min);
+        let room = if sideways { 1. } else { (3.4 * gap / name.chars().count() as f32).clamp(0.45, 1.) };
         pen.text(at, 0.42 * room, ink, *name);
     }
     if own.problem.is_some() {

@@ -464,7 +464,9 @@ impl Workspace {
 
     pub fn open_part_file(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.project.as_ref().map(|p| p.root.join(own::path(id))) else { return };
-        self.open_file(&path, None, window, cx);
+        // One that a state machine makes is changed there.
+        let made_from = solder_core::disk::read_to_string(&path).ok().and_then(|t| solder_core::machine::files::source_of(&path, &t));
+        self.open_file(&made_from.unwrap_or(path), None, window, cx);
     }
 
     pub fn open_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

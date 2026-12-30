@@ -1,10 +1,12 @@
-//! State machines: drawn in the editor, kept in a small text file, and written as C or C++.
+//! State machines: drawn in the editor, kept in a small text file, and written as C++, C or
+//! SystemVerilog.
 
 pub mod check;
 pub mod draw;
 pub mod edit;
 pub mod examples;
 pub mod files;
+pub mod verilog;
 pub mod write;
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +34,18 @@ pub enum Language {
     #[serde(rename = "C++")]
     Cpp,
     C,
+    /// A module, and so a chip on the breadboard and a part of a schematic.
+    SystemVerilog,
+}
+
+/// What the outputs of a machine in SystemVerilog depend on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Style {
+    /// Only the state.
+    #[default]
+    Moore,
+    /// The state and the inputs.
+    Mealy,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -69,6 +83,8 @@ pub struct Transition {
     /// Code between the end of one state and the beginning of the other.
     #[serde(default, rename = "do", skip_serializing_if = "String::is_empty")]
     pub action: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
     /// How far its line is pulled to the side.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub bend: i32,
@@ -78,13 +94,40 @@ fn is_zero(n: &i32) -> bool {
     *n == 0
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+fn is_moore(s: &Style) -> bool {
+    *s == Style::Moore
+}
+
+/// Clocks in a second. That many a program can give on a pin.
+const CLOCK: u32 = 1000;
+
+fn usual_clock() -> u32 {
+    CLOCK
+}
+
+fn is_usual(n: &u32) -> bool {
+    *n == CLOCK
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Machine {
     solder_machine: u32,
     pub name: String,
     #[serde(default)]
     pub language: Language,
+    /// For SystemVerilog: what the outputs depend on, the pins such as `level[7:0]` or
+    /// `motor[1:0] = 0`, and the clocks in a second that times are counted with.
+    #[serde(default, skip_serializing_if = "is_moore")]
+    pub style: Style,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+    #[serde(default = "usual_clock", skip_serializing_if = "is_usual")]
+    pub clock: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
     /// The first state.
     #[serde(default)]
     pub start: String,
@@ -108,9 +151,19 @@ pub struct Machine {
     pub transitions: Vec<Transition>,
 }
 
+impl Default for Machine {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
 impl Machine {
     pub fn new(name: &str) -> Self {
-        Self { solder_machine: VERSION, name: name.into(), ..Self::default() }
+        Self {
+            solder_machine: VERSION, name: name.into(), language: Language::default(), style: Style::default(), inputs: Vec::new(), outputs: Vec::new(), clock: CLOCK,
+            note: String::new(), start: String::new(), events: Vec::new(), includes: Vec::new(), variables: String::new(), begin: String::new(), any_at: None,
+            states: Vec::new(), transitions: Vec::new(),
+        }
     }
 
     pub fn from_text(text: &str) -> Result<Self, String> {
@@ -208,6 +261,20 @@ impl Machine {
         }
         let base = wish.trim_end_matches(|c: char| c.is_ascii_digit());
         (2..).map(|n| format!("{base}{n}")).find(|n| !taken(n)).unwrap_or_default()
+    }
+}
+
+impl Machine {
+    /// What stands on the line of a transition. A Mealy machine has its outputs there.
+    pub fn line(&self, t: &Transition) -> String {
+        let does = t.action.split_whitespace().collect::<Vec<_>>().join(" ");
+        if self.language != Language::SystemVerilog || self.style != Style::Mealy || does.is_empty() {
+            return t.label();
+        }
+        let does = does.trim_end_matches(';');
+        // The code beside the drawing has the rest.
+        let short: String = if does.chars().count() > 28 { does.chars().take(27).chain(['…']).collect() } else { does.into() };
+        format!("{} / {short}", t.label()).trim_start().into()
     }
 }
 

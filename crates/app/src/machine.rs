@@ -13,7 +13,7 @@ use solder_core::machine::check::{self, Finding};
 use solder_core::machine::draw::{self, Item, Point};
 use solder_core::machine::edit::Editor;
 use solder_core::machine::write::{Clock, write};
-use solder_core::machine::{ANY, Language, Machine, tidy_name};
+use solder_core::machine::{ANY, Language, Machine, Style, tidy_name};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -52,6 +52,9 @@ pub enum Field {
     After,
     Action,
     Includes,
+    Inputs,
+    Outputs,
+    Clock,
     Variables,
     Begin,
     NewEvent,
@@ -81,6 +84,8 @@ pub struct Mach {
     /// The code that is written, and whether it is the header that is shown.
     pub code: Entity<EditorState>,
     pub header: bool,
+    /// The language that the editors are for.
+    colours: Language,
     clock: Clock,
     file: String,
     refit: Cell<bool>,
@@ -92,6 +97,22 @@ pub struct Mach {
 }
 
 impl EventEmitter<Changed> for Mach {}
+
+/// An editor for code in the language of a machine.
+fn code_editor(language: Language, window: &mut Window, cx: &mut Context<EditorState>) -> EditorState {
+    let e = EditorState::new(window, cx);
+    if language != Language::SystemVerilog {
+        return e.language("cpp");
+    }
+    let mut e = e.language("systemverilog");
+    e.set_highlighter_factory(crate::colours::factory(), cx);
+    e
+}
+
+/// The pins or files in a line with commas.
+fn listed(text: &str) -> Vec<String> {
+    text.split(',').map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect()
+}
 
 pub fn bind_keys(modifier: &str, cx: &mut App) {
     const STAGE: Option<&str> = Some("Machine");
@@ -112,7 +133,8 @@ impl Mach {
     pub fn new(machine: Machine, file: String, clock: Clock, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // An editor colours what it has when it is first drawn, so it begins with the code.
         let text = write(&machine, &file, clock, false).source.1;
-        let code = cx.new(|cx| EditorState::new(window, cx).language("cpp").line_number(true).soft_wrap(false).default_value(text));
+        let language = machine.language;
+        let code = cx.new(|cx| code_editor(language, window, cx).line_number(true).soft_wrap(false).default_value(text));
         let mut this = Self {
             ed: Editor::new(machine),
             camera: Camera::default(),
@@ -127,6 +149,7 @@ impl Mach {
             fields: Vec::new(),
             code,
             header: false,
+            colours: language,
             clock,
             file,
             refit: Cell::new(true),
@@ -154,12 +177,16 @@ impl Mach {
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.findings = check::check(self.ed.machine());
         let made = write(self.ed.machine(), &self.file, self.clock, false);
-        let text = if self.header { made.header.1 } else { made.source.1 };
+        let text = if self.header && !made.header.0.is_empty() { made.header.1 } else { made.source.1 };
         crate::workspace::put_text(&self.code, &text, window, cx);
     }
 
     /// The machine changed other than through a field, so those are filled again.
     fn after(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Undo can bring the other language back.
+        if self.colours != self.ed.machine().language {
+            self.recolour(window, cx);
+        }
         self.build_form(window, cx);
         self.look(window, cx);
         cx.emit(Changed);
@@ -209,20 +236,33 @@ impl Mach {
 
     fn wanted(&self) -> Vec<(Field, bool, &'static str, String)> {
         let m = self.ed.machine();
+        let chip = m.language == Language::SystemVerilog;
+        let or = |code: &'static str, module: &'static str| if chip { module } else { code };
         match &self.form {
             Some(Item::State(name)) => m.state(name).map(|s| vec![
                 (Field::Name, false, "Opening", s.name.clone()),
-                (Field::Enter, true, "digitalWrite(LED, HIGH);", s.enter.clone()),
-                (Field::During, true, "blink();", s.during.clone()),
-                (Field::Exit, true, "digitalWrite(LED, LOW);", s.exit.clone()),
+                (Field::During, true, or("blink();", "led = 1;"), s.during.clone()),
+                (Field::Enter, true, or("digitalWrite(LED, HIGH);", "count <= count + 1;"), s.enter.clone()),
+                (Field::Exit, true, or("digitalWrite(LED, LOW);", "count <= 0;"), s.exit.clone()),
                 (Field::Note, false, "For people who read this", s.note.clone()),
             ]).unwrap_or_default(),
             Some(Item::Transition(ix)) => m.transitions.get(*ix).map(|t| vec![
-                (Field::When, false, "digitalRead(4) == LOW", t.when.clone()),
+                (Field::When, false, or("digitalRead(4) == LOW", "enable && level > 3"), t.when.clone()),
                 (Field::After, false, "1000", t.after.clone()),
-                (Field::Action, true, "count++;", t.action.clone()),
+                (Field::Action, true, or("count++;", "pulse = 1;"), t.action.clone()),
+                (Field::Note, false, "For people who read this", t.note.clone()),
             ]).unwrap_or_default(),
             Some(Item::Any) => Vec::new(),
+            None if chip => vec![
+                (Field::Name, false, "Door", m.name.clone()),
+                (Field::Note, false, "What it is for", m.note.clone()),
+                (Field::NewEvent, false, "Add an event, such as Button", String::new()),
+                (Field::Inputs, false, "enable, level[7:0]", m.inputs.join(", ")),
+                (Field::Outputs, false, "led, motor[1:0] = 0", m.outputs.join(", ")),
+                (Field::Clock, false, "1000", m.clock.to_string()),
+                (Field::Variables, true, "logic [7:0] count = 0;", m.variables.clone()),
+                (Field::Begin, true, "count <= 0;", m.begin.clone()),
+            ],
             None => vec![
                 (Field::Name, false, "Door", m.name.clone()),
                 (Field::NewEvent, false, "Add an event, such as Button", String::new()),
@@ -250,9 +290,10 @@ impl Mach {
             }
             return;
         }
+        let language = self.ed.machine().language;
         self.fields = wanted.into_iter().map(|(field, code, hint, text)| {
             if code {
-                let e = cx.new(|cx| EditorState::new(window, cx).language("cpp").line_number(false).soft_wrap(true)
+                let e = cx.new(|cx| code_editor(language, window, cx).line_number(false).soft_wrap(true)
                     .tab_size(TabSize { tab_size: 2, hard_tabs: false }).placeholder(hint).default_value(text));
                 let s = cx.subscribe_in(&e, window, move |this, e, event, window, cx| if let InputEvent::Change = event {
                     let text = e.read(cx).value().to_string();
@@ -319,12 +360,17 @@ impl Mach {
                 match field {
                     Field::When => t.when = text,
                     Field::After => t.after = text,
+                    Field::Note => t.note = text,
                     _ => t.action = text,
                 }
             })),
             _ => drop(self.ed.change(&about, |m| match field {
                 Field::Name => m.name = text.trim().into(),
-                Field::Includes => m.includes = text.split(',').map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect(),
+                Field::Includes => m.includes = listed(&text),
+                Field::Inputs => m.inputs = listed(&text),
+                Field::Outputs => m.outputs = listed(&text),
+                Field::Clock => m.clock = text.trim().parse().unwrap_or(0),
+                Field::Note => m.note = text,
                 Field::Begin => m.begin = text,
                 _ => m.variables = text,
             })),
@@ -584,7 +630,23 @@ impl Mach {
     }
 
     pub fn set_language(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
-        self.act(window, cx, |e| e.change("", |m| m.language = language));
+        self.ed.change("", |m| m.language = language);
+        self.recolour(window, cx);
+        self.after(window, cx);
+    }
+
+    pub fn set_style(&mut self, style: Style, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(window, cx, |e| e.change("", |m| m.style = style));
+    }
+
+    /// Editors for another language than the one that they were made for.
+    fn recolour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let language = self.ed.machine().language;
+        self.colours = language;
+        self.header = false;
+        self.fields.clear();
+        let text = write(self.ed.machine(), &self.file, self.clock, false).source.1;
+        self.code = cx.new(|cx| code_editor(language, window, cx).line_number(true).soft_wrap(false).default_value(text));
     }
 
     // ---- The camera ----

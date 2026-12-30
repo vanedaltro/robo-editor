@@ -225,7 +225,7 @@ enum Command {
     /// Check, simulate and convert analog circuits: schematics (.schem) and SPICE files
     #[command(subcommand)]
     Spice(spice::Command),
-    /// State machines (.fsm): make one, check it, write its C++ or C code, draw it
+    /// State machines (.fsm): make one, check it, write its code in C++, C or SystemVerilog, draw it
     #[command(subcommand)]
     Machine(machine::Command),
     /// Install PlatformIO into its own folder, ~/.platformio/penv

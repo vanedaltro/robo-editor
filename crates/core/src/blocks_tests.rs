@@ -426,3 +426,140 @@ fn fast_clocks_are_no_burden() {
         assert!(all.last().unwrap().0.alerts.is_empty(), "{:?}", all.last().unwrap().0.alerts);
     }
 }
+
+/// State machines that are chips.
+mod machines {
+    use super::*;
+    use crate::machine::{Machine, check, examples::EXAMPLES, write};
+
+    fn module(m: &Machine) -> String {
+        let found = check::check(m);
+        assert!(found.iter().all(|f| f.severity == check::Severity::Hint), "{found:?}");
+        write::write(m, "x.fsm", Default::default(), false).source.1
+    }
+
+    fn example(slug: &str) -> Machine {
+        EXAMPLES.iter().find(|e| e.slug == slug).unwrap().build()
+    }
+
+    #[test]
+    fn a_traffic_light_takes_its_time_and_hears_the_button() {
+        let mut m = example("traffic-chip");
+        // A tenth of the time, to be quick.
+        m.transitions.iter_mut().filter(|t| !t.after.is_empty()).for_each(|t| { t.after.pop(); });
+        let mut t = Bench::new();
+        let n = t.block("traffic_chip.sv", &module(&m));
+        t.wire((n, "clk"), (t.esp, "GPIO25"));
+        t.wire((n, "request"), (t.esp, "GPIO26"));
+        t.wire((n, "rst"), (t.esp, "GPIO27"));
+        let own = of(&t, n);
+        let mut r = t.start();
+        r.step(&[(0., 25, level(false)), (0., 26, level(false)), (0., 27, level(false))]);
+        r.run(0.02);
+        let lights = |f: &Frame| ["red", "yellow", "green"].map(|l| volts(f, n, own, l) > 1.6);
+        // How long each picture lasts, in ms, with a clock of 1 kHz.
+        let mut seen: Vec<([bool; 3], f64)> = Vec::new();
+        for (f, _) in r.clock(25, 1000., 1.9) {
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            match seen.last_mut() {
+                Some((l, ms)) if *l == lights(&f) => *ms += DT * 1e3,
+                _ => seen.push((lights(&f), DT * 1e3)),
+            }
+        }
+        let (red, both, green, yellow) = ([true, false, false], [true, true, false], [false, false, true], [false, true, false]);
+        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [red, both, green, yellow, red], "{seen:?}");
+        for ((_, ms), want) in seen.iter().zip([800., 100., 600., 200.]) {
+            assert!((ms - want).abs() <= 6., "{seen:?}");
+        }
+        // The button is heard at the next clock, and only when it is pressed anew.
+        r.step(&[(0., 26, level(true))]);
+        let f = r.clock(25, 1000., 0.03).pop().unwrap().0;
+        assert_eq!(lights(&f), both);
+        // And a reset leads back.
+        r.step(&[(0., 27, level(true))]);
+        let f = r.clock(25, 1000., 0.03).pop().unwrap().0;
+        assert_eq!(lights(&f), red);
+        r.step(&[(0., 27, level(false))]);
+        assert_eq!(lights(&r.clock(25, 1000., 0.1).pop().unwrap().0), red, "the button is still down");
+    }
+
+    #[test]
+    fn a_mealy_output_follows_before_the_clock() {
+        let mut t = Bench::new();
+        let n = t.block("encoder_chip.sv", &module(&example("encoder-chip")));
+        for (leg, pin) in [("clk", "GPIO25"), ("a", "GPIO26"), ("b", "GPIO27")] {
+            t.wire((n, leg), (t.esp, pin));
+        }
+        let own = of(&t, n);
+        let mut r = t.start();
+        r.step(&[(0., 25, level(false)), (0., 26, level(false)), (0., 27, level(false))]);
+        r.run(0.02);
+        let now = |f: &Frame| ["step", "forward"].map(|l| volts(f, n, own, l) > 1.6);
+        for (a, b, forward) in [(true, false, true), (true, true, true), (true, false, false), (false, false, false)] {
+            r.step(&[(0., 26, level(a)), (0., 27, level(b))]);
+            assert_eq!(now(&r.run(0.01)), [true, forward], "at once, for {a} {b}");
+            r.step(&[(0., 25, level(true))]);
+            assert_eq!(now(&r.run(0.01)), [false, false], "until the clock");
+            r.step(&[(0., 25, level(false))]);
+            r.run(0.01);
+        }
+    }
+
+    #[test]
+    fn variables_change_with_the_clock_also_before_the_first_state() {
+        let m = Machine::from_text(r#"
+solder_machine = 1
+name = "Gate"
+language = "SystemVerilog"
+start = "Shut"
+events = ["Button"]
+inputs = ["stop"]
+outputs = ["count[2:0] = visits[2:0]", "open"]
+variables = "logic [7:0] visits = 0;"
+begin = "visits <= 2;"
+[[state]]
+name = "Shut"
+[[state]]
+name = "Open"
+enter = "visits <= visits + 1;"
+during = "open = 1;"
+[[state]]
+name = "Broken"
+exit = "visits <= 0;"
+[[transition]]
+from = "Shut"
+to = "Open"
+event = "Button"
+when = "visits < 5"
+[[transition]]
+from = "Open"
+to = "Open"
+event = "Button"
+[[transition]]
+from = "*"
+to = "Broken"
+when = "stop"
+[[transition]]
+from = "Broken"
+to = "Shut"
+"#).unwrap();
+        let mut t = Bench::new();
+        let n = t.block("gate.sv", &module(&m));
+        for (leg, pin) in [("clk", "GPIO25"), ("button", "GPIO26"), ("stop", "GPIO27")] {
+            t.wire((n, leg), (t.esp, pin));
+        }
+        let own = of(&t, n);
+        let mut r = t.start();
+        r.step(&[(0., 25, level(false)), (0., 26, level(false)), (0., 27, level(false))]);
+        let now = |f: &Frame| (["count[2]", "count[1]", "count[0]"].iter().fold(0, |n, l| 2 * n + u8::from(volts(f, n_(own, f), own, l) > 1.6)), volts(f, n_(own, f), own, "open") > 1.6);
+        fn n_(_: Own, f: &Frame) -> u32 { *f.own.keys().next().unwrap() }
+        assert_eq!(now(&r.clock(25, 1000., 0.02).pop().unwrap().0), (2, false), "begin ran without a reset");
+        for (pin, want) in [(26, (3, true)), (26, (4, true)), (27, (0, false))] {
+            r.step(&[(0., pin, level(true))]);
+            r.clock(25, 1000., 0.01);
+            r.step(&[(0., pin, level(false))]);
+            assert_eq!(now(&r.clock(25, 1000., 0.01).pop().unwrap().0), want);
+        }
+        assert_eq!(own.dials.len(), 0, "no times, so no CLOCK_HZ");
+    }
+}

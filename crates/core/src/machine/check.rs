@@ -1,7 +1,7 @@
 //! What is wrong with a machine, before a compiler has to say it.
 
 use super::write::{constant, file_name};
-use super::{ANY, Language, MOST_EVENTS, Machine};
+use super::{ANY, Language, MOST_EVENTS, Machine, verilog};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,6 +60,11 @@ pub fn bad_name(name: &str) -> Option<String> {
     (name.starts_with("__") || name.trim_matches('_').is_empty()).then(|| "Names like this belong to the compiler. Choose another one.".into())
 }
 
+/// The same for the language of this machine.
+pub fn name_error(m: &Machine, name: &str) -> Option<String> {
+    if m.language == Language::SystemVerilog { verilog::bad_name(name) } else { bad_name(name) }
+}
+
 /// A bracket or quote that is not closed would swallow the code that follows.
 pub fn unbalanced(code: &str) -> Option<String> {
     let mut open: Vec<char> = Vec::new();
@@ -104,7 +109,17 @@ pub fn check(m: &Machine) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut add = |severity, about: About, message: String| out.push(Finding { severity, about, message });
     let (error, warning, hint) = (Severity::Error, Severity::Warning, Severity::Hint);
-    if let Some(why) = bad_name(&m.name).or_else(|| TAKEN.contains(&m.name.as_str()).then(|| format!("{} is already the name of something else in Arduino programs. Choose another one.", m.name))) {
+    let circuit = m.language == Language::SystemVerilog;
+    // There a single ' is part of a number, such as 8'd5.
+    let unbalanced = |code: &str| if circuit { unbalanced(&code.replace('\'', " ")) } else { unbalanced(code) };
+    if circuit {
+        if let Some(why) = bad_name(&m.name).filter(|_| file_name(m) == "machine" && m.name != "Machine").or_else(|| verilog::bad_name(&file_name(m))) {
+            add(error, About::Machine, format!("The machine: {why}"));
+        }
+        if !(1..=1_000_000_000).contains(&m.clock) {
+            add(error, About::Machine, "The clock has 1 to 1000000000 beats in a second.".into());
+        }
+    } else if let Some(why) = bad_name(&m.name).or_else(|| TAKEN.contains(&m.name.as_str()).then(|| format!("{} is already the name of something else in Arduino programs. Choose another one.", m.name))) {
         add(error, About::Machine, format!("The machine: {why}"));
     } else if matches!(file_name(m).as_str(), "arduino" | "main" | "sketch") {
         add(error, About::Machine, format!("The file {}.h would clash with one of the project. Choose another name for the machine.", file_name(m)));
@@ -125,7 +140,7 @@ pub fn check(m: &Machine) -> Vec<Finding> {
     let mut twice = |name: &str, constant: String| constants.insert(constant, name.into());
     for s in &m.states {
         let about = About::State(s.name.clone());
-        if let Some(why) = bad_name(&s.name) {
+        if let Some(why) = name_error(m, &s.name) {
             add(error, about.clone(), format!("State {}: {why}", s.name));
         }
         if let Some(other) = twice(&s.name, if c { constant(&s.name) } else { s.name.clone() }) {
@@ -138,7 +153,7 @@ pub fn check(m: &Machine) -> Vec<Finding> {
         }
     }
     for e in &m.events {
-        if let Some(why) = bad_name(e) {
+        if let Some(why) = if circuit { None } else { bad_name(e) } {
             add(error, About::Machine, format!("Event {e}: {why}"));
         }
         let name = if c { format!("EVENT_{}", constant(e)) } else { format!("event {e}") };
@@ -155,7 +170,7 @@ pub fn check(m: &Machine) -> Vec<Finding> {
     if let Some(why) = unbalanced(&m.variables) {
         add(error, About::Machine, format!("The variables: {why}"));
     }
-    for i in m.includes.iter().filter(|i| i.trim().is_empty() || i.contains(['\n', '\r', ';'])) {
+    for i in m.includes.iter().filter(|_| !circuit).filter(|i| i.trim().is_empty() || i.contains(['\n', '\r', ';'])) {
         add(error, About::Machine, format!("{i} is not the name of a header file."));
     }
     let mut always: HashSet<&str> = HashSet::new();
@@ -218,6 +233,13 @@ pub fn check(m: &Machine) -> Vec<Finding> {
             add(warning, About::State(s.name.clone()), format!("Nothing leads to {}.", s.name));
         } else if m.states.len() > 1 && !anywhere && !m.transitions.iter().any(|t| t.from == s.name && t.to != s.name) {
             add(hint, About::State(s.name.clone()), format!("Nothing leads out of {}. That is fine for a last state.", s.name));
+        }
+    }
+    if circuit {
+        out.extend(verilog::check(m).into_iter().map(|(severity, about, message)| Finding { severity, about, message }));
+        // The simulator has the last word on the rest.
+        if is_sound(&out) && let Some(why) = verilog::trouble(m) {
+            out.push(Finding { severity: warning, about: About::Machine, message: why });
         }
     }
     out.sort_by_key(|f| f.severity);
