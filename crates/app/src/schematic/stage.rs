@@ -69,6 +69,8 @@ pub enum Act {
     Edit(Spot),
     /// Open the sheet of a part.
     Enter(u32),
+    /// Open the file with the code of a part.
+    Source(String),
     /// Tell the user.
     Say(String),
     /// Plot what is here.
@@ -447,6 +449,9 @@ impl Stage {
                     self.ed.selection = [id].into();
                     if self.ed.sheet().part(id).is_some_and(|p| p.symbol.starts_with("sheet:")) {
                         return Act::Enter(id);
+                    }
+                    if let Some(file) = self.ed.file_of(id) {
+                        return Act::Source(file.into());
                     }
                     self.spot(id, Words::Value).or_else(|| self.spot(id, Words::Name)).map_or(Act::None, Act::Edit)
                 }

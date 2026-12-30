@@ -171,6 +171,15 @@ impl Editor {
         Ok(ids)
     }
 
+    /// The file with the module or subcircuit that a part stands for, seen from the folder of
+    /// the schematic.
+    pub fn file_of(&self, part: u32) -> Option<&str> {
+        let symbol = &self.sheet().part(part)?.symbol;
+        let id = symbol.strip_prefix(super::symbols::BUSES).map_or(symbol.clone(), |name| format!("va:{name}"));
+        let found = self.schematic.symbols.iter().find(|s| s.id().eq_ignore_ascii_case(&id))?;
+        Some(found.file.as_str()).filter(|f| !f.is_empty())
+    }
+
     /// A part to show at the cursor before it is placed.
     pub fn new_part(&self, symbol: &str) -> Option<Part> {
         Some(edit::new_part(&self.schematic, self.library.get(symbol)?, pt(0, 0)))

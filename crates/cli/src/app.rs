@@ -210,6 +210,8 @@ pub enum Prompt {
     /// The file for the points of the curves.
     ExportCurves,
     NewSheet,
+    /// The name and pins of a new block in this language.
+    NewBlock(solder_core::syntax::Language),
     /// Numbers of what is chosen in the world.
     World,
 }
@@ -930,6 +932,8 @@ impl App {
             actions::NEW_SCHEMATIC => self.choose_schematic(session)?,
             actions::IMPORT_SCHEMATIC => self.import_schematic(session)?,
             actions::NEXT_PIN | actions::LAST_PIN => self.schematic_action(action),
+            actions::NEW_BLOCK if self.view == View::Schematic => self.choose_block(session)?,
+            actions::NEW_BLOCK => self.say("Open a schematic first: Alt+C.", Tone::Hint),
             actions::PART_FILE if self.view == View::Schematic => self.choose_part_file(session)?,
             actions::PART_FILE => self.say("Open a schematic first: Alt+C.", Tone::Hint),
             actions::BESIDE if self.view == View::Schematic => self.switch_beside(),
@@ -1163,6 +1167,15 @@ impl App {
                             } else {
                                 let why = self.status.take();
                                 self.ask(if export { Prompt::ExportCurves } else { Prompt::AddCurve }, session)?;
+                                self.status = why;
+                            }
+                        }
+                        Some(Prompt::NewBlock(language)) => {
+                            if self.add_block(language, &text) {
+                                self.focus_editor(session)?;
+                            } else {
+                                let why = self.status.take();
+                                self.ask(Prompt::NewBlock(language), session)?;
                                 self.status = why;
                             }
                         }

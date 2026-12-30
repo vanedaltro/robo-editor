@@ -16,21 +16,25 @@ pub mod waves;
 use crate::bench;
 use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable as _, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, Subscription, Window, actions,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, Subscription, WeakEntity, Window, actions,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme as _, WindowExt as _};
 use code::Code;
 use simulate::Sim;
 use plotting::Plots;
 use quick::{Choice, Thing, choices};
 use solder_core::clock::Instant;
 use solder_core::pins::Severity;
+use solder_core::schematic::block::{self, Block};
 use solder_core::schematic::check::Finding;
 use solder_core::schematic::edit::{Align, Hit, Ids};
 use solder_core::schematic::netlist::Target;
 use solder_core::schematic::symbols::FieldKind;
 use solder_core::schematic::{Editor, Schematic};
 use solder_core::spice::value;
+use solder_core::syntax::Language;
 use stage::{Act, Spot, Stage, Tool, Words};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -51,6 +55,10 @@ pub enum Happened {
     Breadboard,
     /// The user switched on or off that this runs with the program.
     Beside,
+    /// A file of the project is new.
+    Made,
+    /// The user wants to see this file, seen from the folder of the schematic.
+    Source(String),
 }
 
 /// The line for adding parts by typing.
@@ -119,6 +127,34 @@ pub struct Schem {
 }
 
 impl EventEmitter<Happened> for Schem {}
+
+/// Asks for the name and the pins of a new module.
+pub fn ask_block(schem: WeakEntity<Schem>, language: Language, window: &mut Window, cx: &mut App) {
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(block::example(language)));
+    let first = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first.replace(false) {
+            input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        let (schem, value) = (schem.clone(), input.clone());
+        use gpui::{ParentElement as _, Styled as _};
+        let hint = format!("Name(inputs) -> outputs, such as {}. Press Enter to make it", block::example(language));
+        dialog
+            .title(format!("New block in {}", block::title(language)))
+            .child(Input::new(&input))
+            .child(gpui::div().pt_2().text_sm().text_color(cx.theme().muted_foreground).child(hint))
+            .on_ok(move |_, window, cx| {
+                let line = value.read(cx).value().to_string();
+                match schem.update(cx, |s, cx| s.new_block(language, &line, window, cx)) {
+                    Ok(Err(why)) => {
+                        window.push_notification(Notification::warning(why), cx);
+                        false
+                    }
+                    _ => true,
+                }
+            })
+    });
+}
 
 pub fn is_file(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(solder_core::schematic::EXTENSION))
@@ -238,6 +274,7 @@ impl Schem {
             Act::Enter(part) => {
                 self.act(window, cx, |s| s.enter(part));
             }
+            Act::Source(file) => cx.emit(Happened::Source(file)),
             Act::Say(text) => self.said = Some(text.into()),
             Act::Plot { hit, against } => self.plot(hit, against, cx),
         }
@@ -491,6 +528,15 @@ impl Schem {
             Err(e) => self.said = Some(e.into()),
         }
         cx.notify();
+    }
+
+    /// Writes a new module, and hangs it at the pointer. An error says what is wrong with the line.
+    pub fn new_block(&mut self, language: Language, line: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let file = Block::read(line, language)?.create(self.sim.folder(), language)?;
+        self.add_file(&file, window, cx);
+        self.said = Some(format!("Click to place it. A double click on it then opens {file}").into());
+        cx.emit(Happened::Made);
+        Ok(())
     }
 
     // ---- Quick add ----

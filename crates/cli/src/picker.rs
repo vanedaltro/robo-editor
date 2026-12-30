@@ -1,7 +1,7 @@
 //! A list to choose from by typing some of a name. All commands, files, ports,
 //! boards, templates and search results use this one popup.
 
-use crate::app::{App, Tone};
+use crate::app::{App, Prompt, Tone};
 use crate::canvas::queue;
 use crate::view::{self, COPPER, DIM, SILK};
 use crate::{actions, projects, search};
@@ -40,6 +40,8 @@ pub enum Pick {
     Simulator(&'static str),
     /// A file with parts, seen from the schematic.
     PartFile(String),
+    /// The language of a new block.
+    Block(solder_core::syntax::Language),
     /// A mistake in the open schematic.
     Finding(usize),
     /// A voltage or current, to put on the curves or take off.
@@ -260,6 +262,7 @@ impl App {
                 self.add_analysis(line);
                 Ok(())
             }
+            Pick::Block(language) => self.ask(Prompt::NewBlock(language), session),
             Pick::PartFile(file) => {
                 self.add_part_file(&file);
                 Ok(())

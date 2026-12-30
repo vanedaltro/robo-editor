@@ -955,6 +955,16 @@ solder-cli spice kicad filter.schem           # a folder with the same for KiCad
 
 A module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the circuit, beside resistors and transistors. Put its file into the folder of the schematic or a folder inside it. Then choose the file under **Part from a file**, at the end of the list of parts, or in the terminal with Ctrl+P and "part from a Verilog". The first module hangs at the pointer, and a click places it. Its outputs are on the right. A vector has a pin for each bit, or [one for the whole vector](#buses).
 
+**To begin with a new one,** choose **New block** there and a language, or "new block" in the terminal. Then describe it in one line: the name, the inputs, and the outputs after an arrow.
+
+| Language | For example | What it does at first |
+| --- | --- | --- |
+| Verilog, SystemVerilog | `counter(clk) -> q[3:0]` | Counts with a clock called `clk`, `clock` or `ck`. Without one, an output is high while all inputs are |
+| Verilog-A | `amp(in) -> out` | Each output follows the first input, times `gain` |
+| Verilog-AMS | `compare(in) -> high` | Each output is high while the first voltage is above `level` |
+
+Solder writes the file beside the schematic, never over another one, and the block hangs at the pointer. Wire it, and it simulates. Double-click a block to open its code, or press `i` in the terminal.
+
 - **Voltages.** The outputs of a digital module give 5 V. For 3.3 V, as on an ESP32, set `vhigh` in the settings of the part. Its inputs switch in the middle.
 - **After a change** of the file, only simulate again. If its ports changed, choose the file again.
 - **Text** of `$display` is under **Log** beside the curves, and `solder-cli spice run --log` prints it.
@@ -1059,7 +1069,7 @@ Open a `.schem` file in `solder-cli`, or choose **New schematic** from the comma
 | `u`, `U` | Undo, redo |
 | `+` `-` `0` | Nearer, further, show all |
 | `g` | Go to a part or net by name |
-| `i`, `o` | Into the sheet of a part, and out |
+| `i`, `o` | Into the sheet of a part or the code of a block, and out of a sheet |
 | `f`, `F` | Next mistake, list of mistakes. They are marked in the drawing, with the reason in the line below |
 | `A`, F5 | Choose what to simulate; simulate, or stop |
 | `V` | Voltages at rest, with currents, or none |

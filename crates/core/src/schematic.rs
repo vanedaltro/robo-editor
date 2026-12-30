@@ -11,6 +11,7 @@
 
 pub mod apply;
 pub mod bench;
+pub mod block;
 pub mod build;
 pub mod check;
 pub mod draw;
