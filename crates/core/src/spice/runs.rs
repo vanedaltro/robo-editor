@@ -36,7 +36,7 @@ pub(super) struct Prepared {
 }
 
 pub(super) fn prepare(job: &Job) -> Prepared {
-    let mut deck = deck::prepare(&job.text, &job.folder, job.trust);
+    let mut deck = deck::prepare_with(&job.text, &job.folder, job.trust, &job.inside);
     let mut results = Results { problems: std::mem::take(&mut deck.problems), ..Results::default() };
     let analyses: Vec<(Analysis, Option<usize>)> =
         if job.analyses.is_empty() { deck.analyses.clone() } else { job.analyses.iter().map(|a| (a.clone(), deck.analyses.iter().find(|(b, _)| a == b).and_then(|b| b.1))).collect() };

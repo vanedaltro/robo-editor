@@ -67,7 +67,12 @@ const PROGRAMS: &[&str] = &["d_process", "d_cosim"];
 const FILES: &[&str] = &["filesource", "d_source", "d_state", "table2d", "table3d", "file_source"];
 
 pub fn prepare(text: &str, folder: &Path, trust: Trust) -> Deck {
-    let mut reader = Reader { root: disk::canonicalize(folder).unwrap_or_else(|_| folder.into()), trust, left: MOST_BYTES, deck: Deck::default() };
+    prepare_with(text, folder, trust, &[])
+}
+
+/// With files that are not on the disk, by their place under the folder.
+pub(super) fn prepare_with(text: &str, folder: &Path, trust: Trust, inside: &[(PathBuf, String)]) -> Deck {
+    let mut reader = Reader { root: disk::canonicalize(folder).unwrap_or_else(|_| folder.into()), trust, inside, left: MOST_BYTES, deck: Deck::default() };
     let cards = parse::cards(text, true);
     reader.deck.title = cards.first().filter(|c| c.kind == CardKind::Title).map(|c| c.text.trim_start_matches(['*', ' ']).to_string()).unwrap_or_default();
     let base = reader.root.clone();
@@ -75,14 +80,15 @@ pub fn prepare(text: &str, folder: &Path, trust: Trust) -> Deck {
     reader.deck
 }
 
-struct Reader {
+struct Reader<'a> {
     root: PathBuf,
     trust: Trust,
+    inside: &'a [(PathBuf, String)],
     left: u64,
     deck: Deck,
 }
 
-impl Reader {
+impl Reader<'_> {
     /// `from` is the including line and the file, for the cards of an included file.
     fn read(&mut self, cards: &[Card], base: &Path, from: Option<(Option<usize>, &Path)>, depth: usize) {
         let mut told = false;
@@ -161,6 +167,9 @@ impl Reader {
             Some(home) => home,
             None => base.join(name),
         };
+        if self.inside.iter().any(|f| self.root.join(&f.0) == path) {
+            return Some(path);
+        }
         let Ok(full) = disk::canonicalize(&path) else {
             self.problem(Problem { name: Some(name.into()), ..Problem::error(format!("There is no file {name}. Its place counts from {}", base.display())).at(line) });
             return None;

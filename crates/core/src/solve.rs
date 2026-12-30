@@ -2,6 +2,7 @@
 //! the slower physics of motors on top of it.
 
 use crate::analog::{Analog, Piece};
+use crate::blocks::{self, Blocks, Placed};
 use crate::board::{Board, Led};
 use crate::check::{Pads, pads};
 use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
@@ -13,6 +14,7 @@ use crate::lcd;
 use crate::logic::Logic;
 use crate::own::{self, Formula, Own, Shown, What};
 use crate::power::{self, Feed, Sleep};
+use crate::spice::live::Source;
 use crate::stepper::{Motor, Rotor, coils};
 use crate::world::place::Sense;
 use std::collections::{BTreeMap, HashMap};
@@ -71,6 +73,37 @@ impl System {
         self.at(b, c, -gm);
         self.at(b, d, gm);
     }
+    /// The volts at each of these nodes for one ampere into it, with one elimination for all.
+    fn answers(&mut self, nodes: &[usize]) -> Option<Vec<f64>> {
+        let (n, m) = (self.n, nodes.len());
+        // The right sides, a row for each row of the matrix.
+        let mut right = vec![0.; n * m];
+        nodes.iter().enumerate().for_each(|(k, node)| right[node * m + k] = 1.);
+        for k in 0..n {
+            let p = (k..n).max_by(|a, b| self.g[a * n + k].abs().total_cmp(&self.g[b * n + k].abs()))?;
+            if self.g[p * n + k].abs() < 1e-18 {
+                return None;
+            }
+            if p != k {
+                (k..n).for_each(|c| self.g.swap(k * n + c, p * n + c));
+                (0..m).for_each(|c| right.swap(k * m + c, p * m + c));
+            }
+            for r in k + 1..n {
+                let f = self.g[r * n + k] / self.g[k * n + k];
+                if f != 0. {
+                    (k..n).for_each(|c| self.g[r * n + c] -= f * self.g[k * n + c]);
+                    (0..m).for_each(|c| right[r * m + c] -= f * right[k * m + c]);
+                }
+            }
+        }
+        for k in (0..n).rev() {
+            for c in 0..m {
+                let s: f64 = (k + 1..n).map(|j| self.g[k * n + j] * right[j * m + c]).sum();
+                right[k * m + c] = (right[k * m + c] - s) / self.g[k * n + k];
+            }
+        }
+        Some(nodes.iter().enumerate().map(|(k, node)| right[node * m + k]).collect())
+    }
     /// Gaussian elimination with partial pivoting. Leaves the answer in `i`.
     fn solve(&mut self) -> bool {
         let n = self.n;
@@ -124,6 +157,16 @@ enum El {
     Regulator(usize, usize, usize, f64, f64, f64),
     /// out, plus, minus, ground, where its current comes from, gain, ohms
     Amp(usize, usize, usize, usize, usize, f64, f64),
+}
+
+/// Adds more ends to those of the pieces of a step.
+fn join(ends: &mut Vec<f64>, more: Vec<f64>, dt: f64) {
+    if more.is_empty() {
+        return;
+    }
+    ends.extend(more.into_iter().filter(|t| *t > 1e-9 && *t < dt - 1e-9).chain([dt]));
+    ends.sort_by(f64::total_cmp);
+    ends.dedup_by(|a, b| *a - *b < 1e-9);
 }
 
 fn volt(v: &[f64], n: usize) -> f64 {
@@ -230,6 +273,19 @@ pub(crate) fn coil_order(out: [usize; 4], ends: [usize; 4]) -> Option<f64> {
     (a != b && ends[0] != ends[1] && ends[2] != ends[3]).then(|| if a == 0 { x * y } else { -x * y })
 }
 
+/// The ohms that each of these nodes has to ground, all else included, for small changes around
+/// these voltages. None if the circuit cannot be solved.
+fn slopes(els: &[El], n: usize, v: &[f64], nodes: &[usize]) -> Option<Vec<f64>> {
+    let mut sys = System::new(n);
+    let mut mem = vec![[0.; 2]; els.len()];
+    for _ in 0..60 {
+        if !stamp(&mut sys, els, v, &mut mem) {
+            break;
+        }
+    }
+    sys.answers(nodes)
+}
+
 struct Solution {
     v: Vec<f64>,
     settled: bool,
@@ -240,6 +296,91 @@ fn linear(els: &[El]) -> bool {
     els.iter().all(|e| matches!(e, El::Resistor(..) | El::Supply(..) | El::Amp(..)))
 }
 
+/// Writes the circuit into the system as it is around these voltages. `mem` has the junction and
+/// gate voltages of the last round. Returns whether a device was held back.
+fn stamp(sys: &mut System, els: &[El], v: &[f64], mem: &mut [[f64; 2]]) -> bool {
+    sys.clear();
+    // While a device is held back, small voltage changes do not mean the end.
+    let mut held = false;
+    let mut hold = |wanted: f64, used: f64| held |= (wanted - used).abs() > 1e-4;
+    for (el, mem) in els.iter().zip(mem) {
+        match *el {
+            El::Resistor(a, b, r) => sys.conductance(a, b, 1. / r),
+            El::Supply(p, m, volts, r) => sys.supply(p, m, volts, r),
+            El::Junction(a, k, is, ne) => {
+                let wanted = volt(v, a) - volt(v, k);
+                let vd = limit(wanted, mem[0], ne * VT);
+                hold(wanted, vd);
+                mem[0] = vd;
+                let (i, g) = junction(vd, is, ne * VT);
+                sys.conductance(a, k, g);
+                sys.current(a, k, i - g * vd);
+            }
+            El::Bjt(c, b, e, beta, s) => {
+                let is = 1e-14;
+                let (wbe, wbc) = (s * (volt(v, b) - volt(v, e)), s * (volt(v, b) - volt(v, c)));
+                let (be, bc) = (limit(wbe, mem[0], VT), limit(wbc, mem[1], VT));
+                hold(wbe, be);
+                hold(wbc, bc);
+                *mem = [be, bc];
+                let (ie, ge) = junction(be, is, VT);
+                let (ic, gc) = junction(bc, is, VT);
+                // Base current through the two junctions, reverse beta 2.
+                for (n, vj, i, g, div) in [(e, be, ie, ge, beta), (c, bc, ic, gc, 2.)] {
+                    sys.conductance(b, n, g / div);
+                    sys.current(b, n, s * (i - g * vj) / div);
+                }
+                sys.transfer(c, e, b, e, ge);
+                sys.transfer(c, e, b, c, -gc);
+                sys.current(c, e, s * ((ie - ic) - ge * be + gc * bc));
+            }
+            El::Fet(d, g, src, vth, k, s) => {
+                // The channel conducts both ways; the lower end acts as the source.
+                let (d, src) = if s * (volt(v, d) - volt(v, src)) < 0. { (src, d) } else { (d, src) };
+                let wanted = s * (volt(v, g) - volt(v, src));
+                let gs = mem[0] + (wanted - mem[0]).clamp(-1.5, 1.5);
+                hold(wanted, gs);
+                let ds = s * (volt(v, d) - volt(v, src));
+                mem[0] = gs;
+                let (i, gm, gds) = channel(gs, ds, vth, k);
+                sys.conductance(d, src, gds);
+                sys.transfer(d, src, g, src, gm);
+                sys.current(d, src, s * (i - gm * gs - gds * ds));
+            }
+            El::Regulator(input, gnd, out, volts, drop, most) => {
+                let (wanted, starved) = shortfall(v, [input, gnd, out], volts, drop);
+                // Between off and full current is a narrow range. Going half way to its other
+                // end lands inside it, and from there the next round is exact.
+                let full = most * REGULATOR_OHMS;
+                let inside = (0. ..full).contains(&wanted);
+                let wanted = wanted.clamp(-0.1 * full, 1.1 * full);
+                let used = if inside { wanted } else { (mem[0] + wanted) / 2. };
+                hold(wanted, used);
+                mem[0] = used;
+                let i = used / REGULATOR_OHMS;
+                let (i, g) = if i <= 0. { (0., 1e-9) } else if i >= most { (most, 1e-6) } else { (i, 1. / REGULATOR_OHMS) };
+                if starved {
+                    sys.conductance(input, out, g);
+                    sys.current(input, out, i - g * (used + drop));
+                } else {
+                    sys.transfer(input, out, gnd, out, g);
+                    sys.current(input, out, i - g * (used - volts));
+                }
+            }
+            El::Amp(out, plus, minus, gnd, from, gain, ohms) => {
+                sys.transfer(from, out, gnd, out, 1. / ohms);
+                sys.transfer(from, out, plus, minus, gain / ohms);
+            }
+            El::Bridge(out, vm, gnd, inputs, logic) => {
+                let (high, low) = half_bridge(v, inputs, logic, gnd);
+                sys.conductance(out, vm, if high { 4. } else { 1e-7 });
+                sys.conductance(out, gnd, if low { 4. } else { 1e-7 });
+            }
+        }
+    }
+    held
+}
+
 fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
     let linear = linear(els);
     let mut sys = System::new(n);
@@ -248,85 +389,7 @@ fn newton(els: &[El], n: usize, guess: &[f64]) -> Solution {
     // Remembered junction or gate voltages, up to two per element.
     let mut mem: Vec<[f64; 2]> = vec![[0.; 2]; els.len()];
     for round in 0..150 {
-        sys.clear();
-        // While a device is held back, small voltage changes do not mean the end.
-        let mut held = false;
-        let mut hold = |wanted: f64, used: f64| held |= (wanted - used).abs() > 1e-4;
-        for (el, mem) in els.iter().zip(&mut mem) {
-            match *el {
-                El::Resistor(a, b, r) => sys.conductance(a, b, 1. / r),
-                El::Supply(p, m, volts, r) => sys.supply(p, m, volts, r),
-                El::Junction(a, k, is, ne) => {
-                    let wanted = volt(&v, a) - volt(&v, k);
-                    let vd = limit(wanted, mem[0], ne * VT);
-                    hold(wanted, vd);
-                    mem[0] = vd;
-                    let (i, g) = junction(vd, is, ne * VT);
-                    sys.conductance(a, k, g);
-                    sys.current(a, k, i - g * vd);
-                }
-                El::Bjt(c, b, e, beta, s) => {
-                    let is = 1e-14;
-                    let (wbe, wbc) = (s * (volt(&v, b) - volt(&v, e)), s * (volt(&v, b) - volt(&v, c)));
-                    let (be, bc) = (limit(wbe, mem[0], VT), limit(wbc, mem[1], VT));
-                    hold(wbe, be);
-                    hold(wbc, bc);
-                    *mem = [be, bc];
-                    let (ie, ge) = junction(be, is, VT);
-                    let (ic, gc) = junction(bc, is, VT);
-                    // Base current through the two junctions, reverse beta 2.
-                    for (n, vj, i, g, div) in [(e, be, ie, ge, beta), (c, bc, ic, gc, 2.)] {
-                        sys.conductance(b, n, g / div);
-                        sys.current(b, n, s * (i - g * vj) / div);
-                    }
-                    sys.transfer(c, e, b, e, ge);
-                    sys.transfer(c, e, b, c, -gc);
-                    sys.current(c, e, s * ((ie - ic) - ge * be + gc * bc));
-                }
-                El::Fet(d, g, src, vth, k, s) => {
-                    // The channel conducts both ways; the lower end acts as the source.
-                    let (d, src) = if s * (volt(&v, d) - volt(&v, src)) < 0. { (src, d) } else { (d, src) };
-                    let wanted = s * (volt(&v, g) - volt(&v, src));
-                    let gs = mem[0] + (wanted - mem[0]).clamp(-1.5, 1.5);
-                    hold(wanted, gs);
-                    let ds = s * (volt(&v, d) - volt(&v, src));
-                    mem[0] = gs;
-                    let (i, gm, gds) = channel(gs, ds, vth, k);
-                    sys.conductance(d, src, gds);
-                    sys.transfer(d, src, g, src, gm);
-                    sys.current(d, src, s * (i - gm * gs - gds * ds));
-                }
-                El::Regulator(input, gnd, out, volts, drop, most) => {
-                    let (wanted, starved) = shortfall(&v, [input, gnd, out], volts, drop);
-                    // Between off and full current is a narrow range. Going half way to its other
-                    // end lands inside it, and from there the next round is exact.
-                    let full = most * REGULATOR_OHMS;
-                    let inside = (0. ..full).contains(&wanted);
-                    let wanted = wanted.clamp(-0.1 * full, 1.1 * full);
-                    let used = if inside { wanted } else { (mem[0] + wanted) / 2. };
-                    hold(wanted, used);
-                    mem[0] = used;
-                    let i = used / REGULATOR_OHMS;
-                    let (i, g) = if i <= 0. { (0., 1e-9) } else if i >= most { (most, 1e-6) } else { (i, 1. / REGULATOR_OHMS) };
-                    if starved {
-                        sys.conductance(input, out, g);
-                        sys.current(input, out, i - g * (used + drop));
-                    } else {
-                        sys.transfer(input, out, gnd, out, g);
-                        sys.current(input, out, i - g * (used - volts));
-                    }
-                }
-                El::Amp(out, plus, minus, gnd, from, gain, ohms) => {
-                    sys.transfer(from, out, gnd, out, 1. / ohms);
-                    sys.transfer(from, out, plus, minus, gain / ohms);
-                }
-                El::Bridge(out, vm, gnd, inputs, logic) => {
-                    let (high, low) = half_bridge(&v, inputs, logic, gnd);
-                    sys.conductance(out, vm, if high { 4. } else { 1e-7 });
-                    sys.conductance(out, gnd, if low { 4. } else { 1e-7 });
-                }
-            }
-        }
+        let held = stamp(&mut sys, els, &v, &mut mem);
         if !sys.solve() {
             return Solution { v, settled: false };
         }
@@ -353,8 +416,11 @@ impl Engine for World {
     fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
         World::step(self, pins, dt)
     }
+    fn pace(&self) -> std::time::Duration {
+        if self.blocks.is_empty() { crate::sim::TICK } else { crate::spice::pace::PACE }
+    }
     fn listens(&self) -> crate::board::PinSet {
-        self.steppers.iter().flat_map(|s| s.pins()).chain(self.texts.iter().flat_map(|t| t.pins.into_iter().flatten().filter(|g| *g < crate::board::PINS)))
+        self.reaching | self.steppers.iter().flat_map(|s| s.pins()).chain(self.texts.iter().flat_map(|t| t.pins.into_iter().flatten().filter(|g| *g < crate::board::PINS)))
             .fold(self.logic.listens(), |m, g| m | 1 << g)
     }
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
@@ -377,7 +443,7 @@ impl Engine for World {
         self.sleep = sleep;
     }
     fn rest(&mut self, seconds: f64) -> bool {
-        if self.states.values().any(|s| s.rpm.abs() > 0.5) || self.circuit.parts.iter().any(|p| p.kind == Kind::Generator) {
+        if self.states.values().any(|s| s.rpm.abs() > 0.5) || self.circuit.parts.iter().any(|p| p.kind == Kind::Generator) || !self.blocks.is_empty() {
             return false;
         }
         if self.coils.values().any(|a| a.abs() > 1e-6) || !self.analog.is_empty() && self.circuit.parts.iter().any(|p| p.kind == Kind::Capacitor) {
@@ -507,6 +573,10 @@ pub struct World {
     fine: Option<(HashMap<(u32, usize), f64>, HashMap<u32, f64>, HashMap<u32, f64>)>,
     logic: Logic,
     analog: Analog,
+    blocks: Blocks,
+    /// The pins as the sketch told last, for the blocks, and those that reach one.
+    told: BTreeMap<u8, Pin>,
+    reaching: crate::board::PinSet,
     /// As `trace` left them.
     traced_analog: Option<Analog>,
     stride: Stride,
@@ -628,6 +698,9 @@ impl World {
             fine: None,
             logic: Logic::default(),
             analog: Analog::default(),
+            blocks: Blocks::default(),
+            told: BTreeMap::new(),
+            reaching: 0,
             traced_analog: None,
             stride: Stride::default(),
             recorded: None,
@@ -730,6 +803,7 @@ impl World {
         self.analog.wire(chips);
         (self.traced_analog, self.recorded, self.stride) = (None, None, Stride::default());
         self.wire_texts();
+        self.wire_blocks();
     }
 
     fn wire_texts(&mut self) {
@@ -767,8 +841,113 @@ impl World {
         self.drivers.retain(|id, _| self.circuit.part(*id).is_some());
     }
 
+    /// Finds the blocks, and the pins from which something can reach them.
+    fn wire_blocks(&mut self) {
+        let blocks = self.circuit.parts.iter().filter_map(|p| {
+            let Kind::Own(own) = p.kind else { return None };
+            Placed::new(p, own, (0..own.legs()).map(|t| self.node[self.nets.of(p.id, t)]).collect())
+        }).collect();
+        self.blocks.wire(blocks);
+        self.reaching = 0;
+        if self.blocks.is_empty() {
+            self.told.clear();
+            return;
+        }
+        // Whatever is joined by a part may carry a signal, but not a supply of the board.
+        let rails: Vec<usize> = [self.pads.v3, self.pads.v5, self.pads.vin].into_iter().flatten().map(|n| self.node[n]).collect();
+        let groups = self.circuit.parts.iter().filter(|p| p.kind != Kind::Board && p.kind.columns().is_none() && !matches!(p.kind, Kind::Own(o) if o.verilog.is_some()));
+        let groups: Vec<Vec<usize>> = groups.map(|p| {
+            (0..p.terminal_count(self.board)).map(|t| self.node[self.nets.of(p.id, t)]).filter(|n| *n != NONE && !rails.contains(n)).collect()
+        }).collect();
+        let mut reached: std::collections::HashSet<usize> = self.blocks.nodes().collect();
+        loop {
+            let before = reached.len();
+            for g in &groups {
+                if g.iter().any(|n| reached.contains(n)) {
+                    reached.extend(g);
+                }
+            }
+            if reached.len() == before {
+                break;
+            }
+        }
+        self.reaching = self.pads.gpio.iter().filter(|(g, n)| **g < crate::board::PINS && reached.contains(&self.node[**n])).fold(0, |m, (g, _)| m | 1 << g);
+    }
+
+    /// What the breadboard does to each net of the blocks: the volts without them, and the ohms
+    /// behind that, as far as small changes go.
+    fn around_blocks(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> Vec<Source> {
+        let guess = self.guess.clone();
+        let (els, s) = self.solve(pins, dt, None, 0.5, &guess);
+        let ways: Vec<(usize, f64, Option<f64>)> = self.blocks.drives().collect();
+        let nodes: Vec<usize> = ways.iter().map(|w| w.0).collect();
+        let slopes = slopes(&els, self.nodes, &s.v, &nodes).unwrap_or_else(|| vec![blocks::OPEN; nodes.len()]);
+        ways.into_iter().zip(slopes).map(|((node, volts, own), slope)| {
+            let v = volt(&s.v, node);
+            let amps = own.map_or(0., |r| (volts - v) / r);
+            // Without what the blocks themselves have there.
+            let around = 1. / slope - own.map_or(0., |r| 1. / r);
+            let ohms = if around > 1. / blocks::OPEN { (1. / around).max(1.) } else { blocks::OPEN };
+            // Ohmic has to stop where this changes, so small differences do not count.
+            let ohms = 10f64.powf((ohms.log10() * 50.).round() / 50.);
+            Source { volts: (v - ohms * amps).clamp(-1000., 1000.), siemens: 1. / ohms }
+        }).collect()
+    }
+
+    /// Lets the blocks go on while the sketch does this.
+    fn run_blocks(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
+        // A solution that is there tells which of them have power.
+        if self.blocks.is_empty() || self.guess.is_empty() {
+            changes.iter().for_each(|c| { self.told.insert(c.1, c.2); });
+            return;
+        }
+        let (logic, analog, aim) = (self.logic.clone(), self.analog.clone(), self.blocks.aimed());
+        let from = self.offset;
+        if self.blocks.waits() {
+            let now = self.around_blocks(&self.told.clone(), dt);
+            self.blocks.start(now);
+        }
+        let steady = self.waves(0.).is_empty();
+        let mut times = if steady { Vec::new() } else { pieces(&self.waves(0.), dt, 200) };
+        times.extend(changes.iter().map(|c| c.0));
+        times.push(0.);
+        times.sort_by(f64::total_cmp);
+        times.dedup_by(|a, b| *a - *b < 1e-9);
+        let mut known: Vec<(BTreeMap<u8, Pin>, Vec<(crate::logic::Register, u32)>, Vec<Source>)> = Vec::new();
+        let (mut out, mut next) = (Vec::new(), 0);
+        for at in times {
+            while let Some((_, gpio, pin)) = changes.get(next).filter(|c| c.0 <= at + 1e-9) {
+                self.told.insert(*gpio, *pin);
+                self.logic.hear(*gpio, level(*pin));
+                next += 1;
+            }
+            self.offset = at;
+            let (pins, state) = (self.told.clone(), self.logic.state());
+            // Few combinations of levels come back again and again.
+            let found = known.iter().find(|k| steady && k.0 == pins && k.1 == state).map(|k| k.2.clone());
+            let now = found.unwrap_or_else(|| {
+                let now = self.around_blocks(&pins, dt);
+                known.truncate(63);
+                known.push((pins, state, now.clone()));
+                now
+            });
+            out.push((at, now));
+        }
+        self.offset = from;
+        (self.logic, self.analog) = (logic, analog);
+        self.blocks.aim_back(aim);
+        self.blocks.advance(out, dt);
+    }
+
     /// See [`Engine::follow`].
     fn follow(&mut self, changes: &[(f64, u8, Pin)], dt: f64) {
+        if !self.blocks.is_empty() {
+            let late = self.blocks.pace.heard(dt);
+            let ours: Vec<_> = changes.iter().filter(|c| c.1 < crate::board::PINS && self.reaching >> c.1 & 1 == 1).map(|c| ((c.0 - late).max(0.), c.1, c.2)).collect();
+            if dt - late > 1e-7 || !ours.is_empty() {
+                self.run_blocks(&ours, (dt - late).max(1e-6));
+            }
+        }
         // A program that was held for long has nothing to catch up with.
         let dt = dt.min(0.5);
         let mut now = 0.;
@@ -983,7 +1162,12 @@ impl World {
     /// Everything except the GPIO drivers. Returns the elements and the node count,
     /// which grows by one for each Darlington.
     fn elements(&self, dt: f64, h: Option<f64>) -> (Vec<El>, usize) {
-        let (mut els, mut nodes) = (Vec::new(), self.nodes);
+        let mut nodes = self.nodes;
+        let mut els: Vec<El> = self.blocks.drives().map(|(node, volts, ohms)| match ohms {
+            Some(ohms) => El::Supply(node, NONE, volts, ohms),
+            None => El::Resistor(node, NONE, blocks::OPEN),
+        }).collect();
+        els.extend(self.blocks.loads().map(|(plus, minus, ohms)| El::Resistor(plus, minus, ohms)));
         let rail = |net: Option<usize>| net.map_or(NONE, |n| self.node[n]);
         let (inner, takes) = self.board_supply();
         for (net, volts, own) in [(self.pads.v3, inner, Feed::V3), (self.pads.v5, self.five(), Feed::V5), (self.pads.vin, 0., Feed::Vin)] {
@@ -1314,7 +1498,9 @@ impl World {
         }
         let from = -self.behind;
         self.behind -= dt;
-        let pieces = self.pieces(from, dt);
+        let mut pieces = self.pieces(from, dt);
+        join(&mut pieces, self.blocks.told(), dt);
+        let aimed = self.blocks.aimed();
         let moving = !pieces.is_empty() || self.circuit.parts.iter().any(moving);
         let edges = changes.chunk_by(|a, b| a.0 == b.0).count();
         // The solutions for all edges must fit in a part of the time that passes.
@@ -1363,6 +1549,7 @@ impl World {
                 let mut h = if jump && sharp { 5e-6 } else { most };
                 if jump {
                     self.offset = from + at;
+                    self.blocks.aim_told(at);
                     guess = self.moment(&pins, 0., h.min(still), &guess);
                     out.push(Reading { at, jump, volts: self.read(&guess) });
                 }
@@ -1374,6 +1561,7 @@ impl World {
                     let end = pieces.get(piece).map_or(end, |p| p.min(end));
                     let step = if end - at < 1.5 * h { end - at } else { h };
                     self.offset = from + at + step - 1e-9;
+                    self.blocks.aim_told(at + step - 1e-9);
                     guess = self.moment(&pins, step, step, &guess);
                     self.settle(&guess, step);
                     at += step;
@@ -1382,6 +1570,7 @@ impl World {
                 }
             } else if jump || last {
                 self.offset = from + at;
+                self.blocks.aim_told(at);
                 if !pieces.is_empty() || !self.analog.is_empty() {
                     known.clear();
                 }
@@ -1407,6 +1596,7 @@ impl World {
             at = end;
         }
         self.offset = 0.;
+        self.blocks.aim_back(aimed);
         self.tracing = false;
         self.traced = Some(std::mem::replace(&mut self.logic, now));
         self.traced_analog = Some(std::mem::replace(&mut self.analog, outs));
@@ -1467,11 +1657,16 @@ impl World {
         Generator::of(p).map_or(0., |g| g.volts(turns + g.hz * self.offset))
     }
 
+    /// The signal generators, with the place in its period that each has so many seconds from now.
+    fn waves(&self, from: f64) -> Vec<(Generator, f64)> {
+        self.circuit.parts.iter().filter_map(|p| Some((p.id, Generator::of(p)?)))
+            .map(|(id, g)| (g, self.phases.get(&id).copied().unwrap_or(0.) + g.hz * from)).collect()
+    }
+
     /// The ends of the pieces for `dt` seconds that start this many seconds from now.
     /// Empty without a signal generator.
     fn pieces(&self, from: f64, dt: f64) -> Vec<f64> {
-        let all: Vec<_> = self.circuit.parts.iter().filter_map(|p| Some((p.id, Generator::of(p)?)))
-            .map(|(id, g)| (g, self.phases.get(&id).copied().unwrap_or(0.) + g.hz * from)).collect();
+        let all = self.waves(from);
         if all.is_empty() {
             return Vec::new();
         }
@@ -1480,7 +1675,17 @@ impl World {
 
     /// Advances by `dt` seconds with the sketch's pins held as given.
     pub fn step(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> (Frame, Sensed) {
+        if !self.blocks.is_empty() {
+            for (g, pin) in pins.iter().filter(|p| self.reaching >> (*p.0).min(crate::board::PINS) & 1 == 0) {
+                self.told.insert(*g, *pin);
+            }
+            if let Some(pass) = self.blocks.pace.quiet(dt) {
+                self.run_blocks(&[], pass);
+            }
+        }
         let mut ends = self.pieces(0., dt);
+        join(&mut ends, self.blocks.play(dt), dt);
+        self.blocks.aim(0., dt);
         self.recorded = None;
         self.peaks.clear();
         // PWM into a coil is followed by its periods.
@@ -1500,7 +1705,9 @@ impl World {
         let mut seen: Vec<Reading> = Vec::new();
         if ends.is_empty() {
             self.ended.clear();
-            return self.advance_all(pins, dt);
+            let mut done = self.advance_all(pins, dt);
+            self.after_blocks(&mut done.0);
+            return done;
         }
         let mut lines: BTreeMap<u8, Vec<(f64, f64)>> = self.ended.iter().map(|(g, e)| (*g, vec![(0., e.0)])).collect();
         let mut means: HashMap<u32, [f64; 3]> = HashMap::new();
@@ -1511,6 +1718,7 @@ impl World {
         let mut ends = ends.into_iter();
         let mut goal = ends.next();
         while let Some(to) = goal {
+            self.blocks.aim(start, to);
             let end = if fine { self.reach(pins, start, to, dt) } else { to };
             if to - end < 1e-10 {
                 goal = ends.next();
@@ -1594,7 +1802,8 @@ impl World {
         for (g, line) in lines.iter().filter(|(g, _)| frame.gpio.contains_key(g)) {
             let before = self.ended.get(g).map_or(line[0].1 > 1.5, |e| e.1);
             let end = line[line.len() - 1].1;
-            let wave = Wave::new(*g, line, before);
+            let exact = self.pads.gpio.get(g).and_then(|n| self.blocks.wave(self.node[*n]));
+            let wave = Wave::new(*g, exact.as_ref().unwrap_or(line), before);
             let level = wave.as_ref().map_or(if end > 2. { true } else if end < 1. { false } else { before }, Wave::last);
             self.ended.insert(*g, (end, level));
             // An output does not listen.
@@ -1603,7 +1812,16 @@ impl World {
             }
         }
         (frame.gpio, frame.alerts) = (gpio, alerts);
+        self.after_blocks(&mut frame);
         (frame, sensed)
+    }
+
+    fn after_blocks(&mut self, frame: &mut Frame) {
+        if !self.blocks.is_empty() {
+            let v = &self.guess;
+            self.blocks.feel(|n| if n == NONE { 0. } else { v.get(n).copied().unwrap_or(0.) });
+            frame.alerts.extend(self.blocks.alerts());
+        }
     }
 
     fn winding(p: &Part) -> f64 {

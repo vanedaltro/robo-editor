@@ -16,8 +16,26 @@ pub struct Module {
     pub ports: Vec<String>,
     /// Those of them that are outputs.
     pub outputs: Vec<String>,
+    /// Those that are inputs. The others go both ways.
+    pub inputs: Vec<String>,
     /// Parameters with their usual values, without those that change the number of ports.
     pub params: Vec<(String, String)>,
+}
+
+/// Which way a port goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    Input,
+    Output,
+    #[default]
+    Both,
+}
+
+impl Module {
+    pub fn way(&self, port: &str) -> Way {
+        let has = |list: &[String]| list.iter().any(|p| p == port);
+        if has(&self.outputs) { Way::Output } else if has(&self.inputs) { Way::Input } else { Way::Both }
+    }
 }
 
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)//[^\n]*|/\*.*?\*/|\(\*.*?\*\)").unwrap());
@@ -36,7 +54,7 @@ pub fn digital(file: &Path) -> bool {
 /// What is known about a port before its bits are counted.
 #[derive(Clone, Default)]
 struct Port {
-    output: bool,
+    way: Way,
     range: Option<(String, String)>,
 }
 
@@ -49,7 +67,7 @@ fn ports(list: &str, mut each: impl FnMut(&str, &Port)) {
         let words: Vec<&str> = words.split_whitespace().take_while(|w| *w != "=").collect();
         let Some(name) = words.last() else { continue };
         if let Some(way) = words.iter().find(|w| ["input", "output", "inout"].contains(w)) {
-            now = Port { output: *way == "output", range: None };
+            now = Port { way: match *way { "output" => Way::Output, "input" => Way::Input, _ => Way::Both }, range: None };
         }
         if range.is_some() {
             now.range = range;
@@ -101,10 +119,20 @@ fn number(text: &str, params: &[(String, String)], depth: u8) -> Option<i64> {
 /// More pins than this are no part to draw.
 const MOST_BITS: i64 = 256;
 
+/// A source without its comments.
+pub fn plain(source: &str) -> String {
+    COMMENT.replace_all(source, " ").into_owned()
+}
+
+/// Everything of one module, from a source without comments.
+pub fn text_of<'a>(plain: &'a str, module: &str) -> Option<&'a str> {
+    HEADER.captures_iter(plain).find(|c| &c[1] == module).and_then(|c| c.get(0)).map(|m| m.as_str())
+}
+
 /// The modules in a source. Reads only their headers, so it also works while one is written.
 /// One with vectors of a size that only a simulator can tell is left out.
 pub fn modules(source: &str) -> Vec<Module> {
-    let plain = COMMENT.replace_all(source, " ");
+    let plain = plain(source);
     HEADER.captures_iter(&plain).filter_map(|c| {
         let tidy = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let sharp = c.name("sharp").map_or("", |s| s.as_str());
@@ -114,7 +142,7 @@ pub fn modules(source: &str) -> Vec<Module> {
         for d in DIRECTION.captures_iter(&c["body"]) {
             ports(&d[0][..d[0].len() - 1], |name, port| drop(known.insert(name.into(), port.clone())));
         }
-        let mut m = Module { name: c[1].into(), ports: Vec::new(), outputs: Vec::new(), params: Vec::new() };
+        let mut m = Module { name: c[1].into(), ports: Vec::new(), outputs: Vec::new(), inputs: Vec::new(), params: Vec::new() };
         let (mut fine, mut sizes) = (true, String::new());
         ports(c.name("ports").map_or("", |p| p.as_str()), |name, port| {
             let port = known.get(name).unwrap_or(port);
@@ -132,8 +160,11 @@ pub fn modules(source: &str) -> Vec<Module> {
                     }
                 }
             }
-            if port.output {
-                m.outputs.extend_from_slice(&m.ports[before..].to_vec());
+            let new = m.ports[before..].to_vec();
+            match port.way {
+                Way::Output => m.outputs.extend(new),
+                Way::Input => m.inputs.extend(new),
+                Way::Both => {}
             }
         });
         // Those that others are computed from count too.
@@ -186,7 +217,7 @@ mod tests {
             module amp(input electrical in, output electrical out);\nendmodule\nmodule unfinished(a";
         let m = modules(source);
         assert_eq!(m.len(), 2);
-        assert_eq!(m[0], Module { name: "my_diode".into(), ports: vec!["a".into(), "c".into()], outputs: vec![], params: vec![("is".into(), "1e-14".into()), ("n".into(), "1".into())] });
+        assert_eq!(m[0], Module { name: "my_diode".into(), ports: vec!["a".into(), "c".into()], outputs: vec![], inputs: vec![], params: vec![("is".into(), "1e-14".into()), ("n".into(), "1".into())] });
         assert_eq!((m[1].ports.join(" "), m[1].outputs.join(" ")), ("in out".into(), "out".into()));
     }
 

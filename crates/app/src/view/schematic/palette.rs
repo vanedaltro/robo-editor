@@ -117,7 +117,10 @@ impl Render for Palette {
                 move |menu, _, _| {
                     LANGUAGES.into_iter().fold(menu, |menu, l| {
                         let schem = schem.clone();
-                        menu.item(PopupMenuItem::new(format!("{}: {}", block::title(l), block::about(l))).on_click(move |_, window, cx| ask_block(schem.clone(), l, window, cx)))
+                        menu.item(PopupMenuItem::new(format!("{}: {}", block::title(l), block::about(l))).on_click(move |_, window, cx| {
+                            let schem = schem.clone();
+                            ask_block(l, window, cx, move |line, window, cx| schem.update(cx, |s, cx| s.new_block(l, line, window, cx)).unwrap_or(Ok(())));
+                        }))
                     })
                 }
             })).into_any_element());

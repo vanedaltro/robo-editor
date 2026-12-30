@@ -149,7 +149,7 @@ impl Wave {
 }
 
 /// Leaves out the points that lie on the line between their neighbours, to 2 mV.
-fn thin(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+pub(crate) fn thin(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let Some(first) = points.first() else { return Vec::new() };
     let mut out = vec![*first];
     // The slopes from the last kept point that pass all points since.

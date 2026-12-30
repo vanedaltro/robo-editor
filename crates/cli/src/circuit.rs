@@ -28,7 +28,7 @@ pub struct Sheet {
     pub tool: Tool,
     pub canvas: WidgetHandle<Canvas>,
     /// The parts from the project's own files.
-    shelf: Shelf,
+    pub shelf: Shelf,
     history: History,
     /// The circuit as last read or written, to tell whether there are changes.
     saved: Option<Circuit>,

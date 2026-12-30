@@ -450,6 +450,18 @@ impl Workspace {
         }
     }
 
+    /// Writes a new block in Verilog or one of its relatives, and hangs it at the pointer.
+    pub fn new_block(&mut self, language: solder_core::syntax::Language, line: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return Ok(()) };
+        let id = solder_core::schematic::block::Block::read(line, language)?.create(&root.join(own::FOLDER), language)?;
+        self.sync_parts(window, cx);
+        self.refresh_tree(cx);
+        if let Some(own) = self.bench.shelf.parts().into_iter().find(|o| o.id == id) {
+            self.place(own.spec.kind, window, cx);
+        }
+        Ok(())
+    }
+
     pub fn open_part_file(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.project.as_ref().map(|p| p.root.join(own::path(id))) else { return };
         self.open_file(&path, None, window, cx);

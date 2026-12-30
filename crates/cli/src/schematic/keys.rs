@@ -749,6 +749,23 @@ impl App {
     }
     /// Writes a new module, and hangs it at the cursor.
     pub fn add_block(&mut self, language: Language, line: &str) -> bool {
+        if self.view != crate::app::View::Schematic {
+            let folder = self.project.root.join(solder_core::own::FOLDER);
+            return match Block::read(line, language).and_then(|b| b.create(&folder, language)) {
+                Ok(id) => {
+                    self.sync_parts();
+                    if let Some(own) = self.sheet.shelf.parts().into_iter().find(|o| o.id == id) {
+                        self.sheet.tool = crate::canvas::Tool::Place { kind: own.spec.kind, turns: 0 };
+                    }
+                    self.say(format!("Enter places it. Its code is in {}.", solder_core::own::path(&id)), Tone::Hint);
+                    true
+                }
+                Err(e) => {
+                    self.say(e, Tone::Error);
+                    false
+                }
+            };
+        }
         let Some(doc) = self.desk.doc() else { return true };
         let folder = doc.folder().to_path_buf();
         match Block::read(line, language).and_then(|b| b.create(&folder, language)) {

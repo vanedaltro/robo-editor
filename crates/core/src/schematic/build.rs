@@ -885,7 +885,14 @@ mod tests {
                 let b = to_circuit(&drawn, board).unwrap_or_else(|e| panic!("{t:?} on {}: {e:#}", board.id));
                 tidy(&b.circuit, board);
                 let mut want = kinds(&first);
-                want.retain(|k, _| !k.starts_with("Camera"));
+                // Parts from the project's own files are left out, and that is told.
+                let own = |k: &Kind| matches!(k, Kind::Own(_));
+                want.retain(|k, _| !k.starts_with("Camera") && !k.starts_with("Own"));
+                if first.parts.iter().any(|p| own(&p.kind)) {
+                    assert!(b.notes.iter().any(|n| n.contains("is left out")), "{t:?} on {}: {:?}", board.id, b.notes);
+                    assert_eq!(kinds(&b.circuit).keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{t:?} on {}", board.id);
+                    continue;
+                }
                 assert_eq!(kinds(&b.circuit).keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{t:?} on {}", board.id);
                 for p in first.parts.iter().filter(|p| p.kind.columns().is_none() && p.kind != Kind::Camera) {
                     assert_eq!(b.circuit.part(p.id).map(|q| q.kind), Some(p.kind), "{t:?} on {}: number {}", board.id, p.id);

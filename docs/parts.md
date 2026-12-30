@@ -208,6 +208,37 @@ lit = "yellow"
 
 All have `color`, and may have `light` and `lit`. A colour is `"#1f6b45"` or one of black, white, grey, silver, gold, red, orange, yellow, green, blue, purple and brown.
 
+## A part in Verilog
+
+A file in Verilog (`.v`), SystemVerilog (`.sv`), Verilog-A (`.va`) or Verilog-AMS (`.vams`) in the `parts` folder is a part by itself, without a description beside it. `circuit.json` calls it by its whole name, such as `counter.v`.
+
+```verilog
+module counter #(parameter STEP = 1) (
+  input  clk,
+  output reg [3:0] q
+);
+  initial q = 0;
+  always @(posedge clk) q <= q + STEP;
+endmodule
+```
+
+| In the file | On the part |
+| --- | --- |
+| A port | A leg with its name, and one for each bit of a vector, such as `q[3]`. Outputs are in the row above, everything else below |
+| A digital port | The part also gets `VCC` and `GND`, for 1.8 to 5.5 V. Its ones have the volts of `VCC`, and its inputs switch in the middle |
+| An `electrical` port | A voltage against the ground of the board. Currents through it count |
+| A parameter with a number | A dial. `from [0:100]` gives its range. A change starts the blocks again |
+| Several modules | The one named like the file is the part, or else the last one that no other uses |
+
+A digital output has 30 ohms, as a pin of the board has. It can let go with `z`, for a line with a pull-up resistor. All blocks run in one simulation by [Ohmic](https://github.com/CyberdyneCorp/ohmic), so they hear each other at once, and every edge of a pin counts, also fast ones. A block that loses its power forgets what it holds, and all blocks start again when one of them gets or loses power.
+
+Such a file can only simulate too: it cannot read other files, and what it would write goes nowhere.
+
+- `include` finds only `disciplines.vams` and `constants.vams`. Put everything else into the one file.
+- Two files cannot have a module of the same name.
+- Stepper motor drivers, LED strips and text displays listen only to pins of the board, not to a block.
+- A block that needs more than 3 seconds for one step, or 1 second in the browser, is stopped, and Solder tells it.
+
 ## Limits
 
 | | At most |

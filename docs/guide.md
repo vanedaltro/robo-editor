@@ -415,6 +415,8 @@ A part that Solder does not have can be described in a small file, `parts/name.t
 
 In the desktop app, **New part** at the end of the parts list makes such a file with an example in it. In the terminal, create a file with that name. Save it, and the part is in the list under **Your parts**. A mistake in the file is shown with its line among the problems.
 
+**A chip in Verilog.** A module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the breadboard. Choose **New block** at the end of the parts list, or "new block" in the terminal, and describe it in one line, such as `counter(clk) -> q[3:0]`. Solder writes the file into the `parts` folder with [a first version that works](#verilog-in-a-circuit), and the part hangs at the pointer. Or copy a file that you have into `parts`. Wire it like any other chip: the program can be its clock and read its outputs, also with interrupts, and it can drive LEDs, transistors and logic chips. Save the file while the simulation runs, and the part does what it says now. The project "Verilog block" has a counter with four LEDs to begin with, also in the browser. [What becomes a leg and a dial](parts.md#a-part-in-verilog).
+
 [How to describe a part](parts.md) has all fields and ready-made examples. They were tried with the real libraries for the ADS1115, SHT31, AHT20, BH1750, MCP4725, PCF8574 and DS3231, but not compared with real chips.
 
 ### Rust programs
@@ -508,7 +510,7 @@ solder-cli spice build amp.kicad_sch robot    # from KiCad, for the project in t
 - At the end, Solder compares every connection with the drawing.
 - Resistors, capacitors, coils, diodes, LEDs, transistors, potentiometers, switches, batteries, op-amps, comparators, the 555, sine and pulse sources find their real part. Two op-amps with the same supply share a chip. So do the modules in a drawing of the breadboard, and boxes with the same pins as a module that Solder has.
 - **The ESP32:** a net that is called after a pin, such as `GPIO4`, goes to that pin. Without an ESP32 in the drawing, a source of 3.3 V or 5 V to ground becomes its supply pin. Mind how much current that pin can give.
-- **What is different is said:** another transistor of the same kind, a value outside the range of the simulated part, or a part that the breadboard does not have, such as a transformer. Those are left out.
+- **What is different is said:** another transistor of the same kind, a value outside the range of the simulated part, or a part that the breadboard does not have, such as a transformer. Those are left out, and so are [your own parts](#your-own-parts), also blocks in Verilog.
 
 Part numbers stay where they can: `R2` becomes `resistor2`. Then [build it for real](#build-it-for-real), one wire at a time.
 
@@ -1127,7 +1129,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 
 - The robot's world has [limits of its own](world.md#limits), and so have [its tests](tests.md#limits).
 - State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
-- Your own parts are simulated in steps of 10 ms, also their code. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
+- Your own parts are simulated in steps of 10 ms, also their code, but not [blocks in Verilog](parts.md#a-part-in-verilog), where every edge counts. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
 - Only modules in Verilog and sheets have pins for buses, and Verilog-A alone knows no vectors: use Verilog-AMS for those. Buses from KiCad become names. Together with a program they run with a delay of some milliseconds. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.
 - No separate help with parameters while you type a call. Definitions in the Arduino framework open the header, not the source file.

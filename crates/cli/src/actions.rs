@@ -152,7 +152,7 @@ pub fn all() -> Vec<Action> {
         a(NEW_SCHEMATIC, "New schematic, empty or from an example", "", &[]),
         a(IMPORT_SCHEMATIC, "Schematic: make one from this SPICE or KiCad file", "", &[]),
         a(NEW_SHEET, "Schematic: new sheet to use as a part", "", &[]),
-        a(NEW_BLOCK, "Schematic: new block in Verilog, Verilog-A or Verilog-AMS", "", &[]),
+        a(NEW_BLOCK, "New block in Verilog, Verilog-A or Verilog-AMS, for the circuit or a schematic", "", &[]),
         a(PART_FILE, "Schematic: part from a Verilog, Verilog-A or SPICE file", "", &[]),
         a(BESIDE, "Schematic: run it with the program, or not", "", &[]),
         a(SIMULATOR, "Schematic: choose the simulator, Ohmic or ngspice", "", &[]),

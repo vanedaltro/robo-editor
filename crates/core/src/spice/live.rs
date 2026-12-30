@@ -197,7 +197,7 @@ impl Live {
         guard.set(Some(BEGIN));
 
         let root = disk::canonicalize(&job.folder).unwrap_or_else(|_| job.folder.clone());
-        let files = Arc::new(Files::new(root.clone(), job.trust));
+        let files = Arc::new(Files::new(root.clone(), &job));
         let context = LoadContext { files: files.clone(), cancel: guard.cancel.clone(), ..LoadContext::default() };
         let (mut text, from) = ohmic::text(&run, false);
         let end = text.rfind(".end").unwrap_or(text.len());
@@ -240,6 +240,31 @@ impl Live {
         live.info = info;
         live.keep(&sink.rows);
         Ok(live)
+    }
+
+    /// Reads a circuit without running it, and says what is wrong. These nets stay open.
+    pub fn check(job: &Job, nets: &[String]) -> Vec<Problem> {
+        let job = Job { analyses: vec![Analysis::Op], currents: false, ..job.clone() };
+        let ready = runs::prepare(&job);
+        if ready.results.failed() {
+            return ready.results.problems;
+        }
+        let mut problems = ready.results.problems;
+        let run = Run { analysis: Analysis::Op, line: None, step: Vec::new(), deck: Arc::new(ready.deck) };
+        let files = Arc::new(Files::new(job.folder.clone(), &job));
+        let (mut text, from) = ohmic::text(&run, false);
+        text.truncate(text.rfind(".end").unwrap_or(text.len()));
+        for (i, net) in nets.iter().enumerate() {
+            text.push_str(&format!("{} {net} 0 0 external rser=1e8\n", place(i)));
+        }
+        text.push_str(".end\n");
+        let context = LoadContext { files: files.clone(), ..LoadContext::default() };
+        let loaded = catch_unwind(AssertUnwindSafe(|| Session::parse_in(job.folder.join("circuit.cir"), text, &[], context).1));
+        match loaded {
+            Ok(loaded) => problems.extend(ohmic::found(&loaded, &from, &run).1),
+            Err(_) => problems.push(Problem::error("The simulator ohmic failed, which is a mistake in it")),
+        }
+        problems
     }
 
     /// Goes on until `until`. An error is the end.

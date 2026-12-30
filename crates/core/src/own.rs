@@ -11,9 +11,11 @@
 mod chip;
 mod file;
 mod formula;
+pub mod verilog;
 
 pub use chip::{Chip, Code, I2c};
 pub use formula::{Formula, Text, Values};
+pub use verilog::Verilog;
 
 use crate::circuit::{Circuit, Kind, Part, Spec, Value};
 use crate::clock::Instant;
@@ -57,6 +59,8 @@ pub struct Design {
     pub warnings: Vec<(Formula, Text)>,
     /// Why the file cannot be used. Then the part only has its legs, and does nothing.
     pub problem: Option<String>,
+    /// The module that it is, instead of all this.
+    pub verilog: Option<Verilog>,
 }
 
 /// The legs that a part gets its power from, and the volts that it takes.
@@ -203,8 +207,13 @@ fn keep(key: Key, make: impl FnOnce() -> Result<Design, file::Mistake>) -> Known
     all().entry(key).or_insert(new).clone()
 }
 
-/// Whether a file name without its ending can stand for a part, in `circuit.json` and for agents.
+/// Whether a file name can stand for a part, in `circuit.json` and for agents. Without its ending
+/// it is a description, and one like `counter.v` is a module.
 pub fn is_id(id: &str) -> bool {
+    if verilog::language(id).is_some() {
+        let stem = id.split('.').next().unwrap_or_default();
+        return (1..=40).contains(&stem.len()) && id.matches('.').count() == 1 && stem.starts_with(|c: char| c.is_ascii_alphabetic()) && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    }
     (1..=40).contains(&id.len()) && id.starts_with(|c: char| c.is_ascii_lowercase()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
 }
 
@@ -219,7 +228,7 @@ fn known(id: &str, text: &str) -> Known {
             return Err(file::Mistake { line: 0, text: TOO_LONG.into() });
         }
         // It may quote the file, and is shown in terminals and to agents.
-        file::read(id, text).map_err(|m| file::Mistake { text: tame(&m.text, 300), ..m })
+        if verilog::language(id).is_some() { verilog::read(id, text) } else { file::read(id, text) }.map_err(|m| file::Mistake { text: tame(&m.text, 300), ..m })
     })
 }
 
@@ -240,13 +249,14 @@ fn missing(id: &str, legs: &[String], why: Option<file::Mistake>) -> Own {
 
 /// Where the file of a part is, from the project's folder.
 pub fn path(id: &str) -> String {
-    format!("{FOLDER}/{id}.toml")
+    if verilog::language(id).is_some() { format!("{FOLDER}/{id}") } else { format!("{FOLDER}/{id}.toml") }
 }
 
 /// The part that a file describes, if it is in the right folder and has a good name.
 pub fn id_of(relative: &Path) -> Option<String> {
-    let id = relative.file_stem()?.to_str()?;
-    let fits = relative.parent()?.as_os_str() == FOLDER && relative.extension()? == "toml" && is_id(id);
+    let name = relative.file_name()?.to_str()?;
+    let id = if verilog::language(name).is_some() { name } else { name.strip_suffix(".toml").filter(|id| verilog::language(id).is_none())? };
+    let fits = relative.parent()?.as_os_str() == FOLDER && is_id(id);
     fits.then(|| id.to_string())
 }
 
@@ -386,6 +396,9 @@ impl Design {
         if !self.powered(shown) {
             return Some("no power".into());
         }
+        if let (Some(v), Kind::Own(own)) = (&self.verilog, self.spec.kind) {
+            return v.reading(own, shown);
+        }
         let dials = settings(p);
         self.reading.as_ref().map(|t| t.show(&shown.values(&dials)))
     }
@@ -394,6 +407,11 @@ impl Design {
 /// The dials of a part, as formulas read them.
 pub fn settings(p: &Part) -> Vec<f64> {
     p.dials().iter().map(|d| d.1).collect()
+}
+
+/// What a new file for this part begins with.
+pub fn first_text(id: &str) -> String {
+    if verilog::language(id).is_some() { verilog::example(id) } else { EXAMPLE.into() }
 }
 
 /// A part to begin with. Its comments explain the format.

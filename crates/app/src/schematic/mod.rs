@@ -16,7 +16,7 @@ pub mod waves;
 use crate::bench;
 use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable as _, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, Subscription, WeakEntity, Window, actions,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, Subscription, Window, actions,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
@@ -129,14 +129,14 @@ pub struct Schem {
 impl EventEmitter<Happened> for Schem {}
 
 /// Asks for the name and the pins of a new module.
-pub fn ask_block(schem: WeakEntity<Schem>, language: Language, window: &mut Window, cx: &mut App) {
+pub fn ask_block(language: Language, window: &mut Window, cx: &mut App, make: impl Fn(&str, &mut Window, &mut App) -> Result<(), String> + Clone + 'static) {
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(block::example(language)));
     let first = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first.replace(false) {
             input.update(cx, |i, cx| i.focus(window, cx));
         }
-        let (schem, value) = (schem.clone(), input.clone());
+        let (make, value) = (make.clone(), input.clone());
         use gpui::{ParentElement as _, Styled as _};
         let hint = format!("Name(inputs) -> outputs, such as {}. Press Enter to make it", block::example(language));
         dialog
@@ -145,8 +145,8 @@ pub fn ask_block(schem: WeakEntity<Schem>, language: Language, window: &mut Wind
             .child(gpui::div().pt_2().text_sm().text_color(cx.theme().muted_foreground).child(hint))
             .on_ok(move |_, window, cx| {
                 let line = value.read(cx).value().to_string();
-                match schem.update(cx, |s, cx| s.new_block(language, &line, window, cx)) {
-                    Ok(Err(why)) => {
+                match make(&line, window, cx) {
+                    Err(why) => {
                         window.push_notification(Notification::warning(why), cx);
                         false
                     }
