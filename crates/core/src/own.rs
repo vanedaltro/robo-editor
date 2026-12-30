@@ -383,6 +383,11 @@ impl Design {
         self.verilog.as_ref().is_some_and(Verilog::is_motor)
     }
 
+    /// What a module notices of the surroundings, with the dials for that.
+    pub fn feels(&self) -> Vec<(verilog::Feel, usize)> {
+        self.verilog.as_ref().map_or(Vec::new(), |v| v.feels().collect())
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.spec.terminals.iter().map(|t| t.0.to_string()).collect()
     }

@@ -121,6 +121,8 @@ pub struct Blocks {
     /// For each leg of each block its net. What stays the same can go on running.
     wires: Vec<Vec<Option<usize>>>,
     shafts: Vec<Shaft>,
+    /// What the blocks notice of their surroundings: the block, the dial that says it, and its value.
+    feels: Vec<(usize, usize, f64)>,
     run: Run,
     /// The volts of each block's supply as the run began, or none without power, and now.
     high: Vec<Option<f64>>,
@@ -170,7 +172,7 @@ impl Blocks {
                 });
                 let net = &mut nets[at];
                 net.digital &= !port.analog;
-                net.coil |= port.analog && port.way == Way::Both && p.verilog().has_memory();
+                net.coil |= port.analog && port.way == Way::Both && p.verilog().has_coil();
                 if port.way == Way::Output && !net.driven {
                     (net.driven, net.owner) = (true, owner);
                 }
@@ -182,6 +184,7 @@ impl Blocks {
             && parts.iter().zip(&self.parts).all(|(a, b)| a.part == b.part && a.own == b.own && a.settings == b.settings);
         let shafts: Vec<Shaft> = parts.iter().enumerate().filter(|(_, p)| p.verilog().is_motor())
             .map(|(block, p)| Shaft { block, ..self.shaft(p.part).copied().unwrap_or_default() }).collect();
+        self.feels = parts.iter().enumerate().flat_map(|(i, p)| p.verilog().feels().map(move |f| (i, f.1, 0.))).collect();
         (self.parts, self.nets, self.wires, self.shafts) = (parts, nets, wires, shafts);
         self.playing = None;
         if !same {
@@ -242,11 +245,17 @@ impl Blocks {
             }
         }
     }
-    /// What Solder does to the shafts, after the nets in the list of what is outside.
+    /// What the dials of the parts say about the surroundings, by part and dial.
+    pub fn notice(&mut self, dial: impl Fn(u32, usize) -> f64) {
+        for (block, ix, value) in &mut self.feels {
+            *value = dial(self.parts[*block].part, *ix);
+        }
+    }
+    /// What Solder does to the shafts and says about the surroundings, last in the list of what is outside.
     fn turning(&self) -> impl Iterator<Item = (String, Source)> + '_ {
         self.shafts.iter().flat_map(|s| {
             [(speed_name(s.block), Source { volts: s.speed, siemens: 1. }), (torque_name(s.block), Source { volts: 0., siemens: 1. / OPEN })]
-        })
+        }).chain(self.feels.iter().map(|(i, dial, v)| (felt_name(*i, *dial), Source { volts: *v, siemens: 1. })))
     }
 
     fn restart(&mut self) {
@@ -297,6 +306,7 @@ impl Blocks {
                 Place::Leg(_) => n.map_or("0".into(), net_name),
                 Place::Speed => speed_name(i),
                 Place::Torque => torque_name(i),
+                Place::Feel(_, dial) => felt_name(i, dial),
             }).collect();
             card(&mut text, &mut files, v, i, &nets, &p.settings, high);
         }
@@ -340,10 +350,10 @@ impl Blocks {
         let last = changes.last().map(|c| self.scaled(c.1.clone()));
         let changes: Vec<(f64, Vec<Source>)> = changes.into_iter().map(|(at, a)| (at, self.outside(&self.scaled(a)))).collect();
         let coils: Vec<usize> = self.coils().collect();
-        let Run::Live(live) = &mut self.run else { return };
         let count = before.len();
-        let turning = self.shafts.iter().enumerate().map(|(i, s)| (0., count + 2 * i, Source { volts: s.speed, siemens: 1. }));
-        let list: Vec<(f64, usize, Source)> = turning.chain(changes.iter().flat_map(|(at, all)| all.iter().enumerate().map(|(i, s)| (*at, i, *s)))).collect();
+        let turning: Vec<(f64, usize, Source)> = self.turning().enumerate().map(|(i, s)| (0., count + i, s.1)).collect();
+        let Run::Live(live) = &mut self.run else { return };
+        let list: Vec<(f64, usize, Source)> = turning.into_iter().chain(changes.iter().flat_map(|(at, all)| all.iter().enumerate().map(|(i, s)| (*at, i, *s)))).collect();
         let begin = live.time();
         let mut done = match live.advance(&list, dt) {
             Ok(done) => done,
@@ -550,6 +560,9 @@ fn net_name(i: usize) -> String {
 /// The nets of the shaft of a block.
 fn speed_name(i: usize) -> String {
     format!("speed{}", i + 1)
+}
+fn felt_name(i: usize, dial: usize) -> String {
+    format!("felt{}x{dial}", i + 1)
 }
 fn torque_name(i: usize) -> String {
     format!("torque{}", i + 1)

@@ -11,6 +11,7 @@ use crate::circuit::{Circuit, End, Kind};
 use crate::engine::{Engine, Frame, Pin, Reading, Sensed};
 use crate::mishap::{self, Mishap};
 use crate::motor::{self, Motor, Rotor};
+use crate::own::verilog::Feel;
 use crate::power::Sleep;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -73,6 +74,10 @@ impl Placed {
             Sense::Dials(d) => {
                 let v = |i: usize| d.get(i).map_or(0., |d| d.1);
                 match kind {
+                    Kind::Own(own) => own.feels().iter().zip(d).map(|((feel, _), (_, v))| match feel {
+                        Feel::Distance => format!("{v:.0} cm"),
+                        Feel::Brightness => format!("{v:.0} % light"),
+                    }).collect::<Vec<_>>().join(", "),
                     Kind::Ultrasonic if v(0) >= 399.9 => "nothing near".into(),
                     Kind::Ultrasonic => format!("{:.0} cm", v(0)),
                     Kind::LaserSensor => format!("{:.0} mm", v(0)),

@@ -42,6 +42,8 @@ pub enum Pick {
     PartFile(String),
     /// The language of a new block.
     Block(solder_core::syntax::Language),
+    /// By its place in the list of ready modules.
+    BlockExample(usize),
     /// A mistake in the open schematic.
     Finding(usize),
     /// A voltage or current, to put on the curves or take off.
@@ -260,6 +262,10 @@ impl App {
             Pick::Schematic(example) => self.ask_schematic(example, session),
             Pick::Analysis(line) => {
                 self.add_analysis(line);
+                Ok(())
+            }
+            Pick::BlockExample(ix) => {
+                self.add_block_example(ix);
                 Ok(())
             }
             Pick::Block(language) => self.ask(Prompt::NewBlock(language), session),

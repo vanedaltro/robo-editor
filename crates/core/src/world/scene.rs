@@ -192,7 +192,7 @@ pub fn drives(kind: Kind) -> bool {
 
 /// Parts that notice something of the surroundings, or carry one that does.
 pub fn senses(kind: Kind) -> bool {
-    matches!(kind, Kind::Ultrasonic | Kind::LaserSensor | Kind::LineSensor | Kind::LineArray | Kind::MotionSensor | Kind::LightSensor | Kind::Button | Kind::Servo | Kind::Camera)
+    matches!(kind, Kind::Ultrasonic | Kind::LaserSensor | Kind::LineSensor | Kind::LineArray | Kind::MotionSensor | Kind::LightSensor | Kind::Button | Kind::Servo | Kind::Camera) || matches!(kind, Kind::Own(own) if !own.feels().is_empty())
 }
 
 /// A short name for a part on the robot.
@@ -311,6 +311,8 @@ impl Scene {
                 Kind::Button => ([front, aside * 40., r.body.clearance + 15.], 0., None),
                 Kind::Camera => ([front, aside * 30., top + 12.], 0., None),
                 Kind::LightSensor => ([front - 10., aside * 40., top], 0., None),
+                // One ray, which must not go over a low wall.
+                Kind::Own(_) => ([front, aside * 40., r.body.clearance + 20.], aside * 45., None),
                 _ => ([r.body.ahead, 0., top], 0., None),
             };
             let tilt = if p.kind == Kind::Camera { 45. } else { 0. };

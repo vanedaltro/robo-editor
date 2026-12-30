@@ -1352,11 +1352,17 @@ impl Workspace {
                 Button::new("new-block").ghost().xsmall().icon(IconName::Plus).label("New block").dropdown_caret(true)
                     .tooltip("A chip of your own in Verilog, SystemVerilog, Verilog-A or Verilog-AMS")
                     .dropdown_menu(move |menu, _, _| {
-                        block::LANGUAGES.into_iter().fold(menu, |menu, l| {
+                        let menu = block::LANGUAGES.into_iter().fold(menu, |menu, l| {
                             let this = this.clone();
                             menu.item(PopupMenuItem::new(format!("{}: {}", block::title(l), block::about(l))).on_click(move |_, window, cx| {
                                 let this = this.clone();
                                 crate::schematic::ask_block(l, window, cx, move |line, window, cx| this.update(cx, |w, cx| w.new_block(l, line, window, cx)).unwrap_or(Ok(())));
+                            }))
+                        });
+                        own::verilog::EXAMPLES.iter().fold(menu.separator(), |menu, e| {
+                            let this = this.clone();
+                            menu.item(PopupMenuItem::new(format!("{} in Verilog-A, {}", e.title, e.about)).on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |w, cx| w.block_example(e, window, cx));
                             }))
                         })
                     }),

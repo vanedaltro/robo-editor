@@ -916,6 +916,8 @@ impl World {
         let (logic, analog, aim) = (self.logic.clone(), self.analog.clone(), self.blocks.aimed());
         let from = self.offset;
         if self.blocks.waits() {
+            let circuit = &self.circuit;
+            self.blocks.notice(|id, dial| circuit.part(id).and_then(|p| p.dials().get(dial).copied()).map_or(0., |d| d.1));
             let now = self.around_blocks(&self.told.clone(), dt);
             self.blocks.start(now);
         }
@@ -950,6 +952,8 @@ impl World {
         self.blocks.aim_back(aim);
         let states = &self.states;
         self.blocks.turn(|id| states.get(&id).map_or(0., |s| s.rpm as f64) * std::f64::consts::TAU / 60.);
+        let circuit = &self.circuit;
+        self.blocks.notice(|id, dial| circuit.part(id).and_then(|p| p.dials().get(dial).copied()).map_or(0., |d| d.1));
         self.blocks.advance(out, dt);
     }
 

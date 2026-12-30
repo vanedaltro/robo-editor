@@ -590,7 +590,7 @@ mod motors {
         let mut t = Bench::new();
         let bat = t.add(Kind::Battery, 6.);
         t.wire((bat, "-"), (t.esp, "GND"));
-        let (own, usual) = (t.block("gear_motor.va", MOTOR), t.add(Kind::DcMotor, 0.));
+        let (own, usual) = (t.block("gear_motor.va", MOTOR.text), t.add(Kind::DcMotor, 0.));
         if !driver {
             for (m, plus, minus) in [(own, "p", "n"), (usual, "+", "-")] {
                 t.wire((m, plus), (bat, "+"));
@@ -650,7 +650,7 @@ mod motors {
             let turned = [true, false].map(|ours| {
                 let mut t = Bench::new();
                 let (bat, q) = (t.add(Kind::Battery, 6.), t.add(Kind::NMosfet, 0.));
-                let (m, plus, minus) = if ours { (t.block("gear_motor.va", MOTOR), "p", "n") } else { (t.add(Kind::DcMotor, 0.), "+", "-") };
+                let (m, plus, minus) = if ours { (t.block("gear_motor.va", MOTOR.text), "p", "n") } else { (t.add(Kind::DcMotor, 0.), "+", "-") };
                 for (a, b) in [((bat, "-"), (t.esp, "GND")), ((q, "S"), (t.esp, "GND")), ((q, "G"), (t.esp, "GPIO25")), ((q, "D"), (m, minus)), ((m, plus), (bat, "+"))] {
                     t.wire(a, b);
                 }
@@ -678,7 +678,7 @@ mod motors {
             let bat = t.add(Kind::Battery, 6.);
             t.wire((bat, "-"), (t.esp, "GND"));
             let motors = [0, 1].map(|_| {
-                let (m, plus, minus) = if ours { (t.block("gear_motor.va", MOTOR), "p", "n") } else { (t.add(Kind::DcMotor, 0.), "+", "-") };
+                let (m, plus, minus) = if ours { (t.block("gear_motor.va", MOTOR.text), "p", "n") } else { (t.add(Kind::DcMotor, 0.), "+", "-") };
                 t.wire((m, plus), (bat, "+"));
                 t.wire((m, minus), (bat, "-"));
                 m
@@ -694,5 +694,86 @@ mod motors {
         for (a, b) in ran[0].iter().zip(&ran[1]) {
             assert!(b.0 > 0.2 && (a.0 / b.0 - 1.).abs() < 0.03 && (a.1 / b.1 - 1.).abs() < 0.03, "{ran:?}");
         }
+    }
+}
+
+/// Blocks that notice something, or keep it.
+mod around {
+    use super::*;
+    use crate::own::verilog::{BATTERY, EXAMPLES, SENSOR};
+
+    #[test]
+    fn a_distance_sensor_follows_its_dial_and_the_world() {
+        use crate::world::{scene::{Scene, Shape}, sense::Sense};
+        let mut t = Bench::new();
+        let n = t.block("ir_distance.va", SENSOR.text);
+        for (leg, to) in [("vcc", "5V"), ("gnd", "GND"), ("out", "GPIO34")] {
+            t.wire((n, leg), (t.esp, to));
+        }
+        let own = of(&t, n);
+        assert_eq!((own.names(), own.dials.len()), (["vcc", "gnd", "out"].map(String::from).to_vec(), 3));
+        t.c.part_mut(n).unwrap().set_dial(2, 10.);
+        let mut r = t.start();
+        let near = volts(&r.run(0.4), n, own, "out");
+        assert!((near - 2.44).abs() < 0.05, "{near}");
+        // It notices a change without starting anew, and takes its time.
+        r.w.set_senses(&[(n, Sense::Dials(vec![(2, 80.)]))].into_iter().collect());
+        let soon = volts(&r.run(0.02), n, own, "out");
+        let late = volts(&r.run(0.4), n, own, "out");
+        assert!((late - 0.40).abs() < 0.03 && soon > late + 0.8, "{near} {soon} {late}");
+
+        // On the robot it looks ahead.
+        let mut s = Scene::of(&t.c);
+        assert_eq!(s.robot.mounts.iter().map(|m| m.part).collect::<Vec<_>>(), [n]);
+        s.add(Shape::Box { length: 50., width: 600., height: 300., reflection: 80. }, [s.robot.at[0] + 500., s.robot.at[1]], 0.);
+        // The wall around the floor is lower than the box, and it sees that too.
+        let mut bare = s.clone();
+        bare.things.clear();
+        let seen = crate::world::place::Placed::start(&bare, &t.c).says(n, Kind::Own(own)).unwrap();
+        assert!(seen != "400 cm" && seen.ends_with(" cm"), "{seen}");
+        let mut e = crate::engine::builtin(t.c.clone(), t.b);
+        e.set_scene(Some(s));
+        let f = (0..200).map(|_| { e.follow(&[], DT); e.step(&BTreeMap::new(), DT).0 }).last().unwrap();
+        let place = f.place.as_ref().unwrap();
+        let Some(Sense::Dials(seen)) = place.senses.get(&n) else { panic!() };
+        assert_eq!(place.says(n, Kind::Own(own)).as_deref(), Some("34 cm"));
+        let want = (27.9 / seen[0].1).powf(0.87);
+        assert!(seen[0].1 > 10. && seen[0].1 < 50. && (volts(&f, n, own, "out") - want).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_battery_gets_empty() {
+        let mut t = Bench::new();
+        let n = t.block("pack.va", BATTERY.text);
+        t.wire((n, "n"), (t.esp, "GND"));
+        t.resistor(1000., (n, "p"), (t.esp, "GND"));
+        // 7.4 mA empty 0.005 mAh in 2.5 s.
+        let own = of(&t, n);
+        let mah = own.dials.iter().position(|d| d.label == "mah").unwrap();
+        t.c.part_mut(n).unwrap().set_dial(mah, 0.005);
+        let mut r = t.start();
+        let [full, later, empty] = [0.1, 1.2, 1.7].map(|s| { let f = r.run(s); assert!(f.alerts.is_empty(), "{:?}", f.alerts); volts(&f, n, own, "p") });
+        assert!((full - 7.36).abs() < 0.05 && (later - 6.45).abs() < 0.1 && empty.abs() < 0.05, "{full} {later} {empty}");
+    }
+
+    #[test]
+    fn the_examples_get_a_free_name_and_work() {
+        let dir = tempfile::tempdir().unwrap();
+        for e in &EXAMPLES {
+            for _ in 0..2 {
+                let id = e.create(dir.path()).unwrap();
+                assert!(own::is_id(&id), "{id}");
+            }
+        }
+        let shelf = own::Shelf::of(dir.path());
+        assert!(shelf.mistakes().is_empty(), "{:?}", shelf.mistakes());
+        let names: Vec<_> = shelf.parts().iter().map(|o| o.verilog.as_ref().unwrap().module.clone()).collect();
+        assert_eq!(names, ["gear_motor", "gear_motor2", "ir_distance", "ir_distance2", "pack", "pack2"]);
+        let has = |text: &str| block("x.va", &format!("`include \"disciplines.vams\"\nmodule x(p, n, distance);\n inout p, n;\n input distance;\n electrical p, n, distance;\n real f;\n analog begin\n {text}\n end\nendmodule\n")).verilog.as_ref().unwrap().has_coil();
+        assert!(has("V(p,n) <+ 1m*ddt(I(p,n)) + V(distance);") && has("f = 1m*I(p,n); V(p,n) <+ ddt(f);") && has("I(p,n) <+ idt(V(p,n))/1m;"));
+        assert!(!has("I(p,n) <+ 1u*ddt(V(p,n)); // ddt(I(p))") && !has("V(p,n) <+ 5 + idt(I(p,n));") && !has("I(p,n) <+ V(p,n)/100;"));
+        // A name that a module gives something else stays a leg.
+        let own = block("y.v", "module y(input distance, input speed, output torque);\n assign torque = distance & speed;\nendmodule\n");
+        assert!(own.names().iter().any(|n| n == "distance") && !own.is_motor());
     }
 }

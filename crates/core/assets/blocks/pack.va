@@ -1,0 +1,20 @@
+// A battery that gets empty. Its current is counted, and its volts fall with the charge.
+`include "disciplines.vams"
+
+module pack(p, n);
+  output p;
+  inout n;
+  electrical p, n;
+
+  parameter real volts = 7.4 from [0.5:60];        // Full, and without a load
+  parameter real mah = 2000 from [0.001:100000];    // Its charge
+  parameter real r = 0.15 from [0.01:100];         // Ohms inside
+
+  real gone;
+
+  analog begin
+    // The share of the charge that is used. The current flows out of p.
+    gone = min(idt(-I(p, n), 0) / (mah * 3.6), 1);
+    V(p, n) <+ volts * (1 - 0.25 * gone) * (gone < 1 ? 1 : 0) + r * I(p, n);
+  end
+endmodule

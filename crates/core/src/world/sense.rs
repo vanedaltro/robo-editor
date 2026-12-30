@@ -4,6 +4,7 @@ use super::math::{Pose, Quat, V3, v3};
 use super::mechanics::tilt;
 use super::shapes::Room;
 use crate::circuit::Kind;
+use crate::own::verilog::Feel;
 
 /// What a sensor takes from its surroundings, in place of what is set by hand.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,19 +86,20 @@ pub fn sense(kind: Kind, room: &Room, part: u32, at: &Pose, carrier: &Pose, spin
             let up = carrier.turn.turn(V3::UP).z;
             (Some(Sense::Dials(vec![(0, -pitch.to_degrees()), (1, roll.to_degrees()), (2, (spin * up).to_degrees())])), None)
         }
-        Kind::LightSensor => {
-            // Some light is everywhere.
-            let mut light = 0.1;
-            for l in &room.lamps {
-                let to = l.at - at.at;
-                let away = to.length();
-                if to.z > 0. && away > 1e-6 && room.look(at.at, to.unit(), away).is_none_or(|h| h.away >= away) {
-                    // As bright as given right below the lamp, and weaker with the square of the way.
-                    light += l.light * (l.at.z / away).powi(3);
+        Kind::Own(own) => {
+            let mut ray = None;
+            let dials: Vec<(usize, f64)> = own.feels().into_iter().map(|(feel, dial)| (dial, match feel {
+                Feel::Brightness => bright(room, at),
+                Feel::Distance => {
+                    let hit = room.look(at.at, ahead, EAR);
+                    let away = hit.map_or(EAR, |h| h.away);
+                    ray = Some(Ray { part, from: at.at, to: at.at + ahead * away, hit: hit.is_some() });
+                    away * 100.
                 }
-            }
-            (Some(Sense::Dials(vec![(0, light.min(1.) * 100.)])), None)
+            })).collect();
+            ((!dials.is_empty()).then_some(Sense::Dials(dials)), ray)
         }
+        Kind::LightSensor => (Some(Sense::Dials(vec![(0, bright(room, at))])), None),
         Kind::Button => {
             // The button sticks out 5 mm.
             let hit = room.look(at.at - ahead * 0.01, ahead, 0.015).is_some();
@@ -105,6 +107,21 @@ pub fn sense(kind: Kind, room: &Room, part: u32, at: &Pose, carrier: &Pose, spin
         }
         _ => (None, None),
     }
+}
+
+/// The light at a place, in per cent.
+fn bright(room: &Room, at: &Pose) -> f64 {
+    // Some light is everywhere.
+    let mut light = 0.1;
+    for l in &room.lamps {
+        let to = l.at - at.at;
+        let away = to.length();
+        if to.z > 0. && away > 1e-6 && room.look(at.at, to.unit(), away).is_none_or(|h| h.away >= away) {
+            // As bright as given right below the lamp, and weaker with the square of the way.
+            light += l.light * (l.at.z / away).powi(3);
+        }
+    }
+    light.min(1.) * 100.
 }
 
 /// How much light comes back from the ground below a line sensor, at this place to its left.
