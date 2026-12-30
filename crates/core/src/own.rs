@@ -15,7 +15,7 @@ pub mod verilog;
 
 pub use chip::{Chip, Code, I2c};
 pub use formula::{Formula, Text, Values};
-pub use verilog::Verilog;
+pub use verilog::{Place, Verilog};
 
 use crate::circuit::{Circuit, Kind, Part, Spec, Value};
 use crate::clock::Instant;
@@ -376,6 +376,11 @@ impl Circuit {
 impl Design {
     pub fn legs(&self) -> usize {
         self.spec.terminals.len()
+    }
+
+    /// Whether it turns a shaft, which can have a wheel.
+    pub fn is_motor(&self) -> bool {
+        self.verilog.as_ref().is_some_and(Verilog::is_motor)
     }
 
     pub fn names(&self) -> Vec<String> {

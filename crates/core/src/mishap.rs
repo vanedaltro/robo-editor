@@ -60,7 +60,7 @@ fn measures(kind: Kind) -> usize {
 }
 
 fn turns(kind: Kind) -> bool {
-    matches!(kind, Kind::DcMotor | Kind::EncoderMotor | Kind::Stepper | Kind::GearedStepper | Kind::Servo | Kind::Brushless)
+    matches!(kind, Kind::DcMotor | Kind::EncoderMotor | Kind::Stepper | Kind::GearedStepper | Kind::Servo | Kind::Brushless) || matches!(kind, Kind::Own(own) if own.is_motor())
 }
 
 /// The volts of a battery without load, and the ohms in it, when this share of the charge is left.

@@ -187,7 +187,7 @@ pub struct Mount {
 
 /// Motors that can drive a wheel.
 pub fn drives(kind: Kind) -> bool {
-    matches!(kind, Kind::DcMotor | Kind::EncoderMotor | Kind::Stepper | Kind::GearedStepper | Kind::Brushless)
+    matches!(kind, Kind::DcMotor | Kind::EncoderMotor | Kind::Stepper | Kind::GearedStepper | Kind::Brushless) || matches!(kind, Kind::Own(own) if own.is_motor())
 }
 
 /// Parts that notice something of the surroundings, or carry one that does.

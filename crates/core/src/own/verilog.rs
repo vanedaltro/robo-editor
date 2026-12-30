@@ -4,6 +4,7 @@
 use super::file::{self, Mistake};
 use super::{Design, Form, Own, Power, Shape, Shown, Text};
 use crate::circuit::{Part, Value};
+use crate::motor::{Motor, Rotor};
 use crate::schematic::block;
 use crate::spice::value;
 use crate::spice::veriloga::{self, Module, Way};
@@ -32,11 +33,27 @@ pub struct Verilog {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Port {
-    pub leg: usize,
+    pub at: Place,
     /// A voltage, and not just high or low.
     pub analog: bool,
     pub way: Way,
 }
+
+/// Where a port of the module leads to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Leg(usize),
+    /// Radians a second of the shaft, as volts. Solder's mechanics know them.
+    Speed,
+    /// Newton metres on the shaft, as volts, before friction.
+    Torque,
+}
+
+/// The ports that make a module a motor, and the parameters that say what its shaft is like.
+const SPEED: &str = "speed";
+const TORQUE: &str = "torque";
+const INERTIA: &str = "inertia";
+const FRICTION: &str = "friction";
 
 /// The language of a file by its ending, which is part of the name of such a part.
 pub fn language(id: &str) -> Option<Language> {
@@ -99,6 +116,12 @@ pub fn read(id: &str, source: &str) -> Result<Design, Mistake> {
     let electrical: Vec<&str> = ELECTRICAL.captures_iter(body).flat_map(|c| c.get(1).map_or("", |m| m.as_str()).split([',', ' ', '\n', '\t'])).map(str::trim).collect();
     let analog = |port: &str| !digital || language == Language::VerilogAms && electrical.contains(&port.split('[').next().unwrap_or(port));
     let has_digital = m.ports.iter().any(|p| !analog(p));
+    let is = |name: &str, way: Way| m.ports.iter().any(|p| p == name && analog(p) && m.way(p) == way);
+    let motor = is(SPEED, Way::Input) && is(TORQUE, Way::Output);
+    let shaft = |p: &str| motor && (p == SPEED || p == TORQUE);
+    if motor && m.ports.len() == 2 {
+        return Err(here("a motor needs legs besides speed and torque".into()));
+    }
 
     let supplies = if has_digital { 2 } else { 0 };
     if m.ports.len() + supplies > MOST_LEGS {
@@ -113,7 +136,7 @@ pub fn read(id: &str, source: &str) -> Result<Design, Mistake> {
 
     // Outputs in the row above, and everything else below, as wide as the names need.
     let step = if m.ports.iter().any(|p| p.chars().count() > 4) { 2 } else { 1 };
-    let (mut below, mut above): (Vec<String>, Vec<String>) = m.ports.iter().cloned().partition(|p| m.way(p) != Way::Output);
+    let (mut below, mut above): (Vec<String>, Vec<String>) = m.ports.iter().filter(|p| !shaft(p)).cloned().partition(|p| m.way(p) != Way::Output);
     if below.is_empty() || above.is_empty() {
         let mut all = [below, above].concat();
         above = all.split_off(all.len().div_ceil(2));
@@ -126,7 +149,7 @@ pub fn read(id: &str, source: &str) -> Result<Design, Mistake> {
     let place = |row: &[String], y: i32| row.iter().enumerate().map(|(i, n)| (n.clone(), i as i32 * step, y)).collect::<Vec<_>>();
     let terminals = [place(&below, 0), place(&above, -3)].concat();
     let leg = |name: &str| terminals.iter().position(|t| t.0 == name).unwrap_or(0);
-    let ports = m.ports.iter().map(|p| Port { leg: leg(p), analog: analog(p), way: m.way(p) }).collect();
+    let ports = m.ports.iter().map(|p| Port { at: match p.as_str() { SPEED if motor => Place::Speed, TORQUE if motor => Place::Torque, _ => Place::Leg(leg(p)) }, analog: analog(p), way: m.way(p) }).collect();
     let right = below.len().max(above.len()).saturating_sub(1) as f32 * step as f32;
     let body = (-0.6, -2.7, right.max(2.) + 0.6, -0.3);
     let power = has_digital.then(|| Power { plus: leg(pair.0), minus: leg(pair.1), least: LEAST, most: MOST });
@@ -145,13 +168,31 @@ pub fn read(id: &str, source: &str) -> Result<Design, Mistake> {
         id: id.into(),
         spec: file::spec(m.name.clone(), terminals, body),
         dials,
-        about: format!("A block in {} from {}", block::title(language), super::path(id)),
+        about: format!("A {} in {} from {}", if motor { "motor" } else { "block" }, block::title(language), super::path(id)),
         power, i2c: None, code: None, inner: 0, elements: Vec::new(), shapes, color: 0x1c2329, reading: None, warnings: Vec::new(), problem: None,
         verilog: Some(verilog),
     })
 }
 
 impl Verilog {
+    /// Whether something in it goes on by itself, as the current of a coil does.
+    pub fn has_memory(&self) -> bool {
+        ["ddt", "idt"].iter().any(|w| self.source.contains(w))
+    }
+
+    /// Whether it turns a shaft.
+    pub fn is_motor(&self) -> bool {
+        self.ports.iter().any(|p| p.at == Place::Speed)
+    }
+
+    /// What the shaft feels of a motor. What the module does not tell is as in a common one.
+    pub fn rotor(&self, p: &Part) -> Option<Rotor> {
+        let all = self.settings(p);
+        let usual = Motor::default().rotor();
+        let of = |name: &str, usual: f64| all.iter().find(|s| s.0 == name).map_or(usual, |s| s.1);
+        self.is_motor().then(|| Rotor { inertia: of(INERTIA, usual.inertia).max(1e-9), drag: of(FRICTION, usual.drag).max(0.) })
+    }
+
     /// The parameters with what the dials of a part say.
     pub fn settings(&self, p: &Part) -> Vec<(String, f64)> {
         self.params.iter().zip(p.dials()).map(|((name, whole), d)| (name.clone(), if *whole { d.1.round() } else { d.1 })).collect()
@@ -163,7 +204,8 @@ impl Verilog {
         let mut out: Vec<(String, String)> = Vec::new();
         let mut last: Option<(&str, u64)> = None;
         for p in self.ports.iter().filter(|p| p.way == Way::Output) {
-            let (name, volts) = (own.spec.terminals[p.leg].0, shown.volts.get(p.leg).copied()?);
+            let Place::Leg(leg) = p.at else { continue };
+            let (name, volts) = (own.spec.terminals[leg].0, shown.volts.get(leg).copied()?);
             if p.analog {
                 out.push((name.into(), format!("{volts:.2} V")));
                 last = None;
@@ -182,6 +224,9 @@ impl Verilog {
         (!words.is_empty()).then(|| words.join(", "))
     }
 }
+
+/// A motor to begin with.
+pub const MOTOR: &str = include_str!("../../assets/blocks/gear_motor.va");
 
 /// The text of a new file: a module that already does something.
 pub fn example(id: &str) -> String {

@@ -117,6 +117,8 @@ pub struct PartState {
     /// Shaft position in degrees. For a battery the hours that it lasts with what it gave on average since the start, or 0 while that is not known. For a stepper motor, counted on through all turns. For a shift register the byte it holds. For a text display its contrast from 0 to 1, or -1 until a program sets it up.
     pub angle: f32,
     pub rpm: f32,
+    /// Newton metres that a motor in Verilog-A gives, before friction.
+    pub torque: f32,
     /// Amps through the part, averaged over the PWM period.
     pub amps: f32,
     /// Volts across the part, or between its supply pins. I2C parts only answer with enough of it.
@@ -219,6 +221,10 @@ impl Frame {
     /// The reading shown under a part.
     pub fn reading(&self, p: &Part) -> Option<String> {
         match p.kind {
+            Kind::Own(own) if own.is_motor() => {
+                let s = self.parts.get(&p.id)?;
+                Some(format!("{:.0} rpm, {:.3} N m", s.rpm, s.torque))
+            }
             Kind::Own(own) => own.read_out(p, self.own.get(&p.id)?),
             kind => self.parts.get(&p.id)?.reading(kind),
         }

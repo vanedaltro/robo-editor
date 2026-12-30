@@ -1,0 +1,22 @@
+// A brushed gear motor. The ports speed and torque are its shaft, and not legs:
+// Solder says how fast it turns, in radians a second, and moves the wheel with the
+// torque, in newton metres. With a robot, that is the wheel on the ground.
+`include "disciplines.vams"
+
+module gear_motor(p, n, speed, torque);
+  inout p, n;
+  input speed;
+  output torque;
+  electrical p, n, speed, torque;
+
+  parameter real r = 4 from [0.01:1000];           // Ohms of the winding
+  parameter real l = 2m from [1u:1];               // Its inductance, in henry
+  parameter real k = 0.273 from [0.0001:10];       // N m for each amp, and volts for each rad/s
+  parameter real inertia = 1.86m from [1u:1];      // kg m2 at the shaft, with the gears and the wheel
+  parameter real friction = 0.0195 from [0:10];    // N m that it takes to keep it turning
+
+  analog begin
+    V(p, n) <+ r * I(p, n) + l * ddt(I(p, n)) + k * V(speed);
+    V(torque) <+ k * I(p, n);
+  end
+endmodule

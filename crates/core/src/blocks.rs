@@ -7,7 +7,7 @@
 
 use crate::circuit::Part;
 use crate::generator::thin;
-use crate::own::{Own, Verilog};
+use crate::own::{Own, Place, Verilog};
 use crate::spice::live::{EDGE, Live, Outside, Source, Stretch};
 use crate::spice::pace::{Paced, between};
 use crate::spice::veriloga::{Way, digital};
@@ -26,6 +26,12 @@ const ANALOG: f64 = 1.;
 const INSIDE: f64 = 50.;
 /// What an open leg has to ground.
 pub const OPEN: f64 = 1e8;
+/// Volts at which something gives way when nothing takes the current of a coil, as a transistor does.
+const BREAKS: f64 = 60.;
+/// Ohms of what then takes it.
+const GIVES: f64 = 0.1;
+/// Amps to look for that with, at least.
+const LEAST_AMPS: f64 = 0.1;
 /// Pieces in which one step of the breadboard follows the blocks.
 const PIECES: usize = 150;
 const COARSE: usize = 40;
@@ -61,8 +67,42 @@ struct Net {
     digital: bool,
     /// A block drives it all the time.
     driven: bool,
+    /// There may be a coil in the block, whose current goes on when the breadboard lets go.
+    coil: bool,
     /// The block that gives it its voltage, or takes it.
     owner: usize,
+}
+
+/// What the breadboard does to a net: volts behind ohms for small currents, and for a coil the
+/// volts above and below which something else takes the current, such as a diode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Around {
+    pub source: Source,
+    pub limits: (f64, f64),
+}
+
+impl Default for Around {
+    fn default() -> Self {
+        Self { source: Source { volts: 0., siemens: 1. / OPEN }, limits: (BREAKS, -BREAKS) }
+    }
+}
+
+/// How the breadboard is asked what it does to the coils: without their current, or with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    Nothing,
+    In,
+    Out,
+}
+
+/// The shaft of a block that is a motor.
+#[derive(Clone, Copy, Default)]
+struct Shaft {
+    /// Its place in the list of blocks.
+    block: usize,
+    /// Radians a second, and the mean newton metres of the last stretch.
+    speed: f64,
+    torque: f64,
 }
 
 #[derive(Default)]
@@ -80,11 +120,16 @@ pub struct Blocks {
     nets: Vec<Net>,
     /// For each leg of each block its net. What stays the same can go on running.
     wires: Vec<Vec<Option<usize>>>,
+    shafts: Vec<Shaft>,
     run: Run,
     /// The volts of each block's supply as the run began, or none without power, and now.
     high: Vec<Option<f64>>,
     now: Vec<f64>,
-    sources: Vec<Source>,
+    around: Vec<Around>,
+    /// The most amps of each net in the last stretch, and the mean of those that a block gives.
+    most: Vec<f64>,
+    flow: Vec<f64>,
+    ask: Option<Ask>,
     pub pace: Paced,
     /// Volts of what the blocks drive the nets with, for the time that the sketch told last.
     heard: Stretch,
@@ -114,36 +159,102 @@ impl Blocks {
         let mut wires: Vec<Vec<Option<usize>>> = Vec::new();
         for (owner, p) in parts.iter().enumerate() {
             wires.push(p.verilog().ports.iter().map(|port| {
-                let node = p.nodes[port.leg];
+                let Place::Leg(leg) = port.at else { return None };
+                let node = p.nodes[leg];
                 if node == GROUND {
                     return None;
                 }
                 let at = nets.iter().position(|n| n.node == node).unwrap_or_else(|| {
-                    nets.push(Net { node, digital: true, driven: false, owner });
+                    nets.push(Net { node, digital: true, driven: false, coil: false, owner });
                     nets.len() - 1
                 });
                 let net = &mut nets[at];
                 net.digital &= !port.analog;
+                net.coil |= port.analog && port.way == Way::Both && p.verilog().has_memory();
                 if port.way == Way::Output && !net.driven {
                     (net.driven, net.owner) = (true, owner);
                 }
                 Some(at)
             }).collect());
         }
+        nets.iter_mut().for_each(|n| n.coil &= !n.driven);
         let same = wires == self.wires && parts.len() == self.parts.len()
             && parts.iter().zip(&self.parts).all(|(a, b)| a.part == b.part && a.own == b.own && a.settings == b.settings);
-        (self.parts, self.nets, self.wires) = (parts, nets, wires);
+        let shafts: Vec<Shaft> = parts.iter().enumerate().filter(|(_, p)| p.verilog().is_motor())
+            .map(|(block, p)| Shaft { block, ..self.shaft(p.part).copied().unwrap_or_default() }).collect();
+        (self.parts, self.nets, self.wires, self.shafts) = (parts, nets, wires, shafts);
         self.playing = None;
         if !same {
             self.restart();
         }
     }
 
+    fn shaft(&self, part: u32) -> Option<&Shaft> {
+        self.shafts.iter().find(|s| self.parts[s.block].part == part)
+    }
+    /// The newton metres that a motor gives.
+    pub fn torque(&self, part: u32) -> Option<f64> {
+        self.shaft(part).map(|s| s.torque)
+    }
+    /// How fast the shafts turn from now on, in radians a second by part.
+    pub fn turn(&mut self, speed: impl Fn(u32) -> f64) {
+        for s in &mut self.shafts {
+            s.speed = speed(self.parts[s.block].part);
+        }
+    }
+    /// The nets with coils, in their order.
+    fn coils(&self) -> impl Iterator<Item = usize> + '_ {
+        self.nets.iter().enumerate().filter(|n| n.1.coil).map(|n| n.0)
+    }
+    /// All that is outside, for Ohmic: a source for each net, then two limits for each with a coil.
+    fn outside(&self, around: &[Around]) -> Vec<Source> {
+        let limit = |volts| Source { volts, siemens: 1. / GIVES };
+        around.iter().map(|a| a.source).chain(self.coils().flat_map(|i| [limit(around[i].limits.0), limit(around[i].limits.1)])).collect()
+    }
+    /// Has the coils send their current into the breadboard, take it out or do nothing, until
+    /// it is asked for something else.
+    pub fn ask(&mut self, ask: Option<Ask>) {
+        self.ask = ask;
+    }
+    /// Whether there may be a coil on each of the nets.
+    pub fn coiled(&self) -> Vec<bool> {
+        self.nets.iter().map(|n| n.coil).collect()
+    }
+    pub fn has_coils(&self) -> bool {
+        self.nets.iter().any(|n| n.coil)
+    }
+    /// The amps that a net with a coil is asked with.
+    fn asked(&self, net: usize) -> f64 {
+        self.most[net].max(LEAST_AMPS)
+    }
+    /// The limits of each net with a coil, from what the breadboard answered to its current.
+    pub fn limits(&self, around: &mut [Around], into: &[f64], out: &[f64]) {
+        for i in self.coils() {
+            let (amps, a) = (self.asked(i), &mut around[i]);
+            let straight = amps / a.source.siemens;
+            // A diode holds the net where the current alone would take it further.
+            let round = |v: f64| (v * 100.).round() / 100.;
+            if into[i] < a.source.volts + straight - 0.3 {
+                a.limits.0 = round(into[i] - amps * GIVES).min(BREAKS);
+            }
+            if out[i] > a.source.volts - straight + 0.3 {
+                a.limits.1 = round(out[i] + amps * GIVES).max(-BREAKS);
+            }
+        }
+    }
+    /// What Solder does to the shafts, after the nets in the list of what is outside.
+    fn turning(&self) -> impl Iterator<Item = (String, Source)> + '_ {
+        self.shafts.iter().flat_map(|s| {
+            [(speed_name(s.block), Source { volts: s.speed, siemens: 1. }), (torque_name(s.block), Source { volts: 0., siemens: 1. / OPEN })]
+        })
+    }
+
     fn restart(&mut self) {
+        self.shafts.iter_mut().for_each(|s| s.torque = 0.);
         let (n, m) = (self.nets.len(), self.parts.len());
         self.run = Run::Waiting;
         (self.high, self.now, self.amps) = (vec![None; m], vec![0.; m], vec![(0., 0.); m]);
-        self.sources = vec![Source { volts: 0., siemens: 1. / OPEN }; n];
+        (self.around, self.most, self.flow, self.ask) = (vec![Around::default(); n], vec![0.; n], vec![0.; n], None);
         (self.aim, self.ohms) = (vec![0.; n], vec![None; n]);
         (self.pace.due, self.heard, self.playing) = (Stretch::default(), Stretch::default(), None);
     }
@@ -182,8 +293,18 @@ impl Blocks {
         let (mut text, mut files) = (String::from("Blocks\n"), Vec::new());
         for (i, p) in self.parts.iter().enumerate() {
             let (Some(high), v) = (self.high[i], p.verilog()) else { continue };
-            let nets: Vec<String> = self.wires[i].iter().map(|n| n.map_or("0".into(), net_name)).collect();
+            let nets: Vec<String> = self.wires[i].iter().zip(&v.ports).map(|(n, port)| match port.at {
+                Place::Leg(_) => n.map_or("0".into(), net_name),
+                Place::Speed => speed_name(i),
+                Place::Torque => torque_name(i),
+            }).collect();
             card(&mut text, &mut files, v, i, &nets, &p.settings, high);
+        }
+        for i in self.coils() {
+            text += &format!("Dhigh{0} {1} high{0} limit\nDlow{0} low{0} {1} limit\n", i + 1, net_name(i));
+        }
+        if self.has_coils() {
+            text += ".model limit d(is=1e-9 n=0.05)\n";
         }
         Job { inside: files, currents: false, ..Job::new(text, FOLDER) }
     }
@@ -193,26 +314,36 @@ impl Blocks {
         matches!(self.run, Run::Waiting) && self.high.iter().any(Option::is_some)
     }
 
-    pub fn start(&mut self, sources: Vec<Source>) {
-        self.sources = self.scaled(sources);
-        let outside: Vec<Outside> = self.sources.iter().enumerate().map(|(i, s)| Outside { net: net_name(i), source: *s }).collect();
+    pub fn start(&mut self, around: Vec<Around>) {
+        self.around = self.scaled(around);
+        let outside: Vec<Outside> = self.names().into_iter().zip(self.outside(&self.around)).map(|(net, source)| Outside { net, source })
+            .chain(self.turning().map(|(net, source)| Outside { net, source })).collect();
         self.run = match Live::start(&self.job(), &outside) {
             Ok(live) => Run::Live(Box::new(live)),
             Err(why) => Run::Over(why.into_iter().filter(|p| p.severity == Severity::Error).collect()),
         };
     }
 
-    fn scaled(&self, sources: Vec<Source>) -> Vec<Source> {
-        sources.into_iter().zip(&self.nets).map(|(s, n)| Source { volts: s.volts * self.scale(n), ..s }).collect()
+    fn names(&self) -> Vec<String> {
+        (0..self.nets.len()).map(net_name).chain(self.coils().flat_map(|i| [format!("high{}", i + 1), format!("low{}", i + 1)])).collect()
+    }
+
+    fn scaled(&self, around: Vec<Around>) -> Vec<Around> {
+        around.into_iter().zip(&self.nets).map(|(a, n)| Around { source: Source { volts: a.source.volts * self.scale(n), ..a.source }, ..a }).collect()
     }
 
     /// Lets time pass in the blocks. From each of these seconds on, the breadboard does this to
     /// the nets.
-    pub fn advance(&mut self, changes: Vec<(f64, Vec<Source>)>, dt: f64) {
+    pub fn advance(&mut self, changes: Vec<(f64, Vec<Around>)>, dt: f64) {
         let dt = dt.max(1e-6);
-        let changes: Vec<(f64, Vec<Source>)> = changes.into_iter().map(|(at, s)| (at, self.scaled(s))).collect();
+        let before = self.outside(&self.around);
+        let last = changes.last().map(|c| self.scaled(c.1.clone()));
+        let changes: Vec<(f64, Vec<Source>)> = changes.into_iter().map(|(at, a)| (at, self.outside(&self.scaled(a)))).collect();
+        let coils: Vec<usize> = self.coils().collect();
         let Run::Live(live) = &mut self.run else { return };
-        let list: Vec<(f64, usize, Source)> = changes.iter().flat_map(|(at, all)| all.iter().enumerate().map(|(i, s)| (*at, i, *s))).collect();
+        let count = before.len();
+        let turning = self.shafts.iter().enumerate().map(|(i, s)| (0., count + 2 * i, Source { volts: s.speed, siemens: 1. }));
+        let list: Vec<(f64, usize, Source)> = turning.chain(changes.iter().flat_map(|(at, all)| all.iter().enumerate().map(|(i, s)| (*at, i, *s)))).collect();
         let begin = live.time();
         let mut done = match live.advance(&list, dt) {
             Ok(done) => done,
@@ -221,14 +352,18 @@ impl Blocks {
                 (self.pace.due, self.heard, self.playing) = (Stretch::default(), Stretch::default(), None);
                 self.ohms.fill(None);
                 self.amps.fill((0., 0.));
+                self.shafts.iter_mut().for_each(|s| s.torque = 0.);
                 return;
             }
         };
         live.said();
+        for (i, s) in self.shafts.iter_mut().enumerate() {
+            s.torque = mean(&done.times, &done.volts[count + 2 * i + 1], begin, begin + dt);
+        }
         self.amps.iter_mut().for_each(|a| *a = (0., 0.));
-        for (i, net) in self.nets.iter().enumerate() {
-            // Amps that the blocks give to the net at each time.
-            let mut line: Vec<(f64, Source)> = vec![(0., self.sources[i])];
+        // Amps that the blocks give to something outside at each time.
+        let given = |i: usize| -> Vec<f64> {
+            let mut line: Vec<(f64, Source)> = vec![(0., before[i])];
             for (at, all) in &changes {
                 let last = line[line.len() - 1].1;
                 if all[i] != last {
@@ -236,7 +371,7 @@ impl Blocks {
                 }
             }
             let mut k = 0;
-            let amps: Vec<f64> = done.times.iter().zip(&done.volts[i]).map(|(t, v)| {
+            done.times.iter().zip(&done.volts[i]).map(|(t, v)| {
                 let t = t - begin;
                 while line.get(k + 1).is_some_and(|l| l.0 <= t) {
                     k += 1;
@@ -244,10 +379,20 @@ impl Blocks {
                 let (since, from) = line[k];
                 let volts = line.get(k + 1).filter(|l| l.1 != from).map_or(from.volts, |l| from.volts + (l.1.volts - from.volts) * ((t - since) / EDGE).clamp(0., 1.));
                 (v - volts) * from.siemens
-            }).collect();
+            }).collect()
+        };
+        let mut amps: Vec<Vec<f64>> = (0..self.nets.len()).map(given).collect();
+        for (k, i) in coils.iter().enumerate() {
+            for more in [0, 1].map(|side| given(self.nets.len() + 2 * k + side)) {
+                amps[*i].iter_mut().zip(more).for_each(|(a, m)| *a += m);
+            }
+        }
+        done.volts.truncate(self.nets.len());
+        for ((i, net), amps) in self.nets.iter().enumerate().zip(amps) {
             let scale = self.scale(net);
             // An edge moves within nanoseconds, where the amps are not worth a look.
             let most = done.times.windows(2).zip(amps.windows(2)).filter(|(t, _)| t[1] - t[0] > 10. * EDGE).map(|(_, a)| a[0].abs().min(a[1].abs())).fold(0., f64::max);
+            (self.most[i], self.flow[i]) = (most, mean(&done.times, &amps, begin, begin + dt));
             let (within, ohms) = match Self::behind(net) {
                 Some((within, ohms)) => (within, Some(ohms)),
                 // It takes what it needs, but does not hold the net.
@@ -267,8 +412,8 @@ impl Blocks {
                 *sum = (sum.0 + given, sum.1.max(most / scale));
             }
         }
-        if let Some((_, last)) = changes.into_iter().next_back() {
-            self.sources = last;
+        if let Some(last) = last {
+            self.around = last;
         }
         self.pace.due.append(&done);
         if self.fresh {
@@ -308,7 +453,8 @@ impl Blocks {
     /// The times at which something other than a straight line begins. None if there are too many.
     fn corners(&self, s: &Stretch) -> Option<Vec<f64>> {
         let mut all = Vec::new();
-        for (volts, _) in s.volts.iter().zip(&self.ohms).filter(|v| v.1.is_some()) {
+        // Of a coil only the current matters, which is slow.
+        for ((volts, _), _) in s.volts.iter().zip(&self.ohms).zip(&self.nets).filter(|((_, ohms), net)| ohms.is_some() && !net.coil) {
             let points: Vec<(f64, f64)> = s.times.iter().copied().zip(volts.iter().copied()).collect();
             let few = thin(&points);
             // A line that stands still has only its ends.
@@ -346,7 +492,17 @@ impl Blocks {
 
     /// What drives each net at that moment: its node, the volts, and the ohms unless it is open.
     pub fn drives(&self) -> impl Iterator<Item = (usize, f64, Option<f64>)> + '_ {
-        self.nets.iter().zip(&self.aim).zip(&self.ohms).map(|((n, v), ohms)| (n.node, *v, *ohms))
+        self.nets.iter().zip(&self.aim).zip(&self.ohms).enumerate().map(|(i, ((n, v), ohms))| match self.ask.filter(|_| n.coil) {
+            // The same current whatever the breadboard switches meanwhile, until something breaks.
+            None if n.coil && ohms.is_some() => {
+                let ohms = (BREAKS / self.flow[i].abs().max(1e-9)).min(FAR);
+                (n.node, v + self.flow[i] * ohms, Some(ohms))
+            }
+            None => (n.node, *v, *ohms),
+            Some(Ask::Nothing) => (n.node, 0., None),
+            // Volts so far away that the amps are the same whatever happens here.
+            Some(ask) => (n.node, self.asked(i) * if ask == Ask::In { FAR } else { -FAR }, Some(FAR)),
+        })
     }
 
     /// What the outputs take from the supply of each block, as a resistor.
@@ -382,11 +538,21 @@ impl Blocks {
     }
 }
 
+/// Ohms that make a source of volts one of amps.
+const FAR: f64 = 1e6;
 /// Where the files of blocks are for Ohmic. It is no place on the disk.
 const FOLDER: &str = "/solder-blocks";
 
 fn net_name(i: usize) -> String {
     format!("net{}", i + 1)
+}
+
+/// The nets of the shaft of a block.
+fn speed_name(i: usize) -> String {
+    format!("speed{}", i + 1)
+}
+fn torque_name(i: usize) -> String {
+    format!("torque{}", i + 1)
 }
 
 /// Adds the lines of one block, and its file.

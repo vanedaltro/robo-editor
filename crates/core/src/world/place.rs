@@ -10,7 +10,7 @@ use super::shapes::Room;
 use crate::circuit::{Circuit, End, Kind};
 use crate::engine::{Engine, Frame, Pin, Reading, Sensed};
 use crate::mishap::{self, Mishap};
-use crate::motor::{self, Motor};
+use crate::motor::{self, Motor, Rotor};
 use crate::power::Sleep;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -105,6 +105,8 @@ pub struct World {
     make: Make,
     kinds: HashMap<u32, Kind>,
     motors: HashMap<u32, Motor>,
+    /// Of motors in Verilog-A.
+    rotors: HashMap<u32, Rotor>,
     stage: Option<Stage>,
     /// Buttons that the user holds, and those that the room does.
     fingers: HashSet<u32>,
@@ -119,7 +121,7 @@ impl World {
     }
 
     pub fn with(inner: Box<dyn Engine>, circuit: &Circuit, make: Make) -> Self {
-        Self { inner, make, kinds: kinds(circuit), motors: motors(circuit), stage: None, fingers: HashSet::new(), bumped: HashSet::new(), mishaps: Vec::new(), time: 0. }
+        Self { inner, make, kinds: kinds(circuit), motors: motors(circuit), rotors: rotors(circuit), stage: None, fingers: HashSet::new(), bumped: HashSet::new(), mishaps: Vec::new(), time: 0. }
     }
 
     fn play(&mut self, frame: &mut Frame, dt: f64) {
@@ -138,6 +140,7 @@ impl World {
                     drives.push((w.part, Drive::Speed((now - before) / dt)));
                 }
                 Kind::Brushless => drives.push((w.part, Drive::Speed((s.rpm as f64 / 60.) * std::f64::consts::TAU))),
+                Kind::Own(_) => drives.extend(self.rotors.get(&w.part).map(|r| (w.part, Drive::Torque(s.torque as f64, *r)))),
                 _ => {}
             }
         }
@@ -193,6 +196,13 @@ fn motors(circuit: &Circuit) -> HashMap<u32, Motor> {
     circuit.parts.iter().filter(|p| motor::is_dc(p.kind)).map(|p| (p.id, Motor::of(p))).collect()
 }
 
+fn rotors(circuit: &Circuit) -> HashMap<u32, Rotor> {
+    circuit.parts.iter().filter_map(|p| {
+        let Kind::Own(own) = p.kind else { return None };
+        Some((p.id, own.verilog.as_ref()?.rotor(p)?))
+    }).collect()
+}
+
 fn kinds(circuit: &Circuit) -> HashMap<u32, Kind> {
     circuit.parts.iter().map(|p| (p.id, p.kind)).collect()
 }
@@ -225,7 +235,7 @@ impl Engine for World {
         }
     }
     fn set_circuit(&mut self, circuit: Circuit) {
-        (self.kinds, self.motors) = (kinds(&circuit), motors(&circuit));
+        (self.kinds, self.motors, self.rotors) = (kinds(&circuit), motors(&circuit), rotors(&circuit));
         self.inner.set_circuit(circuit);
     }
     fn set_pressed(&mut self, buttons: HashSet<u32>) {
