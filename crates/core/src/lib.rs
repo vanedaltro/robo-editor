@@ -14,6 +14,7 @@ pub mod beside;
 pub mod blocks;
 pub mod board;
 pub mod bus;
+pub mod call;
 pub mod capture;
 pub mod check;
 pub mod circuit;

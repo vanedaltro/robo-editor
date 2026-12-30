@@ -47,11 +47,11 @@ use solder_core::toolchain::Action;
 use std::path::PathBuf;
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.active_schematic().is_some() || self.active_machine().is_some() {
             self.render_schematic(cx).into_any_element()
         } else if self.project.is_some() {
-            self.render_project(cx).into_any_element()
+            self.render_project(window, cx).into_any_element()
         } else {
             self.render_welcome(cx).into_any_element()
         };
@@ -73,6 +73,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::show_commands))
             .on_action(cx.listener(Self::toggle_comment))
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_every))
+            .on_action(cx.listener(Self::show_parameters))
             .on_action(cx.listener(Self::debug))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::toggle_breakpoint))
@@ -383,13 +386,13 @@ impl Workspace {
             .child(self.render_status_bar(cx))
     }
 
-    fn render_project(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_project(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (files, editor) = if self.show_circuit && self.show_world {
             (self.render_world_side(cx), self.arena.clone().into_any_element())
         } else if self.show_circuit {
             (self.render_palette(cx).into_any_element(), self.render_bench(cx).into_any_element())
         } else {
-            (self.render_files(cx).into_any_element(), self.render_editor(cx))
+            (self.render_files(cx).into_any_element(), self.render_editor(window, cx))
         };
         let tabs = self.render_tabs(cx);
         let editor = v_flex().size_full().child(tabs).child(div().flex_1().min_h_0().child(editor));
@@ -474,7 +477,7 @@ impl Workspace {
             })))
     }
 
-    fn render_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_editor(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let Some(active) = self.active_tab() else {
             return v_flex()
@@ -489,6 +492,9 @@ impl Workspace {
             .size_full()
             .capture_any_mouse_down(cx.listener(Self::press_editor))
             .child(Editor::new(&active.editor).readonly(active.read_only).bordered(false).appearance(false).size_full())
+            // The editor hears it as well, and closes its own lists.
+            .capture_action(cx.listener(|this, _: &gpui_component::input::Escape, _, cx| this.close_call(cx)))
+            .children(self.render_parameters(window, cx))
             .into_any_element()
     }
 

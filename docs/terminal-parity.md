@@ -7,12 +7,13 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Edit, save, highlight, find in a file | Yes | Yes | | |
 | Replace in a file | Yes, in the find bar | Only in all files at once | | Small |
 | Files over 2,500 lines | With colours | Without colours, since termite needs seconds for each key otherwise | | Belongs in termite |
-| Several cursors | No | No | | Neither editor component has them |
+| Several cursors | Yes | No | | Belongs in termite |
 | Search in all files | Cmd/Ctrl+Shift+F | Ctrl+L, also replaces | | The desktop does not replace yet |
 | All commands by name | Cmd/Ctrl+Shift+P or F1 | Ctrl+P | | |
 | Versions with git | History tab: changes, keep a version, go back | No; use `git` beside it | | Small |
 | Several open files | Tabs | F4 and Ctrl+O; Ctrl+W closes | | |
 | Completion, definition | Yes | Yes | | |
+| Parameters of a call | Above the line | In the status line | | |
 | Explain a name | Hover | Hint in the status line, Alt+H for all of it | | |
 | Mistakes beside the text | Underlined | At the end of the line and in the margin | `check` | |
 | Ask about a mistake | Button | Command list | `ask` | |

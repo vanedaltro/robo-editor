@@ -72,6 +72,8 @@ pub struct Tab {
     /// The user was told the file changed on disk and may now overwrite it.
     conflict: bool,
     _change: Subscription,
+    /// Follows the caret of a file of text.
+    _moved: Option<Subscription>,
 }
 
 impl Tab {
@@ -166,6 +168,8 @@ pub struct Workspace {
     /// Compiler messages from the last build.
     pub compiler: Vec<Diagnostic>,
     pub language: Language,
+    /// The call whose parameters are shown.
+    pub typing: crate::parameters::Typing,
     analysis: Task<()>,
     closing: bool,
     _subscriptions: Vec<Subscription>,
@@ -230,6 +234,7 @@ impl Workspace {
             show_world: false,
             trials: Default::default(),
             history: Default::default(),
+            typing: Default::default(),
             rewind: Default::default(),
             reality: Default::default(),
             arena,
@@ -565,6 +570,7 @@ impl Workspace {
                 && let Some(ix) = this.tabs.iter().position(|t| t.editor == *editor)
             {
                 this.sync_language(ix, cx);
+                this.follow_call(editor, true, cx);
                 let tab = &mut this.tabs[ix];
                 tab.dirty = editor.read(cx).value().as_ref() != tab.saved;
                 // Line numbers from the last build no longer match this file.
@@ -574,8 +580,9 @@ impl Workspace {
                 cx.notify();
             }
         });
+        let moved = cx.observe(&editor, |this, editor, cx| this.follow_call(&editor, false, cx));
         self.watch_breakpoints(&path, &editor, cx);
-        Tab { path, language, editor, schematic: None, machine: None, saved: text, dirty: false, read_only, conflict: false, _change: change }
+        Tab { path, language, editor, schematic: None, machine: None, saved: text, dirty: false, read_only, conflict: false, _change: change, _moved: Some(moved) }
     }
 
     fn new_schematic_tab(&self, path: PathBuf, text: String, schematic: Schematic, window: &mut Window, cx: &mut Context<Self>) -> Tab {
@@ -629,7 +636,7 @@ impl Workspace {
             }
         });
         let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
-        Tab { language: syntax::Language::by_name(&path), path, editor, schematic: Some(schem), machine: None, saved: text, dirty: false, read_only, conflict: false, _change: change }
+        Tab { language: syntax::Language::by_name(&path), path, editor, schematic: Some(schem), machine: None, saved: text, dirty: false, read_only, conflict: false, _change: change, _moved: None }
     }
 
     fn new_machine_tab(&self, path: PathBuf, text: String, m: Machine, window: &mut Window, cx: &mut Context<Self>) -> Tab {
@@ -649,7 +656,7 @@ impl Workspace {
             }
         });
         let read_only = self.project.as_ref().is_some_and(|p| is_foreign(&path, &p.root));
-        Tab { language: syntax::Language::by_name(&path), path, editor, schematic: None, machine: Some(mach), saved: text, dirty: false, read_only, conflict: false, _change: change }
+        Tab { language: syntax::Language::by_name(&path), path, editor, schematic: None, machine: Some(mach), saved: text, dirty: false, read_only, conflict: false, _change: change, _moved: None }
     }
 
     /// The state machine in front, if there is one.

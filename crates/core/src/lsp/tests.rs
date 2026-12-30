@@ -81,6 +81,18 @@ impl Rig {
         answer(|tx| self.client.hover(&self.root.join(name), at, move |r| drop(tx.send(r)))).unwrap()
     }
 
+    /// Without an answer while the server still reads the file.
+    fn signature(&self, name: &str, at: Position) -> Help {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            if let Ok(Some(help)) = answer(|tx| self.client.signature(&self.root.join(name), at, move |r| drop(tx.send(r)))) {
+                return help;
+            }
+            assert!(Instant::now() < end, "no parameters");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn define(&self, name: &str, at: Position) -> Vec<Target> {
         answer(|tx| self.client.definition(&self.root.join(name), at, move |r| drop(tx.send(r)))).unwrap()
     }
@@ -175,6 +187,29 @@ fn a_fresh_arduino_project_gets_completion_definitions_hover_and_diagnostics() {
     rig.diagnostics("src/main.cpp", |d| d.is_empty());
 
     assert_eq!(root_files(&rig.root), [".solder", "platformio.ini", "src"], "only .solder is added");
+}
+
+#[test]
+fn a_call_shows_its_parameters_while_it_is_typed() {
+    let Some(rig) = arduino() else { return };
+    let text = rig.open_file("src/main.cpp").replace("setSpeed(10);", "setSpeed(");
+    rig.client.sync(&rig.root.join("src/main.cpp"), &text);
+    let help = rig.signature("src/main.cpp", after(&text, "/* 🤖é */ setSpeed("));
+    let shown = &help.signatures[help.shown(0)];
+    assert!(shown.label.contains("setSpeed"), "{help:?}");
+    assert_eq!(shown.parts(0)[1], "int speed", "{help:?}");
+}
+
+#[test]
+fn signatures_are_read_in_both_ways_of_writing() {
+    let help = signatures(&json!({ "activeSignature": 1, "activeParameter": 0, "signatures": [
+        { "label": "f(int a, int a2)", "documentation": { "kind": "markdown", "value": "Does it." }, "parameters": [{ "label": "int a" }, { "label": "int a2", "documentation": "Second." }] },
+        { "label": "f(🤖é x, y)", "parameters": [{ "label": [2, 7] }, { "label": [9, 10] }] },
+    ] })).unwrap();
+    assert_eq!((help.best, help.signatures[0].doc.as_str(), help.signatures[0].about[1].as_str()), (1, "Does it.", "Second."));
+    assert_eq!((help.signatures[0].parts(0)[1], help.signatures[0].parts(1)[1]), ("int a", "int a2"));
+    assert_eq!((help.signatures[1].parts(0)[1], help.signatures[1].parts(1)[1]), ("🤖é x", "y"));
+    assert_eq!((signatures(&Value::Null), signatures(&json!({ "signatures": [] }))), (None, None));
 }
 
 #[test]

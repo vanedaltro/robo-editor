@@ -19,6 +19,7 @@ mod language;
 mod live;
 mod log;
 mod outline;
+mod parameters;
 mod plugged;
 mod reality;
 mod recent;
@@ -102,6 +103,9 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new(shortcut!("s"), Save, None),
                 KeyBinding::new(shortcut!("/"), language::Comment, None),
+                KeyBinding::new(shortcut!("d"), language::SelectNext, Some("Input")),
+                KeyBinding::new(shortcut!("shift-l"), language::SelectEvery, Some("Input")),
+                KeyBinding::new(shortcut!("shift-space"), parameters::Parameters, Some("Input")),
                 KeyBinding::new(shortcut!("shift-f"), finder::Search, None),
                 KeyBinding::new(shortcut!("shift-p"), finder::Commands, None),
                 KeyBinding::new("f1", finder::Commands, None),

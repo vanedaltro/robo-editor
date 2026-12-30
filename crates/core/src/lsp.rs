@@ -9,6 +9,7 @@ mod flags;
 
 pub use clients::Clients;
 
+use crate::call::{Help, Signature};
 use crate::diagnostics::Diagnostic;
 use crate::pins::Severity;
 use crate::project::{Kind, Project};
@@ -408,6 +409,11 @@ impl Client {
         })
     }
 
+    /// The ways to call the function whose arguments are typed at `at`.
+    pub fn signature(&self, path: &Path, at: Position, reply: impl FnOnce(Result<Option<Help>>) + Send + 'static) -> Pending {
+        self.ask("textDocument/signatureHelp", path, at, move |r| reply(r.map(|(v, _)| signatures(&v))))
+    }
+
     pub fn definition(&self, path: &Path, at: Position, reply: impl FnOnce(Result<Vec<Target>>) + Send + 'static) -> Pending {
         let inner = self.0.clone();
         self.ask("textDocument/definition", path, at, move |r| reply(r.map(|(v, _)| targets(&v, &inner))))
@@ -764,6 +770,10 @@ fn serve(inner: &Arc<Inner>, tool: &Tool) -> Result<()> {
                     "completion": { "completionItem": { "documentationFormat": ["markdown", "plaintext"], "snippetSupport": false } },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "definition": { "linkSupport": true },
+                    "signatureHelp": { "signatureInformation": {
+                        "documentationFormat": ["markdown", "plaintext"],
+                        "parameterInformation": { "labelOffsetSupport": true },
+                    } },
                 },
             },
         } }));
@@ -1017,6 +1027,38 @@ fn markdown(v: &Value) -> String {
         }
         _ => String::new(),
     }
+}
+
+fn signatures(v: &Value) -> Option<Help> {
+    let signatures: Vec<Signature> = v["signatures"].as_array()?.iter().filter_map(|s| {
+        let label = s["label"].as_str()?.to_string();
+        let byte = |units: &Value| {
+            let (units, mut seen) = (units.as_u64()? as usize, 0);
+            let before = |c: &char| {
+                let before = seen < units;
+                seen += c.len_utf16();
+                before
+            };
+            Some(label.chars().take_while(before).map(char::len_utf8).sum::<usize>())
+        };
+        let mut done = 0;
+        let (mut parameters, mut about) = (Vec::new(), Vec::new());
+        for p in s["parameters"].as_array().into_iter().flatten() {
+            let found = match &p["label"] {
+                // Two parameters can read the same, so the search goes on after the last one.
+                Value::String(l) => label[done..].find(l.as_str()).map(|i| done + i..done + i + l.len()),
+                Value::Array(a) => a.first().and_then(byte).zip(a.get(1).and_then(byte)).map(|(a, b)| a..b.max(a)),
+                _ => None,
+            };
+            let Some(found) = found else { continue };
+            done = found.end;
+            parameters.push(found);
+            about.push(markdown(&p["documentation"]));
+        }
+        Some(Signature { label, parameters, doc: markdown(&s["documentation"]), about })
+    }).collect();
+    let best = (v["activeSignature"].as_u64().unwrap_or(0) as usize).min(signatures.len().checked_sub(1)?);
+    Some(Help { signatures, best })
 }
 
 fn targets(answer: &Value, inner: &Inner) -> Vec<Target> {

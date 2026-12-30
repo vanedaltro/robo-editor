@@ -2,6 +2,7 @@
 //! Verilog, which starts with the first such file.
 
 use super::{Client, Completion, Event, Hover, Pending, Position, Server, Target};
+use crate::call::Help;
 use crate::project::{Kind, Project};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -86,6 +87,10 @@ impl Clients {
 
     pub fn hover(&self, path: &Path, at: Position, reply: impl FnOnce(Result<Option<Hover>>) + Send + 'static) -> Pending {
         self.with(path, |c| c.hover(path, at, reply)).unwrap_or(NOTHING)
+    }
+
+    pub fn signature(&self, path: &Path, at: Position, reply: impl FnOnce(Result<Option<Help>>) + Send + 'static) -> Pending {
+        self.with(path, |c| c.signature(path, at, reply)).unwrap_or(NOTHING)
     }
 
     pub fn definition(&self, path: &Path, at: Position, reply: impl FnOnce(Result<Vec<Target>>) + Send + 'static) -> Pending {

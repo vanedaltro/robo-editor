@@ -601,7 +601,10 @@ fn status(app: &mut App, caret: Option<(u32, u32)>) -> Node {
             spans.push(span(" ", DIM));
             spans.extend(app.schematic_info().into_iter().map(|(text, color)| span(text, color)));
         }
-        _ if app.view == View::Code => spans.extend(app.language.hint(line, column).map(|h| span(h, DIM))),
+        _ if app.view == View::Code => match app.language.parameters(line, column) {
+            Some([before, at, after]) => spans.extend([span(before.as_str(), DIM), span(at.as_str(), COPPER), span(after.as_str(), DIM)]),
+            None => spans.extend(app.language.hint(line, column).map(|h| span(h, DIM))),
+        },
         _ => {}
     }
     Node::rich_text(12, RichText::new(spans)).with_id("status")

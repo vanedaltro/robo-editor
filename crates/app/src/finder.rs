@@ -1,6 +1,7 @@
 //! Three lists to choose from by typing: text in all files, files by name, and all commands.
 
 use crate::debugger::{Debug, Pause, RunToCursor, State, StepInto, StepOut, StepOver, StopDebugging, ToggleBreakpoint};
+use crate::parameters::Parameters;
 use crate::workspace::*;
 use crate::{DEMO, language, outline};
 use gpui::prelude::*;
@@ -194,6 +195,9 @@ fn entries() -> Vec<Entry> {
         entry("Go to symbol", "outline module function", code, |w, window, cx| w.show_outline(&outline::Outline, window, cx)).key(outline::Outline),
         entry("Go to the definition", "jump", code, |w, window, cx| w.go_to_definition(&language::Definition, window, cx)).key(language::Definition),
         entry("Comment the lines, or not", "toggle", code, |w, window, cx| w.toggle_comment(&language::Comment, window, cx)).key(language::Comment),
+        entry("Select the next place with the same text", "several cursors multiple occurrence", code, |w, window, cx| w.select_next(&language::SelectNext, window, cx)).key(language::SelectNext),
+        entry("Select every place with the same text", "several cursors multiple occurrences rename all", code, |w, window, cx| w.select_every(&language::SelectEvery, window, cx)).key(language::SelectEvery),
+        entry("Show the parameters of this function", "signature arguments help", code, |w, window, cx| w.show_parameters(&Parameters, window, cx)).key(Parameters),
         entry("Simulate, or stop the simulation", "run start play", project, |w, window, cx| w.simulate(&Simulate, window, cx)).key(Simulate),
         entry("Build", "compile", idle, |w, window, cx| w.build(&Build, window, cx)).key(Build),
         entry("Upload to the board", "flash", idle, |w, window, cx| w.upload(&Upload, window, cx)).key(Upload),

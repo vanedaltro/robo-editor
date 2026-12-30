@@ -33,7 +33,7 @@ Next are the points below, in this order.
 15. **Robot builder:** begun, in version 0.9.0. [Choose wheels, motors and sensors](docs/robot.md), and Solder wires them and writes the functions that drive the robot. There is [a tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html). Next for it: a robot built for real, more kinds of motors and drivers, and arms.
 
 16. **Mixed simulation:** begun, in version 0.10.0. [Ohmic](https://github.com/CyberdyneCorp/ohmic) simulates schematics with nothing to install, also in the browser demo, and [modules in Verilog, SystemVerilog, Verilog-A and Verilog-AMS](docs/guide.md#verilog-in-a-circuit) run beside the parts. Since version 0.11.0, [the program and a schematic run in one simulation](docs/guide.md#together-with-your-program), and [a vector of a Verilog module is one thick wire](docs/guide.md#buses). The delay between program and circuit is about 4 to 8 ms. Since version 0.12.0, both run together in the browser demo too. [A new block](docs/guide.md#verilog-in-a-circuit) comes from a button on the schematic. Blocks are [chips on the breadboard](docs/parts.md#a-part-in-verilog) too. Since version 0.13.0, [motors, sensors and batteries in Verilog-A](docs/parts.md#motors-sensors-and-batteries-in-verilog-a) work with the robot and its world, and a drawn state machine can be a chip.
-17. **Editor comforts:** begun. [Search in all files, go to a file, and all commands by name](docs/guide.md#shortcuts) are in the desktop app too, and a [History tab](docs/guide.md#versions-of-a-project) shows what changed, keeps versions with git and goes back to them. Next for it: help with a function's parameters while typing, several cursors, and replacing in all files.
+17. **Editor comforts:** begun. [Search in all files, go to a file, and all commands by name](docs/guide.md#shortcuts) are in the desktop app too, and a [History tab](docs/guide.md#versions-of-a-project) shows what changed, keeps versions with git and goes back to them. The [parameters of a function](docs/guide.md#completion-definitions-and-live-mistakes) show while you type its call, and there can be [several cursors](docs/guide.md#several-cursors). Next for it: replacing in all files, and a try in the real window.
 
 ## Later
 
@@ -76,7 +76,7 @@ Next are the points below, in this order.
 
 - Debugging: try it on real boards and probes, including the ESP32-S3, which was not run even in an emulator; Rust projects; stepping in the browser demo
 - Arduino boards: run the templates on real ones; memory use beside the build; `int` with 16 bits, timer registers and `ISR` in the simulator; `Wire1`
-- Language server: help with parameters while typing a call and the Arduino framework's source files as well as its headers
+- Language server: the Arduino framework's source files as well as its headers
 - State machines: use the editor in the desktop window, run the code on a real board, and draw them in the terminal app
 - Your own parts: try them in the browser demo, and compare the examples with real chips
 - Schematics: use them for real work in the desktop window and on Windows

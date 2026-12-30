@@ -7,10 +7,11 @@ use crate::batch::Problem;
 use crate::picker::{Item, Pick};
 use crate::view;
 use anyhow::Result;
+use solder_core::call::{self, Call, Help};
 use solder_core::diagnostics::Diagnostic;
 use solder_core::index::{Index, Symbol};
 use solder_core::lsp::{Clients, Completion, Event, Hover, Pending, Position, Server, Target, join};
-use solder_core::syntax;
+use solder_core::{disk, find, syntax};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -31,6 +32,8 @@ enum Answer {
     Defined(Result<Vec<Target>>),
     /// Whether the user asked, or the cursor only rested there.
     Hovered(Position, bool, Result<Option<Hover>>),
+    /// The parameters of the call around the cursor.
+    Called(Position, Call, Option<Help>),
 }
 
 #[derive(Default)]
@@ -57,6 +60,8 @@ pub struct Language {
     rests: (PathBuf, Position, Option<Instant>),
     resting: Option<Pending>,
     hint: Option<String>,
+    /// The declaration of the function that is called here: before, in and after the parameter.
+    parameters: Option<[String; 3]>,
 }
 
 /// The declaration in an explanation, on one line.
@@ -116,6 +121,11 @@ impl Language {
         self.hint.as_deref().filter(|_| self.rests.1 == Position { line, column })
     }
 
+    /// The parameters of the call at this place, with the one that comes next in the middle.
+    pub fn parameters(&self, line: u32, column: u32) -> Option<&[String; 3]> {
+        self.parameters.as_ref().filter(|_| self.rests.1 == Position { line, column })
+    }
+
     pub fn saved(&self, path: &Path) {
         self.clients.iter().for_each(|c| c.saved(path));
     }
@@ -170,6 +180,13 @@ impl App {
                 Answer::Event(server, e) => self.on_language(server, e),
                 // The user went on to something else meanwhile, such as the circuit or a question.
                 Answer::Completed(..) | Answer::Defined(_) | Answer::Hovered(_, true, _) if !self.editing(session) => self.language.question = None,
+                Answer::Called(at, call, help) => {
+                    self.language.resting = None;
+                    if at == self.language.rests.1 {
+                        let help = help.or_else(|| self.declared(&call.name, session));
+                        self.language.parameters = help.map(|h| h.signatures[h.shown(call.argument)].parts(call.argument).map(Into::into));
+                    }
+                }
                 Answer::Hovered(at, false, found) => {
                     self.language.resting = None;
                     if at == self.language.rests.1 {
@@ -251,7 +268,7 @@ impl App {
         let (path, at) = (b.path.clone(), self.caret(session));
         let l = &mut self.language;
         if l.rests.0 != path || l.rests.1 != at {
-            (l.rests, l.resting, l.hint) = ((path, at, Some(Instant::now())), None, None);
+            (l.rests, l.resting, l.hint, l.parameters) = ((path, at, Some(Instant::now())), None, None, None);
             return;
         }
         // Not while typing: the answer would be about older text.
@@ -259,6 +276,10 @@ impl App {
             return;
         }
         l.rests.2 = None;
+        if self.ask_parameters(&path, at, session) {
+            return;
+        }
+        let l = &mut self.language;
         if let Some(h) = l.index.hover(&path, at) {
             l.hint = brief(&h.text);
             return;
@@ -268,6 +289,35 @@ impl App {
             let tx = tx.clone();
             l.resting = Some(client.hover(&path, at, move |r| drop(tx.send(Answer::Hovered(at, false, r)))));
         }
+    }
+
+    /// Looks up the call around the cursor. Within a word the word itself is explained.
+    fn ask_parameters(&mut self, path: &Path, at: Position, session: &Session) -> bool {
+        let Some(e) = self.buffers.get(self.active).and_then(|b| session.widget_value(b.key).ok()) else { return false };
+        let (text, cursor) = (e.value(), e.cursor());
+        if text[cursor..].starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+            return false;
+        }
+        let Some(call) = call::around(text, cursor) else { return false };
+        let l = &mut self.language;
+        let (tx, _) = l.channel.get_or_insert_with(channel);
+        let tx = tx.clone();
+        let own = call::arduino(&call.name, self.project.board).filter(|_| syntax::Language::by_name(path) == syntax::Language::Cpp);
+        match l.clients.as_ref().filter(|c| own.is_none() && c.is_ready(path)) {
+            Some(c) => l.resting = Some(c.signature(path, at, move |r| drop(tx.send(Answer::Called(at, call, r.ok().flatten()))))),
+            None => drop(tx.send(Answer::Called(at, call, own))),
+        }
+        true
+    }
+
+    /// A function of the project, as its files declare it.
+    fn declared(&self, name: &str, session: &Session) -> Option<Help> {
+        let own = &self.buffers.get(self.active)?.path;
+        let language = syntax::Language::by_name(own);
+        call::declared(language, &self.text(self.active, Some(session)), name).or_else(|| {
+            let others = find::files(&self.project).into_iter().filter(|p| p != own && syntax::Language::by_name(p) == language);
+            others.filter_map(|p| disk::read_to_string(&p).ok()).find_map(|t| call::declared(language, &t, name))
+        })
     }
 
     /// What a server says about the name under the caret.
