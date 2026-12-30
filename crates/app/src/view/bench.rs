@@ -753,7 +753,8 @@ fn draw_own(pen: &mut Pen, part: &Part, own: Own, live: &Live) {
         let sideways = !(l..=r).contains(&x);
         let at = if sideways { (step(x, l, r) + if x < l { 0.3 } else { -0.3 }, y) } else { (x, step(y, t, b)) };
         // Long names get smaller, so that they do not run into the next leg.
-        let room = if sideways { 1. } else { (3.4 / name.chars().count() as f32).clamp(0.45, 1.) };
+        let gap = legs.iter().filter(|(_, x2, y2)| (*x2 as f32, *y2 as f32) != (x, y) && *y2 as f32 == y).map(|(_, x2, _)| (*x2 as f32 - x).abs()).fold(4., f32::min);
+        let room = if sideways { 1. } else { (3.4 * gap / name.chars().count() as f32).clamp(0.45, 1.) };
         pen.text(at, 0.42 * room, ink, *name);
     }
     if own.problem.is_some() {
@@ -1351,11 +1352,17 @@ impl Workspace {
                 Button::new("new-block").ghost().xsmall().icon(IconName::Plus).label("New block").dropdown_caret(true)
                     .tooltip("A chip of your own in Verilog, SystemVerilog, Verilog-A or Verilog-AMS")
                     .dropdown_menu(move |menu, _, _| {
-                        block::LANGUAGES.into_iter().fold(menu, |menu, l| {
+                        let menu = block::LANGUAGES.into_iter().fold(menu, |menu, l| {
                             let this = this.clone();
                             menu.item(PopupMenuItem::new(format!("{}: {}", block::title(l), block::about(l))).on_click(move |_, window, cx| {
                                 let this = this.clone();
                                 crate::schematic::ask_block(l, window, cx, move |line, window, cx| this.update(cx, |w, cx| w.new_block(l, line, window, cx)).unwrap_or(Ok(())));
+                            }))
+                        });
+                        own::verilog::EXAMPLES.iter().fold(menu.separator(), |menu, e| {
+                            let this = this.clone();
+                            menu.item(PopupMenuItem::new(format!("{} in Verilog-A, {}", e.title, e.about)).on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |w, cx| w.block_example(e, window, cx));
                             }))
                         })
                     }),

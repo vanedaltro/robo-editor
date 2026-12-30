@@ -232,6 +232,28 @@ endmodule
 
 A digital output has 30 ohms, as a pin of the board has. It can let go with `z`, for a line with a pull-up resistor. All blocks run in one simulation by [Ohmic](https://github.com/CyberdyneCorp/ohmic), so they hear each other at once, and every edge of a pin counts, also fast ones. A block that loses its power forgets what it holds, and all blocks start again when one of them gets or loses power.
 
+### Motors, sensors and batteries in Verilog-A
+
+Analog ports with these names are not legs. Solder joins them with the robot and its world:
+
+| Port | What Solder does |
+| --- | --- |
+| `input speed` and `output torque`, both | The part is a motor, and can have a wheel of the robot. `speed` is how fast its shaft turns, in radians a second, and `torque` what the module puts on it, in newton metres |
+| `input distance` | Centimetres to the next thing ahead, up to 400. Solder mounts the part on the front of the robot |
+| `input brightness` | The light there, from 0 to 100 |
+
+```verilog
+V(p, n) <+ r * I(p, n) + l * ddt(I(p, n)) + k * V(speed);
+V(torque) <+ k * I(p, n);
+```
+
+- Solder's own mechanics move the wheel, with the parameters `inertia` (kg m²) and `friction` (N m) of the module if it has them, or else those of a common gear motor. Without a robot the shaft turns freely.
+- Without a world, `distance` and `brightness` are dials of the part. They work while the simulation runs.
+- **New block** has three examples to begin with: a gear motor, an infrared distance sensor and a battery that gets empty.
+- Drivers with PWM, transistors and diodes work with a coil in a module. Without a diode, the voltage of a coil that is switched off ends at 60 V. With the numbers of the built-in motor, the example turned as fast as that one within 2 % in our tests, from 500 Hz to 20 kHz of PWM.
+- The legs of a motor need a way to the board's ground: join the battery's minus with GND.
+- A motor that reaches its speed in less than about 20 ms can swing, because the shaft and the circuit tell each other their news every 2 ms.
+
 Such a file can only simulate too: it cannot read other files, and what it would write goes nowhere.
 
 - `include` finds only `disciplines.vams` and `constants.vams`. Put everything else into the one file.

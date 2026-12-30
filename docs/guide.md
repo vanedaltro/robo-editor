@@ -161,7 +161,7 @@ The same tools work in scripts and CI:
 | `solder-cli identify` | What a connected board is, and what is on its I2C pins |
 | `solder-cli debug --break src/main.cpp:12` | Debug on the board with typed commands. `--simulate` does it in the simulator, without a board |
 | `solder-cli spice run FILE` | Simulate a schematic or a SPICE file. See [below](#circuits-and-spice) |
-| `solder-cli machine generate src/door.fsm` | Write the C++ or C of a state machine. `new`, `check` and `draw` are [below](#state-machines) |
+| `solder-cli machine generate src/door.fsm` | Write the C++, C or SystemVerilog of a state machine. `new`, `check` and `draw` are [below](#state-machines) |
 | `solder-cli ask "Why does the motor not turn?"` | Ask the built-in assistant |
 | `solder-cli mcp` | Serve the project to another program's assistant |
 | `solder-cli mcp --app` | The same, through the open desktop app, which asks you before each change |
@@ -415,7 +415,7 @@ A part that Solder does not have can be described in a small file, `parts/name.t
 
 In the desktop app, **New part** at the end of the parts list makes such a file with an example in it. In the terminal, create a file with that name. Save it, and the part is in the list under **Your parts**. A mistake in the file is shown with its line among the problems.
 
-**A chip in Verilog.** A module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the breadboard. Choose **New block** at the end of the parts list, or "new block" in the terminal, and describe it in one line, such as `counter(clk) -> q[3:0]`. Solder writes the file into the `parts` folder with [a first version that works](#verilog-in-a-circuit), and the part hangs at the pointer. Or copy a file that you have into `parts`. Wire it like any other chip: the program can be its clock and read its outputs, also with interrupts, and it can drive LEDs, transistors and logic chips. Save the file while the simulation runs, and the part does what it says now. The project "Verilog block" has a counter with four LEDs to begin with, also in the browser. [What becomes a leg and a dial](parts.md#a-part-in-verilog).
+**A chip in Verilog.** A module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS can be a part of the breadboard. Choose **New block** at the end of the parts list, or "new block" in the terminal, and describe it in one line, such as `counter(clk) -> q[3:0]`. Solder writes the file into the `parts` folder with [a first version that works](#verilog-in-a-circuit), and the part hangs at the pointer. Or copy a file that you have into `parts`. Wire it like any other chip: the program can be its clock and read its outputs, also with interrupts, and it can drive LEDs, transistors and logic chips. Save the file while the simulation runs, and the part does what it says now. The project "Verilog block" has a counter with four LEDs to begin with, also in the browser. [What becomes a leg and a dial](parts.md#a-part-in-verilog). The same menu has a motor, a distance sensor and a battery in Verilog-A, which [work with the robot and its world](parts.md#motors-sensors-and-batteries-in-verilog-a).
 
 [How to describe a part](parts.md) has all fields and ready-made examples. They were tried with the real libraries for the ADS1115, SHT31, AHT20, BH1750, MCP4725, PCF8574 and DS3231, but not compared with real chips.
 
@@ -641,7 +641,7 @@ For checks of a whole Verilog design, install [slang-server](https://github.com/
 
 ## State machines
 
-A robot that searches, approaches and avoids is a state machine. Solder lets you draw one and writes clean C++ or C for it, which you use in your sketch like any other class or module. [State machines](machines.md) describes the code and the file.
+A robot that searches, approaches and avoids is a state machine. Solder lets you draw one and writes clean C++ or C for it, which you use in your sketch like any other class or module. Or it writes a module in SystemVerilog, which is a chip for your circuit. [State machines](machines.md) describes the code and the file.
 
 ![A traffic light as a state machine while it is simulated: the state Yellow and the way to it are lit, and the C++ code is on the right](machine.png)
 
@@ -662,12 +662,16 @@ The panel on the right has the details of what is selected: the code of a state 
 
 **The code** is shown below the details as you draw, and is written when you save. Those files open as read only, because the next save writes them again. Solder never writes over a file of yours, and writes nothing while the machine has mistakes. In an ESP-IDF project, add the new file to `SRCS` in `main/CMakeLists.txt` yourself.
 
+**As a chip:** choose **SystemVerilog** above the drawing, and **Moore** or **Mealy**. The panel then has inputs, outputs and the clock, and the names and notes of the drawing become comments in the module. Save, and the chip is under "Your parts" on the breadboard. In a schematic, choose the file from the `parts` folder. Your program or a signal generator can be its clock. Two examples begin with "SystemVerilog". [What the module does](machines.md#a-chip-in-systemverilog).
+
+![A state machine in SystemVerilog: an encoder reader with its outputs on the transitions, and the module on the right](machine-chip.png)
+
 **Simulate**, and the state that the program is in lights up in the drawing, with the way it came. This needs one instance of the class; with more, the last change of any of them is shown.
 
 **In the terminal** a `.fsm` file is edited as text. Saving it writes the code and names mistakes. For scripts there are commands:
 
 ```sh
-solder-cli machine new Door --example button   # --c for C
+solder-cli machine new Door --example button   # --c for C, --systemverilog for a chip
 solder-cli machine check src/door.fsm
 solder-cli machine generate src/door.fsm
 solder-cli machine draw src/door.fsm           # an SVG picture
@@ -1128,7 +1132,7 @@ See [ROADMAP.md](../ROADMAP.md) for what comes next.
 ## Limits
 
 - The robot's world has [limits of its own](world.md#limits), and so have [its tests](tests.md#limits).
-- State machines are flat: a state cannot hold other states. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
+- State machines are flat: a state cannot hold other states. One in SystemVerilog does not light up its state while it runs; look at its outputs. The drawing was tried in the browser build only, not yet in the real window, and the code not yet on a board.
 - Your own parts are simulated in steps of 10 ms, also their code, but not [blocks in Verilog](parts.md#a-part-in-verilog), where every edge counts. They have no SPI and no one-wire signals, and the wires between their legs carry no signals faster than that. They have not been tried in the browser demo.
 - In the terminal, voltages at rest are shown on the main sheet only, and a tall circuit may need scrolling at 80x24.
 - Only modules in Verilog and sheets have pins for buses, and Verilog-A alone knows no vectors: use Verilog-AMS for those. Buses from KiCad become names. Together with a program they run with a delay of some milliseconds. They were used by hand on macOS only; on Linux and Windows the tests simulate them. ngspice with Verilog-A was tried only with a stand-in for OpenVAF.

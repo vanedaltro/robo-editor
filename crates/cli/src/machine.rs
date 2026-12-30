@@ -15,12 +15,15 @@ pub enum Command {
     New {
         /// Its name, such as Door
         name: String,
-        /// Start from an example: traffic-light, button or robot
+        /// Start from an example: traffic-light, button, robot, traffic-chip or encoder-chip
         #[arg(long)]
         example: Option<String>,
         /// Write C and not C++
         #[arg(long)]
         c: bool,
+        /// Write a module in SystemVerilog, which is a chip for the circuit
+        #[arg(long, conflicts_with = "c")]
+        systemverilog: bool,
         /// Where to put it [default: beside the program of the project here]
         #[arg(long)]
         folder: Option<PathBuf>,
@@ -61,7 +64,7 @@ fn report(m: &Machine) -> bool {
 
 pub fn run(command: Command) -> Result<bool> {
     match command {
-        Command::New { name, example, c, folder } => {
+        Command::New { name, example, c, systemverilog, folder } => {
             let mut m = match &example {
                 None => examples::start(),
                 Some(slug) => match EXAMPLES.iter().find(|e| e.slug == slug) {
@@ -75,6 +78,9 @@ pub fn run(command: Command) -> Result<bool> {
             }
             if c {
                 m.language = Language::C;
+            }
+            if systemverilog {
+                m.language = Language::SystemVerilog;
             }
             let here = project(folder.as_deref().unwrap_or(Path::new(".")));
             let folder = folder.unwrap_or_else(|| here.as_ref().map_or(".".into(), files::folder));

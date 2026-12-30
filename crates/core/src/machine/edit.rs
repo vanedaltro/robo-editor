@@ -1,6 +1,6 @@
 //! Changing a machine, step by step, with undo. Shared by the apps.
 
-use super::check::bad_name;
+use super::check::name_error;
 use super::draw::Item;
 use super::{ANY, Machine, State, Transition};
 use std::collections::BTreeSet;
@@ -121,7 +121,7 @@ impl Editor {
         if old == new {
             return Ok(());
         }
-        if let Some(why) = bad_name(new) {
+        if let Some(why) = name_error(self.machine(), new) {
             return Err(why);
         }
         if self.machine.state(new).is_some() {
@@ -216,7 +216,7 @@ impl Editor {
     // ---- Events ----
 
     pub fn add_event(&mut self, name: &str) -> Result<(), String> {
-        if let Some(why) = bad_name(name) {
+        if let Some(why) = name_error(self.machine(), name) {
             return Err(why);
         }
         if self.machine.events.iter().any(|e| e == name) {
@@ -233,7 +233,7 @@ impl Editor {
         if old == new {
             return Ok(());
         }
-        if let Some(why) = bad_name(new) {
+        if let Some(why) = name_error(self.machine(), new) {
             return Err(why);
         }
         if self.machine.events.iter().any(|e| e == new) {
@@ -263,6 +263,8 @@ fn names(m: &Machine, old: &str, new: &str, event: bool) -> (String, String) {
     match (m.language, event) {
         (super::Language::Cpp, false) => (format!("State::{old}"), format!("State::{new}")),
         (super::Language::Cpp, true) => (format!("Event::{old}"), format!("Event::{new}")),
+        (super::Language::SystemVerilog, false) => (old.into(), new.into()),
+        (super::Language::SystemVerilog, true) => (format!("{}_rises", super::snake(old)), format!("{}_rises", super::snake(new))),
         (super::Language::C, _) => {
             let high = super::write::file_name(m).to_uppercase();
             let of = |n: &str| format!("{high}_{}{}", if event { "EVENT_" } else { "" }, super::write::constant(n));

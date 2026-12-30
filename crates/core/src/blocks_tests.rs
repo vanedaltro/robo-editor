@@ -82,6 +82,21 @@ impl Running {
     fn run(&mut self, seconds: f64) -> Frame {
         (0..(seconds / DT).round() as usize).map(|_| self.step(&[]).0).last().unwrap()
     }
+    /// PWM as the simulator tells it: every edge first, and then its duty for the whole step.
+    fn pwm(&mut self, pin: u8, hz: f64, duty: f64, seconds: f64) -> Frame {
+        let begin = self.at;
+        (0..(seconds / DT).round() as usize).map(|_| {
+            let from = self.at - begin;
+            let first = (from * hz - 1.).floor() as i64;
+            let edges = (first..).map(|k| k as f64 / hz).take_while(|t| *t < from + DT).flat_map(|t| [(t, true), (t + duty / hz, false)]);
+            let mut edges: Vec<_> = if duty < 1. { edges.filter(|e| e.0 >= from - 1e-12 && e.0 < from + DT - 1e-12).map(|(t, on)| ((t - from).max(0.), pin, level(on))).collect() } else { vec![(0., pin, level(true))] };
+            edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Engine::follow(&mut self.w, &edges, DT);
+            self.pins.insert(pin, Pin::Drive { duty, hz });
+            self.at += DT;
+            self.w.step(&self.pins, DT).0
+        }).last().unwrap()
+    }
     /// A clock on a pin for some milliseconds, from the first of these seconds on.
     fn clock(&mut self, pin: u8, hz: f64, seconds: f64) -> Vec<(Frame, Sensed)> {
         let half = 0.5 / hz;
@@ -424,5 +439,341 @@ fn fast_clocks_are_no_burden() {
         let took = begun.elapsed().as_secs_f64();
         println!("{hz} Hz: {took:.3} s for 0.5 s");
         assert!(all.last().unwrap().0.alerts.is_empty(), "{:?}", all.last().unwrap().0.alerts);
+    }
+}
+
+/// State machines that are chips.
+mod machines {
+    use super::*;
+    use crate::machine::{Machine, check, examples::EXAMPLES, write};
+
+    fn module(m: &Machine) -> String {
+        let found = check::check(m);
+        assert!(found.iter().all(|f| f.severity == check::Severity::Hint), "{found:?}");
+        write::write(m, "x.fsm", Default::default(), false).source.1
+    }
+
+    fn example(slug: &str) -> Machine {
+        EXAMPLES.iter().find(|e| e.slug == slug).unwrap().build()
+    }
+
+    #[test]
+    fn a_traffic_light_takes_its_time_and_hears_the_button() {
+        let mut m = example("traffic-chip");
+        // A tenth of the time, to be quick.
+        m.transitions.iter_mut().filter(|t| !t.after.is_empty()).for_each(|t| { t.after.pop(); });
+        let mut t = Bench::new();
+        let n = t.block("traffic_chip.sv", &module(&m));
+        t.wire((n, "clk"), (t.esp, "GPIO25"));
+        t.wire((n, "request"), (t.esp, "GPIO26"));
+        t.wire((n, "rst"), (t.esp, "GPIO27"));
+        let own = of(&t, n);
+        let mut r = t.start();
+        r.step(&[(0., 25, level(false)), (0., 26, level(false)), (0., 27, level(false))]);
+        r.run(0.02);
+        let lights = |f: &Frame| ["red", "yellow", "green"].map(|l| volts(f, n, own, l) > 1.6);
+        // How long each picture lasts, in ms, with a clock of 1 kHz.
+        let mut seen: Vec<([bool; 3], f64)> = Vec::new();
+        for (f, _) in r.clock(25, 1000., 1.9) {
+            assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+            match seen.last_mut() {
+                Some((l, ms)) if *l == lights(&f) => *ms += DT * 1e3,
+                _ => seen.push((lights(&f), DT * 1e3)),
+            }
+        }
+        let (red, both, green, yellow) = ([true, false, false], [true, true, false], [false, false, true], [false, true, false]);
+        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [red, both, green, yellow, red], "{seen:?}");
+        for ((_, ms), want) in seen.iter().zip([800., 100., 600., 200.]) {
+            assert!((ms - want).abs() <= 6., "{seen:?}");
+        }
+        // The button is heard at the next clock, and only when it is pressed anew.
+        r.step(&[(0., 26, level(true))]);
+        let f = r.clock(25, 1000., 0.03).pop().unwrap().0;
+        assert_eq!(lights(&f), both);
+        // And a reset leads back.
+        r.step(&[(0., 27, level(true))]);
+        let f = r.clock(25, 1000., 0.03).pop().unwrap().0;
+        assert_eq!(lights(&f), red);
+        r.step(&[(0., 27, level(false))]);
+        assert_eq!(lights(&r.clock(25, 1000., 0.1).pop().unwrap().0), red, "the button is still down");
+    }
+
+    #[test]
+    fn a_mealy_output_follows_before_the_clock() {
+        let mut t = Bench::new();
+        let n = t.block("encoder_chip.sv", &module(&example("encoder-chip")));
+        for (leg, pin) in [("clk", "GPIO25"), ("a", "GPIO26"), ("b", "GPIO27")] {
+            t.wire((n, leg), (t.esp, pin));
+        }
+        let own = of(&t, n);
+        let mut r = t.start();
+        r.step(&[(0., 25, level(false)), (0., 26, level(false)), (0., 27, level(false))]);
+        r.run(0.02);
+        let now = |f: &Frame| ["step", "forward"].map(|l| volts(f, n, own, l) > 1.6);
+        for (a, b, forward) in [(true, false, true), (true, true, true), (true, false, false), (false, false, false)] {
+            r.step(&[(0., 26, level(a)), (0., 27, level(b))]);
+            assert_eq!(now(&r.run(0.01)), [true, forward], "at once, for {a} {b}");
+            r.step(&[(0., 25, level(true))]);
+            assert_eq!(now(&r.run(0.01)), [false, false], "until the clock");
+            r.step(&[(0., 25, level(false))]);
+            r.run(0.01);
+        }
+    }
+
+    #[test]
+    fn variables_change_with_the_clock_also_before_the_first_state() {
+        let m = Machine::from_text(r#"
+solder_machine = 1
+name = "Gate"
+language = "SystemVerilog"
+start = "Shut"
+events = ["Button"]
+inputs = ["stop"]
+outputs = ["count[2:0] = visits[2:0]", "open"]
+variables = "logic [7:0] visits = 0;"
+begin = "visits <= 2;"
+[[state]]
+name = "Shut"
+[[state]]
+name = "Open"
+enter = "visits <= visits + 1;"
+during = "open = 1;"
+[[state]]
+name = "Broken"
+exit = "visits <= 0;"
+[[transition]]
+from = "Shut"
+to = "Open"
+event = "Button"
+when = "visits < 5"
+[[transition]]
+from = "Open"
+to = "Open"
+event = "Button"
+[[transition]]
+from = "*"
+to = "Broken"
+when = "stop"
+[[transition]]
+from = "Broken"
+to = "Shut"
+"#).unwrap();
+        let mut t = Bench::new();
+        let n = t.block("gate.sv", &module(&m));
+        for (leg, pin) in [("clk", "GPIO25"), ("button", "GPIO26"), ("stop", "GPIO27")] {
+            t.wire((n, leg), (t.esp, pin));
+        }
+        let own = of(&t, n);
+        let mut r = t.start();
+        r.step(&[(0., 25, level(false)), (0., 26, level(false)), (0., 27, level(false))]);
+        let now = |f: &Frame| (["count[2]", "count[1]", "count[0]"].iter().fold(0, |n, l| 2 * n + u8::from(volts(f, n_(own, f), own, l) > 1.6)), volts(f, n_(own, f), own, "open") > 1.6);
+        fn n_(_: Own, f: &Frame) -> u32 { *f.own.keys().next().unwrap() }
+        assert_eq!(now(&r.clock(25, 1000., 0.02).pop().unwrap().0), (2, false), "begin ran without a reset");
+        for (pin, want) in [(26, (3, true)), (26, (4, true)), (27, (0, false))] {
+            r.step(&[(0., pin, level(true))]);
+            r.clock(25, 1000., 0.01);
+            r.step(&[(0., pin, level(false))]);
+            assert_eq!(now(&r.clock(25, 1000., 0.01).pop().unwrap().0), want);
+        }
+        assert_eq!(own.dials.len(), 0, "no times, so no CLOCK_HZ");
+    }
+}
+
+/// Motors in Verilog-A, beside the built-in one with the same numbers.
+mod motors {
+    use super::*;
+    use crate::mishap::Mishap;
+    use crate::own::verilog::MOTOR;
+
+    /// Both motors on the same battery, by a driver with PWM or without.
+    fn pair(driver: bool) -> (Bench, [u32; 2]) {
+        let mut t = Bench::new();
+        let bat = t.add(Kind::Battery, 6.);
+        t.wire((bat, "-"), (t.esp, "GND"));
+        let (own, usual) = (t.block("gear_motor.va", MOTOR.text), t.add(Kind::DcMotor, 0.));
+        if !driver {
+            for (m, plus, minus) in [(own, "p", "n"), (usual, "+", "-")] {
+                t.wire((m, plus), (bat, "+"));
+                t.wire((m, minus), (bat, "-"));
+            }
+            return (t, [own, usual]);
+        }
+        let d = t.add(Kind::MotorDriver, 0.);
+        for (leg, to) in [("VM", (bat, "+")), ("GND", (bat, "-")), ("VCC", (t.esp, "3V3")), ("STBY", (t.esp, "3V3")),
+            ("PWMA", (t.esp, "GPIO25")), ("PWMB", (t.esp, "GPIO25")), ("AIN1", (t.esp, "GPIO26")), ("BIN1", (t.esp, "GPIO26")), ("AIN2", (t.esp, "GPIO27")), ("BIN2", (t.esp, "GPIO27"))] {
+            t.wire((d, leg), to);
+        }
+        for (leg, to) in [("AO1", (own, "p")), ("AO2", (own, "n")), ("BO1", (usual, "+")), ("BO2", (usual, "-"))] {
+            t.wire((d, leg), to);
+        }
+        (t, [own, usual])
+    }
+
+    #[test]
+    fn one_on_a_battery_turns_like_the_built_in_one() {
+        let (t, [own, usual]) = pair(false);
+        let mut r = t.start();
+        let mut worst = 0f32;
+        let mut f = Frame::default();
+        for _ in 0..400 {
+            f = r.run(DT);
+            worst = worst.max((f.parts[&own].rpm - f.parts[&usual].rpm).abs());
+        }
+        assert_eq!(f.reading(t.c.part(own).unwrap()).as_deref(), Some("199 rpm, 0.020 N m"));
+        assert!(f.parts[&usual].rpm > 150. && worst < 6., "{worst}");
+        assert!((f.parts[&own].rpm / f.parts[&usual].rpm - 1.).abs() < 0.01 && f.alerts.is_empty());
+        // Somebody holds it.
+        r.w.set_mishaps(&[Mishap::Stuck(own)]);
+        let f = r.run(0.1);
+        assert_eq!(f.parts[&own].rpm, 0.);
+        assert!((f.parts[&own].torque as f64 - 0.273 * 6. / 4.).abs() < 0.06, "{:?}", f.parts[&own]);
+    }
+
+    #[test]
+    fn pwm_and_a_driver_turn_it_both_ways() {
+        for hz in [500., 20000.] {
+            let (t, [own, usual]) = pair(true);
+            let mut r = t.start();
+            for (ahead, duty) in [(true, 1.), (true, 0.5), (false, 0.7)] {
+                r.step(&[(0., 26, level(ahead)), (0., 27, level(!ahead))]);
+                let f = r.pwm(25, hz, duty, 0.6);
+                let [a, b] = [own, usual].map(|m| f.parts[&m].rpm);
+                assert!(f.alerts.is_empty() && b.abs() > 80. && (b > 0.) == ahead && (a / b - 1.).abs() < 0.02, "{hz} Hz, {duty}: {a} {b} {:?}", f.alerts);
+            }
+        }
+    }
+
+    /// A transistor lets go of one end of the motor. Its current goes on through a diode.
+    #[test]
+    fn a_transistor_with_and_without_a_diode() {
+        for diode in [true, false] {
+            let turned = [true, false].map(|ours| {
+                let mut t = Bench::new();
+                let (bat, q) = (t.add(Kind::Battery, 6.), t.add(Kind::NMosfet, 0.));
+                let (m, plus, minus) = if ours { (t.block("gear_motor.va", MOTOR.text), "p", "n") } else { (t.add(Kind::DcMotor, 0.), "+", "-") };
+                for (a, b) in [((bat, "-"), (t.esp, "GND")), ((q, "S"), (t.esp, "GND")), ((q, "G"), (t.esp, "GPIO25")), ((q, "D"), (m, minus)), ((m, plus), (bat, "+"))] {
+                    t.wire(a, b);
+                }
+                if diode {
+                    let d = t.add(Kind::Diode, 0.);
+                    t.wire((d, "A"), (q, "D"));
+                    t.wire((d, "K"), (bat, "+"));
+                }
+                let mut r = t.start();
+                r.step(&[]);
+                let f = r.pwm(25, 1000., 0.5, 1.);
+                assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+                f.parts[&m].rpm
+            });
+            // Without one it loses its current at each period, and turns more slowly.
+            assert!((turned[1] > 140.) == diode && (turned[0] / turned[1] - 1.).abs() < 0.02, "{diode}: {turned:?}");
+        }
+    }
+
+    #[test]
+    fn two_of_them_drive_a_robot_like_the_built_in_ones() {
+        use crate::world::scene::Scene;
+        let ran = [true, false].map(|ours| {
+            let mut t = Bench::new();
+            let bat = t.add(Kind::Battery, 6.);
+            t.wire((bat, "-"), (t.esp, "GND"));
+            let motors = [0, 1].map(|_| {
+                let (m, plus, minus) = if ours { (t.block("gear_motor.va", MOTOR.text), "p", "n") } else { (t.add(Kind::DcMotor, 0.), "+", "-") };
+                t.wire((m, plus), (bat, "+"));
+                t.wire((m, minus), (bat, "-"));
+                m
+            });
+            let mut s = Scene::of(&t.c);
+            assert_eq!(s.robot.wheels.iter().map(|w| w.part).collect::<Vec<_>>(), motors);
+            s.floor.width = 90_000.;
+            let mut e = crate::engine::builtin(t.c.clone(), t.b);
+            e.set_scene(Some(s));
+            [0.2, 1.8].map(|seconds| (0..(seconds / DT) as usize).map(|_| { e.follow(&[], DT); e.step(&BTreeMap::new(), DT).0 }).last().unwrap())
+                .map(|f| (f.place.unwrap().motion.speed.0, f.parts[&motors[0]].rpm))
+        });
+        for (a, b) in ran[0].iter().zip(&ran[1]) {
+            assert!(b.0 > 0.2 && (a.0 / b.0 - 1.).abs() < 0.03 && (a.1 / b.1 - 1.).abs() < 0.03, "{ran:?}");
+        }
+    }
+}
+
+/// Blocks that notice something, or keep it.
+mod around {
+    use super::*;
+    use crate::own::verilog::{BATTERY, EXAMPLES, SENSOR};
+
+    #[test]
+    fn a_distance_sensor_follows_its_dial_and_the_world() {
+        use crate::world::{scene::{Scene, Shape}, sense::Sense};
+        let mut t = Bench::new();
+        let n = t.block("ir_distance.va", SENSOR.text);
+        for (leg, to) in [("vcc", "5V"), ("gnd", "GND"), ("out", "GPIO34")] {
+            t.wire((n, leg), (t.esp, to));
+        }
+        let own = of(&t, n);
+        assert_eq!((own.names(), own.dials.len()), (["vcc", "gnd", "out"].map(String::from).to_vec(), 3));
+        t.c.part_mut(n).unwrap().set_dial(2, 10.);
+        let mut r = t.start();
+        let near = volts(&r.run(0.4), n, own, "out");
+        assert!((near - 2.44).abs() < 0.05, "{near}");
+        // It notices a change without starting anew, and takes its time.
+        r.w.set_senses(&[(n, Sense::Dials(vec![(2, 80.)]))].into_iter().collect());
+        let soon = volts(&r.run(0.02), n, own, "out");
+        let late = volts(&r.run(0.4), n, own, "out");
+        assert!((late - 0.40).abs() < 0.03 && soon > late + 0.8, "{near} {soon} {late}");
+
+        // On the robot it looks ahead.
+        let mut s = Scene::of(&t.c);
+        assert_eq!(s.robot.mounts.iter().map(|m| m.part).collect::<Vec<_>>(), [n]);
+        s.add(Shape::Box { length: 50., width: 600., height: 300., reflection: 80. }, [s.robot.at[0] + 500., s.robot.at[1]], 0.);
+        // The wall around the floor is lower than the box, and it sees that too.
+        let mut bare = s.clone();
+        bare.things.clear();
+        let seen = crate::world::place::Placed::start(&bare, &t.c).says(n, Kind::Own(own)).unwrap();
+        assert!(seen != "400 cm" && seen.ends_with(" cm"), "{seen}");
+        let mut e = crate::engine::builtin(t.c.clone(), t.b);
+        e.set_scene(Some(s));
+        let f = (0..200).map(|_| { e.follow(&[], DT); e.step(&BTreeMap::new(), DT).0 }).last().unwrap();
+        let place = f.place.as_ref().unwrap();
+        let Some(Sense::Dials(seen)) = place.senses.get(&n) else { panic!() };
+        assert_eq!(place.says(n, Kind::Own(own)).as_deref(), Some("34 cm"));
+        let want = (27.9 / seen[0].1).powf(0.87);
+        assert!(seen[0].1 > 10. && seen[0].1 < 50. && (volts(&f, n, own, "out") - want).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_battery_gets_empty() {
+        let mut t = Bench::new();
+        let n = t.block("pack.va", BATTERY.text);
+        t.wire((n, "n"), (t.esp, "GND"));
+        t.resistor(1000., (n, "p"), (t.esp, "GND"));
+        // 7.4 mA empty 0.005 mAh in 2.5 s.
+        let own = of(&t, n);
+        let mah = own.dials.iter().position(|d| d.label == "mah").unwrap();
+        t.c.part_mut(n).unwrap().set_dial(mah, 0.005);
+        let mut r = t.start();
+        let [full, later, empty] = [0.1, 1.2, 1.7].map(|s| { let f = r.run(s); assert!(f.alerts.is_empty(), "{:?}", f.alerts); volts(&f, n, own, "p") });
+        assert!((full - 7.36).abs() < 0.05 && (later - 6.45).abs() < 0.1 && empty.abs() < 0.05, "{full} {later} {empty}");
+    }
+
+    #[test]
+    fn the_examples_get_a_free_name_and_work() {
+        let dir = tempfile::tempdir().unwrap();
+        for e in &EXAMPLES {
+            for _ in 0..2 {
+                let id = e.create(dir.path()).unwrap();
+                assert!(own::is_id(&id), "{id}");
+            }
+        }
+        let shelf = own::Shelf::of(dir.path());
+        assert!(shelf.mistakes().is_empty(), "{:?}", shelf.mistakes());
+        let names: Vec<_> = shelf.parts().iter().map(|o| o.verilog.as_ref().unwrap().module.clone()).collect();
+        assert_eq!(names, ["gear_motor", "gear_motor2", "ir_distance", "ir_distance2", "pack", "pack2"]);
+        let has = |text: &str| block("x.va", &format!("`include \"disciplines.vams\"\nmodule x(p, n, distance);\n inout p, n;\n input distance;\n electrical p, n, distance;\n real f;\n analog begin\n {text}\n end\nendmodule\n")).verilog.as_ref().unwrap().has_coil();
+        assert!(has("V(p,n) <+ 1m*ddt(I(p,n)) + V(distance);") && has("f = 1m*I(p,n); V(p,n) <+ ddt(f);") && has("I(p,n) <+ idt(V(p,n))/1m;"));
+        assert!(!has("I(p,n) <+ 1u*ddt(V(p,n)); // ddt(I(p))") && !has("V(p,n) <+ 5 + idt(I(p,n));") && !has("I(p,n) <+ V(p,n)/100;"));
+        // A name that a module gives something else stays a leg.
+        let own = block("y.v", "module y(input distance, input speed, output torque);\n assign torque = distance & speed;\nendmodule\n");
+        assert!(own.names().iter().any(|n| n == "distance") && !own.is_motor());
     }
 }

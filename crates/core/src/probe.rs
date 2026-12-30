@@ -1362,9 +1362,8 @@ mod tests {
             loop {
                 if greeted.is_none_or(|t| t.elapsed() > Duration::from_millis(50)) {
                     greeted = Some(Instant::now());
-                    if wire.write_all(&hello(busy, 0xAA)).is_err() {
-                        return seen;
-                    }
+                    // Once the other side is gone, what it sent before still waits to be read.
+                    let _ = wire.write_all(&hello(busy, 0xAA));
                 }
                 let mut buf = [0; 256];
                 match wire.read(&mut buf) {

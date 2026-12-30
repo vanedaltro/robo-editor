@@ -33,6 +33,8 @@ const MOST: usize = 8 << 20;
 /// For the first solution, with modules to compile, and for each step after it.
 const BEGIN: Duration = Duration::from_secs(20);
 /// A page stands still while it computes.
+/// Seconds before anything outside may change.
+const FIRST: f64 = 1e-6;
 const PATIENCE: Duration = Duration::from_secs(if cfg!(target_family = "wasm") { 1 } else { 3 });
 const TOO_MUCH: &str = "The circuit is too much work to run beside a program. Make its clocks slower, or simulate it alone";
 
@@ -226,7 +228,8 @@ impl Live {
             *step = *longest;
         }
 
-        let now = outside.iter().map(|o| (0., o.source)).collect();
+        // Ohmic does not get away from a jump in the very first moment.
+        let now = outside.iter().map(|o| (FIRST, o.source)).collect();
         let mut live = Self { session, spec, waiting: None, guard, heard: Heard::default(), run, now, columns: Vec::new(), info: nothing(), kept: VecDeque::new(), time: 0., problems, over: false };
         // The first row is the circuit at rest.
         let mut sink = Sink::default();

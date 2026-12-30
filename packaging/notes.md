@@ -1,12 +1,13 @@
 Write ESP32 or Arduino code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.12.0**
+**New in 0.13.0**
 
-- **Write a chip and wire it to your program.** A file in Verilog, SystemVerilog, Verilog-A or Verilog-AMS is now a part on the breadboard: its ports are legs, and its parameters are dials. Your program can be its clock and read what it does, also with interrupts. Start from the new example "Verilog block". [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/parts.md#a-part-in-verilog)
-- **New block:** describe a module in one line, such as `counter(clk) -> q[3:0]`, and Solder writes a first version that works. The button is in the parts list of the breadboard and over a schematic, and the terminal app has it in its command list. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#verilog-in-a-circuit)
-- **In the browser too:** a program and a schematic run together in the [browser demo](https://vanedaltro.github.io/robo-editor/demo/).
+- **Motors, sensors and batteries by their equations.** Describe one in Verilog-A, and the motor turns a wheel of the simulated robot, and the sensor sees what is in front of it. **New block** in the parts list of the breadboard has a gear motor, an infrared distance sensor and a battery to begin with. Drivers with PWM, transistors and diodes work with them. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/parts.md#motors-sensors-and-batteries-in-verilog-a)
+- **Draw a chip.** The state machine editor writes SystemVerilog too, as a Moore or a Mealy machine, with the names and notes of your drawing as comments. The module is then a chip on the breadboard and a part for schematics. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/machines.md#a-chip-in-systemverilog)
 
-Good to know: a chip in Verilog with a clock of 20 kHz or more can run slower than real time. Stepper motor drivers, LED strips and text displays listen only to pins of the board, not to such a chip. When a schematic goes back onto the breadboard, your own parts are left out, and Solder says so. Automatic tests cover the new features, and they were tried in a browser build. They were not tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+Version 0.12.0 came shortly before, with [chips in Verilog on the breadboard](https://github.com/vanedaltro/robo-editor/blob/main/docs/parts.md#a-part-in-verilog) and new blocks from one line.
+
+Good to know: a state machine in SystemVerilog does not light up its state while it runs, and its modules were not tried on an FPGA yet. A motor in Verilog-A needs a way to the board's ground. Automatic tests cover the new features, and they were tried in a browser build. They were not tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |

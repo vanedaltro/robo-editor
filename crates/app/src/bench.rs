@@ -462,9 +462,26 @@ impl Workspace {
         Ok(())
     }
 
+    /// Puts a ready module into the project, and hangs it at the pointer.
+    pub fn block_example(&mut self, example: &own::verilog::Example, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        match example.create(&root) {
+            Ok(id) => {
+                self.sync_parts(window, cx);
+                self.refresh_tree(cx);
+                if let Some(own) = self.bench.shelf.parts().into_iter().find(|o| o.id == id) {
+                    self.place(own.spec.kind, window, cx);
+                }
+            }
+            Err(e) => self.notify_error(e, window, cx),
+        }
+    }
+
     pub fn open_part_file(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.project.as_ref().map(|p| p.root.join(own::path(id))) else { return };
-        self.open_file(&path, None, window, cx);
+        // One that a state machine makes is changed there.
+        let made_from = solder_core::disk::read_to_string(&path).ok().and_then(|t| solder_core::machine::files::source_of(&path, &t));
+        self.open_file(&made_from.unwrap_or(path), None, window, cx);
     }
 
     pub fn open_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

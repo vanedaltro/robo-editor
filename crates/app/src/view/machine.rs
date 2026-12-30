@@ -17,7 +17,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizabl
 use gpui_kit_assets::IconName;
 use solder_core::machine::check::Severity;
 use solder_core::machine::draw::{self, Area, Item, Point};
-use solder_core::machine::{ANY, Language, Machine};
+use solder_core::machine::{ANY, Language, Machine, Style};
 use std::collections::BTreeSet;
 
 struct Picture {
@@ -148,7 +148,7 @@ impl Picture {
             // Which one is tried first matters where there is more than one.
             let rivals = m.transitions.iter().filter(|o| o.from == t.from).count();
             let rank = m.transitions[..=ix].iter().filter(|o| o.from == t.from).count();
-            let label = t.label();
+            let label = self.machine.line(t);
             let label = if rivals > 1 { format!("{rank}  {label}") } else { label };
             let color = if self.wrong.contains(&item) { i.danger } else if lit(&item) { i.accent } else { i.symbol };
             Self::text(&mut b, a.label, label.trim_end(), 12. * z, true, false, family, color, Some(i.back));
@@ -297,7 +297,16 @@ impl Mach {
             .child(tool("fit", IconName::Maximize, "Show everything (F)").on_click(cx.listener(|this, _, _, cx| this.fit(cx))))
             .child(div().w(px(1.)).h(px(18.)).mx_1().bg(theme.border))
             .child(tongue("cpp", "C++", Language::Cpp))
-            .child(tongue("c", "C", Language::C));
+            .child(tongue("c", "C", Language::C))
+            .child(tongue("sv", "SystemVerilog", Language::SystemVerilog).tooltip("A chip for the breadboard and for schematics"))
+            .when(language == Language::SystemVerilog, |d| {
+                let now = self.ed.machine().style;
+                let style = |id: &'static str, of: Style, about: &'static str| Button::new(id).ghost().small().label(id).selected(now == of).tooltip(about)
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_style(of, window, cx)));
+                d.child(div().w(px(1.)).h(px(18.)).mx_1().bg(theme.border))
+                    .child(style("Moore", Style::Moore, "The outputs depend only on the state"))
+                    .child(style("Mealy", Style::Mealy, "The outputs depend on the state and, at once, on the inputs"))
+            });
         let hint = match (&self.drag, self.connecting) {
             (Some(Drag::Connect(..)), _) => "Let go on a state, or in free space for a new one",
             (_, true) => "Press on a state and drag to where it leads",
@@ -336,6 +345,8 @@ impl Mach {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let m = self.ed.machine();
+        let (chip, mealy) = (m.language == Language::SystemVerilog, m.style == Style::Mealy);
+        let or = |code: &'static str, module: &'static str| if chip { module } else { code };
         let field = |f, label, about, height| self.render_field(f, label, about, height, cx);
         let refused = self.refused.clone().map(|why| div().text_xs().text_color(theme.danger).child(why));
         let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).child(t);
@@ -352,10 +363,11 @@ impl Mach {
                                 this.act(window, cx, |e| e.change("", |m| m.start = own));
                             }))))
                     .children(field(Field::Name, "Name", "", 0.)).children(refused)
-                    .children(field(Field::Enter, "Enter", "once, when it begins", 78.))
-                    .children(field(Field::During, "During", "on every update() while it lasts", 64.))
-                    .children(field(Field::Exit, "Exit", "once, when it ends", 52.))
-                    .children(field(Field::Note, "Note", "", 0.))
+                    .when(chip, |d| d.children(field(Field::Note, "Note", "a comment in the module", 0.)).children(field(Field::During, "During", "the outputs while it lasts", 78.)))
+                    .children(field(Field::Enter, "Enter", or("once, when it begins", "variables, at the clock that begins it"), 78.))
+                    .when(!chip, |d| d.children(field(Field::During, "During", "on every update() while it lasts", 64.)))
+                    .children(field(Field::Exit, "Exit", or("once, when it ends", "variables, at the clock that ends it"), 52.))
+                    .when(!chip, |d| d.children(field(Field::Note, "Note", "", 0.)))
             }
             Some(Item::Transition(ix)) => {
                 let ix = *ix;
@@ -382,15 +394,17 @@ impl Mach {
                     .on_click(cx.listener(move |this, _, window, cx| this.act(window, cx, |e| e.reorder(ix, earlier))));
                 body.child(title(format!("{} → {}", if t.from == ANY { "Any state" } else { &t.from }, t.to)))
                     .when(of > 1, |d| d.child(h_flex().gap_1().text_xs().text_color(muted).child(format!("Tried as number {rank} of {of}")).child(order("earlier", IconName::ChevronUp, true)).child(order("later", IconName::ChevronDown, false))))
-                    .child(v_flex().gap_1().child(h_flex().gap_2().items_baseline().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("On event")).child(div().text_xs().text_color(muted).child("when the program sent it"))).child(h_flex().child(choose)))
+                    .child(v_flex().gap_1().child(h_flex().gap_2().items_baseline().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("On event")).child(div().text_xs().text_color(muted).child(or("when the program sent it", "when its input rises")))).child(h_flex().child(choose)))
                     .children(field(Field::When, "Only if", "this is true", 0.))
                     .children(field(Field::After, "After", "milliseconds in the state", 0.))
-                    .children(field(Field::Action, "Do", "on the way", 64.))
+                    .when(!chip || mealy || !t.action.is_empty(), |d| d.children(field(Field::Action, "Do", or("on the way", "outputs, as soon as this is true"), 64.)))
+                    .when(chip, |d| d.children(field(Field::Note, "Note", "a comment in the module", 0.)))
                     .child(div().text_xs().text_color(muted).child("All that is given has to be true. With nothing given, it happens at once."))
             }
             Some(Item::Any) => body.child(title("Any state".into())).child(div().text_color(muted).child("A transition from here leaves whatever state the machine is in. It is tried before the others. Drag from a circle at its edge to a state.")),
             None => body.child(title("Machine".into()))
-                .children(field(Field::Name, "Name", "of the class and the files", 0.))
+                .children(field(Field::Name, "Name", or("of the class and the files", "of the module and its file"), 0.))
+                .when(chip, |d| d.children(field(Field::Note, "Note", "a comment in the module", 0.)))
                 .child(v_flex().gap_1()
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Events"))
                     .child(h_flex().gap_1().flex_wrap().children(m.events.iter().enumerate().map(|(ix, e)| {
@@ -399,7 +413,10 @@ impl Mach {
                             .on_click(cx.listener(move |this, _, window, cx| this.act(window, cx, |ed| ed.remove_event(&e))))
                     }))))
                 .children(field(Field::NewEvent, "New event", "press Enter", 0.)).children(refused)
-                .children(field(Field::Variables, "Variables", "and functions of the machine", 110.))
+                .children(field(Field::Inputs, "Inputs", "level[7:0] has eight bits", 0.))
+                .children(field(Field::Outputs, "Outputs", "and what they are otherwise", 0.))
+                .children(field(Field::Clock, "Clock", "beats in a second, for the times", 0.))
+                .children(field(Field::Variables, "Variables", or("and functions of the machine", "that change with the clock"), 110.))
                 .children(field(Field::Begin, "Begin", "once, before the first state", 58.))
                 .children(field(Field::Includes, "Include", "headers that the code needs", 0.)),
         };
@@ -420,10 +437,10 @@ impl Mach {
         };
         v_flex().size_full().bg(theme.background)
             .child(h_flex().flex_none().h(px(32.)).px_2().gap_1().border_b_1().border_color(theme.border)
-                .child(tab("source", format!("{file}.{}", if m.language == Language::C { "c" } else { "cpp" }), false))
-                .child(tab("header", format!("{file}.h"), true))
+                .child(tab("source", format!("{file}.{}", match m.language { Language::C => "c", Language::Cpp => "cpp", Language::SystemVerilog => "sv" }), false))
+                .when(m.language != Language::SystemVerilog, |d| d.child(tab("header", format!("{file}.h"), true)))
                 .child(div().flex_1())
-                .child(mono().text_xs().text_color(if sound { theme.muted_foreground } else { theme.danger }).child(if sound { "written when you save" } else { "not written until it is mended" })))
+                .child(mono().text_xs().text_color(if sound { theme.muted_foreground } else { theme.danger }).child(if !sound { "not written until it is mended" } else if m.language == Language::SystemVerilog { "a chip in your parts when you save" } else { "written when you save" })))
             .child(div().flex_1().min_h_0().child(CodeEditor::new(&self.code).readonly(true).bordered(false).appearance(false).size_full()))
             .into_any_element()
     }

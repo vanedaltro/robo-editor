@@ -291,7 +291,7 @@ fn an_agent_can_make_a_state_machine() {
     let e = b.no("create_file", json!({"path": "src/door.fsm", "text": door.replace("to = \"Open\"", "to = \"Opne\"")}));
     assert!(e.contains("no state Opne") && text(&b, "src/door.fsm").is_err(), "{e}");
     let made = b.ok("create_file", json!({"path": "src/door.fsm", "text": door}));
-    assert!(made.contains("door.h and door.cpp"), "{made}");
+    assert!(made.contains("src/door.h and src/door.cpp"), "{made}");
     assert!(text(&b, "src/door.cpp").unwrap().contains("elapsed() >= 500"));
     b.ok("edit_file", json!({"path": "src/door.fsm", "old": "500", "new": "900"}));
     assert!(text(&b, "src/door.cpp").unwrap().contains("elapsed() >= 900"));
@@ -299,6 +299,11 @@ fn an_agent_can_make_a_state_machine() {
     assert!(text(&b, "src/door.cpp").unwrap().contains("elapsed() >= 500"));
     b.ok("undo_change", json!({}));
     assert!(text(&b, "src/door.cpp").is_err() && text(&b, "src/door.h").is_err());
+    // The same as a chip, which can be placed at once.
+    let chip = crate::machine::examples::EXAMPLES.iter().find(|e| e.slug == "traffic-chip").unwrap().text;
+    let made = b.ok("create_file", json!({"path": "src/lights.fsm", "text": chip}));
+    assert!(made.contains("parts/traffic_chip.sv"), "{made}");
+    assert!(b.ok("list_parts", json!({})).contains("traffic_chip"));
 }
 
 fn uart_capture(text: &[u8]) -> Channels {

@@ -656,6 +656,7 @@ impl Workspace {
         let made = example.map_or_else(machine::examples::start, |e| e.build());
         match machine::files::create(&machine::files::folder(project), made, machine::files::clock(Some(project))) {
             Ok(path) => {
+                self.sync_parts(window, cx);
                 self.refresh_tree(cx);
                 self.open_file(&path, None, window, cx);
             }
@@ -670,10 +671,12 @@ impl Workspace {
         match read.and_then(|m| machine::files::update(path, &m, clock)) {
             Ok(files) => {
                 // Those that are open and gone would come back when they are saved.
-                let gone = |t: &Tab| !t.dirty && !disk::is_file(&t.path) && t.path.parent() == path.parent();
+                let gone = |t: &Tab| !t.dirty && !disk::is_file(&t.path) && (t.path.parent() == path.parent() || t.path.extension().is_some_and(|e| e == "sv"));
                 while let Some(ix) = self.tabs.iter().position(gone) {
                     self.close_tab(ix, window, cx);
                 }
+                // A module is a chip for the breadboard.
+                self.sync_parts(window, cx);
                 self.refresh_tree(cx);
                 self.sync_from_disk(window, cx);
                 files.iter().for_each(|f| self.language.with(|c| c.saved(f)));

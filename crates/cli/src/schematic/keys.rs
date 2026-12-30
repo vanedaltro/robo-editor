@@ -6,6 +6,7 @@ use crate::actions;
 use crate::app::{App, Prompt, Tone};
 use crate::picker::{Item, Pick};
 use anyhow::Result;
+use solder_core::own::verilog::EXAMPLES;
 use solder_core::pins::Severity;
 use solder_core::schematic::block::{self, Block};
 use solder_core::schematic::draw::{self, Drawn};
@@ -744,27 +745,41 @@ impl App {
     }
 
     pub fn choose_block(&mut self, session: &mut Session) -> Result<()> {
-        let items = block::LANGUAGES.into_iter().map(|l| Item::new(block::title(l), block::about(l), Pick::Block(l))).collect();
+        let mut items: Vec<Item> = block::LANGUAGES.into_iter().map(|l| Item::new(block::title(l), block::about(l), Pick::Block(l))).collect();
+        // Their shafts and what they notice mean something only on the breadboard.
+        if self.view != crate::app::View::Schematic {
+            items.extend(EXAMPLES.iter().enumerate().map(|(i, e)| Item::new(format!("{} in Verilog-A", e.title), e.about, Pick::BlockExample(i))));
+        }
         self.pick("New block", items, session)
+    }
+    /// Puts a ready module into the project, and hangs it at the cursor.
+    pub fn add_block_example(&mut self, ix: usize) {
+        let made = EXAMPLES[ix].create(&self.project.root);
+        self.place_block(made);
+    }
+    /// Hangs a new part of the project at the cursor.
+    fn place_block(&mut self, made: Result<String, String>) -> bool {
+        match made {
+            Ok(id) => {
+                self.sync_parts();
+                if let Some(own) = self.sheet.shelf.parts().into_iter().find(|o| o.id == id) {
+                    self.sheet.tool = crate::canvas::Tool::Place { kind: own.spec.kind, turns: 0 };
+                }
+                self.say(format!("Enter places it. Its code is in {}.", solder_core::own::path(&id)), Tone::Hint);
+                true
+            }
+            Err(e) => {
+                self.say(e, Tone::Error);
+                false
+            }
+        }
     }
     /// Writes a new module, and hangs it at the cursor.
     pub fn add_block(&mut self, language: Language, line: &str) -> bool {
         if self.view != crate::app::View::Schematic {
             let folder = self.project.root.join(solder_core::own::FOLDER);
-            return match Block::read(line, language).and_then(|b| b.create(&folder, language)) {
-                Ok(id) => {
-                    self.sync_parts();
-                    if let Some(own) = self.sheet.shelf.parts().into_iter().find(|o| o.id == id) {
-                        self.sheet.tool = crate::canvas::Tool::Place { kind: own.spec.kind, turns: 0 };
-                    }
-                    self.say(format!("Enter places it. Its code is in {}.", solder_core::own::path(&id)), Tone::Hint);
-                    true
-                }
-                Err(e) => {
-                    self.say(e, Tone::Error);
-                    false
-                }
-            };
+            let made = Block::read(line, language).and_then(|b| b.create(&folder, language));
+            return self.place_block(made);
         }
         let Some(doc) = self.desk.doc() else { return true };
         let folder = doc.folder().to_path_buf();

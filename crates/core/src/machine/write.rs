@@ -1,4 +1,4 @@
-//! The machine as C or C++, in a header and a source file.
+//! The machine as C or C++, in a header and a source file. SystemVerilog is in `verilog`.
 
 use super::{ANY, Language, Machine, State, Transition, snake};
 
@@ -15,13 +15,14 @@ pub enum Clock {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Written {
+    /// Empty for SystemVerilog, which has no such file.
     pub header: (String, String),
     pub source: (String, String),
 }
 
 impl Written {
-    pub fn files(&self) -> [&(String, String); 2] {
-        [&self.header, &self.source]
+    pub fn files(&self) -> Vec<&(String, String)> {
+        [&self.header, &self.source].into_iter().filter(|f| !f.0.is_empty()).collect()
     }
 }
 
@@ -39,6 +40,7 @@ pub fn write(m: &Machine, origin: &str, clock: Clock, watched: bool) -> Written 
     match m.language {
         Language::Cpp => Written { header: (format!("{file}.h"), w.cpp_header()), source: (format!("{file}.cpp"), w.cpp_source()) },
         Language::C => Written { header: (format!("{file}.h"), w.c_header()), source: (format!("{file}.c"), w.c_source()) },
+        Language::SystemVerilog => Written { header: Default::default(), source: (format!("{file}.sv"), super::verilog::module(m, origin)) },
     }
 }
 
@@ -57,7 +59,7 @@ pub fn constant(name: &str) -> String {
 }
 
 /// Someone's code, moved to the right by so many levels.
-fn code(text: &str, level: usize) -> String {
+pub(super) fn code(text: &str, level: usize) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let common = lines.iter().filter(|l| !l.is_empty()).map(|l| l.len() - l.trim_start_matches(' ').len()).min().unwrap_or(0);
     let first = lines.iter().position(|l| !l.is_empty()).unwrap_or(lines.len());
@@ -74,7 +76,7 @@ fn code(text: &str, level: usize) -> String {
 }
 
 /// A condition on one line, in brackets where others stand beside it.
-fn condition(text: &str) -> String {
+pub(super) fn condition(text: &str) -> String {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.contains("||") || one.contains('?') || one.contains(',') { format!("({one})") } else { one }
 }

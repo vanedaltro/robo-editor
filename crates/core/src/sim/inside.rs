@@ -383,7 +383,8 @@ mod tests {
     fn a_drawn_machine_runs_and_says_which_state_it_is_in() {
         use crate::machine::{Language, examples::EXAMPLES, files};
         for language in [Language::Cpp, Language::C] {
-            for e in EXAMPLES {
+            // Those in SystemVerilog are circuits and no programs.
+            for e in EXAMPLES.iter().filter(|e| e.build().language == Language::Cpp) {
                 let (dir, board) = (tempfile::tempdir().unwrap(), by_id("esp32-devkit-v1").unwrap());
                 let p = create(dir.path(), "sketch", Template::Blink, board).unwrap();
                 let mut m = e.build();

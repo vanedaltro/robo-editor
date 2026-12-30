@@ -1,0 +1,59 @@
+solder_machine = 1
+name = "TrafficChip"
+language = "SystemVerilog"
+outputs = ["red", "yellow", "green"]
+note = "a traffic light that a pedestrian can hurry up"
+start = "Red"
+events = ["Request"]
+
+[[state]]
+name = "Red"
+at = [0, 0]
+during = "red = 1;"
+note = "Cars wait"
+
+[[state]]
+name = "GetReady"
+at = [360, 0]
+during = """
+red = 1;
+yellow = 1;"""
+note = "Cars start their engines"
+
+[[state]]
+name = "Green"
+at = [360, 220]
+during = "green = 1;"
+note = "Cars drive"
+
+[[state]]
+name = "Yellow"
+at = [0, 220]
+during = "yellow = 1;"
+note = "Cars stop"
+
+[[transition]]
+from = "Red"
+to = "GetReady"
+event = "Request"
+note = "Someone pressed the button"
+
+[[transition]]
+from = "Red"
+to = "GetReady"
+after = "8000"
+
+[[transition]]
+from = "GetReady"
+to = "Green"
+after = "1000"
+
+[[transition]]
+from = "Green"
+to = "Yellow"
+after = "6000"
+
+[[transition]]
+from = "Yellow"
+to = "Red"
+after = "2000"

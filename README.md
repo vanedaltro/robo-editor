@@ -33,7 +33,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 - **Your real libraries.** The Arduino libraries that a sketch uses are compiled too, and talk to simulated I2C and SPI parts.
 - **Arduino boards too.** Uno, Nano, Mega, Uno R4, Due, Zero and Nano ESP32, [each with its own pins, volts and limits](docs/guide.md#arduino-boards).
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
-- **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer. A module in [Verilog, SystemVerilog, Verilog-A or Verilog-AMS](docs/parts.md#a-part-in-verilog) is a chip on the breadboard too, wired to your program.
+- **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer. A module in [Verilog, SystemVerilog, Verilog-A or Verilog-AMS](docs/parts.md#a-part-in-verilog) is a chip on the breadboard too, wired to your program. A [motor or a sensor in Verilog-A](docs/parts.md#motors-sensors-and-batteries-in-verilog-a) can drive the simulated robot and see its world.
 - **A robot in a minute.** [Choose wheels, motors and sensors](docs/robot.md). Solder wires them to pins that suit your board and writes `drive()`, `stop()` and `readDistance()` for you. [The tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html) takes you through it in your browser.
 - **A world to drive in.** [Build a floor](docs/world.md) with walls, ramps, lines and lamps, in 2D or 3D. The simulated motors drive the robot through it, and its distance, line, light and motion sensors see what is around it.
 - **Tests for the robot.** Write ["always robot.line < 40"](docs/tests.md) and Solder checks it on every push. It can also try a hundred settings of your code and keep the best one that passes.
@@ -47,7 +47,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 - **From paper to the breadboard.** Open a schematic [from KiCad](docs/guide.md#schematics-from-kicad), or draw one, and Solder [builds it on the breadboard](docs/guide.md#from-a-schematic-to-the-breadboard). Then it [shows you one wire at a time](docs/guide.md#build-it-for-real) to plug in for real.
 - **A camera.** A simulated ESP32-CAM [sees the 3D world](docs/world.md#a-camera-on-the-robot), so you can write code that looks before you have one.
 - **The real robot beside it.** Your robot [drives in the same 3D world](docs/world.md#the-real-robot-beside-it), next to the simulated one.
-- **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
+- **State machines.** Draw states and transitions, and Solder writes clean C++ or C for your sketch, or [a chip in SystemVerilog](docs/machines.md#a-chip-in-systemverilog), Moore or Mealy, for the breadboard and schematics. [While you simulate, the state it is in lights up](docs/guide.md#state-machines).
 - **A full parts box.** Batteries, resistors, capacitors, coils, diodes, BJTs, MOSFETs, JFETs, DC, encoder, stepper and brushless motors, motor drivers, ESCs, servos, buttons, potentiometers, relays, voltage regulators, light, line, distance and motion sensors, text, OLED and colour displays, addressable LED strips, logic chips and shift registers, op-amps, comparators, the 555 timer, and buzzers.
 - **Mistakes found first.** Solder checks your code and wiring as you type:
 
@@ -113,7 +113,7 @@ solder-cli test                       # fails if the robot breaks a rule
 solder-cli tune --write               # finds the best values and writes them
 solder-cli scope --pins 21,22 --decode i2c
 solder-cli spice run amplifier.schem  # simulates a schematic
-solder-cli machine generate door.fsm  # writes the C++ or C of a state machine
+solder-cli machine generate door.fsm  # writes the code of a state machine
 ```
 
 ## Install

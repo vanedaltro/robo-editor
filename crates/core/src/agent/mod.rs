@@ -339,8 +339,9 @@ impl Session {
         let written = Machine::from_text(&text).and_then(|m| made::update(&full, &m, made::clock(Some(&self.project))));
         match written {
             Ok(all) => {
-                let names: Vec<String> = all.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
-                format!(" Its code is in {} beside it.", names.join(" and "))
+                let root = crate::disk::canonicalize(&self.project.root).unwrap_or_else(|_| self.project.root.clone());
+                let name = |f: &PathBuf| f.strip_prefix(&root).or(f.strip_prefix(&self.project.root)).unwrap_or(f).to_string_lossy().replace('\\', "/");
+                format!(" Its code is in {}.", all.iter().map(name).collect::<Vec<_>>().join(" and "))
             }
             Err(e) => format!(" {e}"),
         }
@@ -484,7 +485,7 @@ pub static TOOLS: &[Tool] = &[
          Create it with create_file, and it is a kind of part for change_circuit at once."),
     tool!("machine_format", "Format of a state machine's file", Act::Read(circuit::machine_format), nothing,
         "How to describe a state machine in a small file such as src/door.fsm: states, events, transitions and their code. Solder draws it and writes clean C++ or C beside it \
-         each time create_file or edit_file changes it. Use it for logic with modes or steps instead of writing a switch by hand."),
+         each time create_file or edit_file changes it, or a module in SystemVerilog, Moore or Mealy, which is then a kind of part for change_circuit. Use it for logic with modes or steps instead of writing a switch by hand."),
     tool!("read_circuit", "Read the circuit", Act::Read(circuit::read), nothing,
         "The circuit in words: parts and where they sit, what is joined to what, wires, free breadboard columns, and rule problems."),
     tool!("change_circuit", "Change the circuit", Act::Write(circuit::change), circuit::change_schema,

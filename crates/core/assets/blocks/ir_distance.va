@@ -1,0 +1,25 @@
+// An infrared distance sensor with an analog output, like the Sharp GP2Y0A21. The port
+// distance is no leg: Solder puts in how far away the next thing is, in centimetres. That
+// comes from the world of the robot, or else from the dial of the part.
+`include "disciplines.vams"
+
+module ir_distance(vcc, gnd, out, distance);
+  inout vcc, gnd;
+  output out;
+  input distance;
+  electrical vcc, gnd, out, distance, seen;
+
+  parameter real delay = 40m from [1m:1];          // Seconds that it takes to notice
+  parameter real nearest = 8 from [1:50];          // Centimetres. Closer things look further away
+
+  real away, volts;
+
+  analog begin
+    away = max(V(distance), 1);
+    volts = pow(27.9 / max(away, nearest), 0.87) * min(away / nearest, 1);
+    // What it saw a moment ago.
+    V(seen) <+ volts - delay * ddt(V(seen));
+    V(out, gnd) <+ (V(vcc, gnd) > 4) ? V(seen) : 0;
+    I(vcc, gnd) <+ V(vcc, gnd) / 170;
+  end
+endmodule

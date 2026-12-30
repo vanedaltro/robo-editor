@@ -2,7 +2,7 @@
 //! the slower physics of motors on top of it.
 
 use crate::analog::{Analog, Piece};
-use crate::blocks::{self, Blocks, Placed};
+use crate::blocks::{self, Around, Ask, Blocks, Placed};
 use crate::board::{Board, Led};
 use crate::check::{Pads, pads};
 use crate::circuit::{Circuit, Device, End, Kind, Nets, Part};
@@ -876,22 +876,34 @@ impl World {
 
     /// What the breadboard does to each net of the blocks: the volts without them, and the ohms
     /// behind that, as far as small changes go.
-    fn around_blocks(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> Vec<Source> {
+    fn around_blocks(&mut self, pins: &BTreeMap<u8, Pin>, dt: f64) -> Vec<Around> {
+        let coils = self.blocks.has_coils();
+        self.blocks.ask(coils.then_some(Ask::Nothing));
         let guess = self.guess.clone();
         let (els, s) = self.solve(pins, dt, None, 0.5, &guess);
         let ways: Vec<(usize, f64, Option<f64>)> = self.blocks.drives().collect();
         let nodes: Vec<usize> = ways.iter().map(|w| w.0).collect();
         let slopes = slopes(&els, self.nodes, &s.v, &nodes).unwrap_or_else(|| vec![blocks::OPEN; nodes.len()]);
-        ways.into_iter().zip(slopes).map(|((node, volts, own), slope)| {
+        let mut around: Vec<Around> = ways.into_iter().zip(slopes).zip(self.blocks.coiled()).map(|(((node, volts, own), slope), coil)| {
             let v = volt(&s.v, node);
             let amps = own.map_or(0., |r| (volts - v) / r);
             // Without what the blocks themselves have there.
             let around = 1. / slope - own.map_or(0., |r| 1. / r);
-            let ohms = if around > 1. / blocks::OPEN { (1. / around).max(1.) } else { blocks::OPEN };
+            let ohms = if around > 1. / blocks::OPEN { (1. / around).max(if coil { 0.02 } else { 1. }) } else { blocks::OPEN };
             // Ohmic has to stop where this changes, so small differences do not count.
             let ohms = 10f64.powf((ohms.log10() * 50.).round() / 50.);
-            Source { volts: (v - ohms * amps).clamp(-1000., 1000.), siemens: 1. / ohms }
-        }).collect()
+            Around { source: Source { volts: (v - ohms * amps).clamp(-1000., 1000.), siemens: 1. / ohms }, ..Around::default() }
+        }).collect();
+        if coils {
+            let [into, out] = [Ask::In, Ask::Out].map(|ask| {
+                self.blocks.ask(Some(ask));
+                let v = self.solve(pins, dt, None, 0.5, &s.v[..guess.len().min(s.v.len())]).1.v;
+                nodes.iter().map(|n| volt(&v, *n)).collect::<Vec<f64>>()
+            });
+            self.blocks.limits(&mut around, &into, &out);
+            self.blocks.ask(None);
+        }
+        around
     }
 
     /// Lets the blocks go on while the sketch does this.
@@ -904,6 +916,8 @@ impl World {
         let (logic, analog, aim) = (self.logic.clone(), self.analog.clone(), self.blocks.aimed());
         let from = self.offset;
         if self.blocks.waits() {
+            let circuit = &self.circuit;
+            self.blocks.notice(|id, dial| circuit.part(id).and_then(|p| p.dials().get(dial).copied()).map_or(0., |d| d.1));
             let now = self.around_blocks(&self.told.clone(), dt);
             self.blocks.start(now);
         }
@@ -913,7 +927,7 @@ impl World {
         times.push(0.);
         times.sort_by(f64::total_cmp);
         times.dedup_by(|a, b| *a - *b < 1e-9);
-        let mut known: Vec<(BTreeMap<u8, Pin>, Vec<(crate::logic::Register, u32)>, Vec<Source>)> = Vec::new();
+        let mut known: Vec<(BTreeMap<u8, Pin>, Vec<(crate::logic::Register, u32)>, Vec<Around>)> = Vec::new();
         let (mut out, mut next) = (Vec::new(), 0);
         for at in times {
             while let Some((_, gpio, pin)) = changes.get(next).filter(|c| c.0 <= at + 1e-9) {
@@ -936,6 +950,10 @@ impl World {
         self.offset = from;
         (self.logic, self.analog) = (logic, analog);
         self.blocks.aim_back(aim);
+        let states = &self.states;
+        self.blocks.turn(|id| states.get(&id).map_or(0., |s| s.rpm as f64) * std::f64::consts::TAU / 60.);
+        let circuit = &self.circuit;
+        self.blocks.notice(|id, dial| circuit.part(id).and_then(|p| p.dials().get(dial).copied()).map_or(0., |d| d.1));
         self.blocks.advance(out, dt);
     }
 
@@ -2291,6 +2309,21 @@ impl World {
                 // In the first moment nothing has its voltage yet.
                 let said = own.warnings.iter().filter(|w| self.time > 0.05 && w.0.holds(&values)).map(|w| (p.id, w.1.show(&values)));
                 frame.alerts.extend(said);
+                if let (Some(torque), Some(rotor)) = (self.blocks.torque(p.id), own.verilog.as_ref().and_then(|v| v.rotor(p))) {
+                    s.torque = torque as f32;
+                    let turn = std::f64::consts::TAU / 60.;
+                    let speed = s.rpm as f64 * turn;
+                    let friction = if speed.abs() > 0.05 { rotor.drag * speed.signum() } else { torque.clamp(-rotor.drag, rotor.drag) };
+                    let next = speed + (torque - friction) * dt / rotor.inertia;
+                    s.rpm = match self.shafts.get(&p.id) {
+                        _ if self.stuck.contains(&p.id) => 0.,
+                        // The wheel on it has its own weight and friction.
+                        Some(given) => *given,
+                        None if speed != 0. && next.signum() != speed.signum() && torque.abs() < rotor.drag => 0.,
+                        None => next / turn,
+                    } as f32;
+                    s.angle = (s.angle + s.rpm * 6. * dt as f32).rem_euclid(360.);
+                }
                 let shown = Arc::new(shown);
                 self.shown.insert(p.id, shown.clone());
                 frame.own.insert(p.id, shown);

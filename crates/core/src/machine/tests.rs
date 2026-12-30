@@ -2,7 +2,7 @@ use super::check::{About, Severity, check, is_sound};
 use super::draw::{Item, area, arrows, bend_to, hit};
 use super::edit::Editor;
 use super::examples::{EXAMPLES, start};
-use super::write::{Clock, write};
+use super::write::{Clock, file_name, write};
 use super::*;
 
 /// The machine of the page about the format.
@@ -309,6 +309,9 @@ fn the_code_compiles_and_does_what_the_page_says() {
     assert_eq!(said[0], said[1], "C does the same as C++");
     for e in EXAMPLES {
         let mut m = Machine::from_text(e.text).unwrap();
+        if m.language == Language::SystemVerilog {
+            continue;
+        }
         for language in [Language::Cpp, Language::C] {
             m.language = language;
             let c = language == Language::C;
@@ -320,5 +323,86 @@ fn the_code_compiles_and_does_what_the_page_says() {
             w.files().iter().for_each(|(name, text)| std::fs::write(at(name), text).unwrap());
             run(if c { &cc } else { &cpp }, &[&strict[..], &[if c { "-std=c11" } else { "-std=c++11" }, "-c", &w.source.0, "-o", "x.o"]].concat());
         }
+    }
+}
+
+mod chips {
+    use super::*;
+    use crate::machine::verilog;
+
+    fn example(slug: &str) -> Machine {
+        EXAMPLES.iter().find(|e| e.slug == slug).unwrap().build()
+    }
+
+    #[test]
+    fn examples_read_like_a_textbook() {
+        let m = example("encoder-chip");
+        assert_eq!(m.line(&m.transitions[1]), "[!a && b] / step = 1");
+        for slug in ["traffic-chip", "encoder-chip"] {
+            let m = example(slug);
+            let w = write(&m, "x.fsm", Clock::Arduino, false);
+            assert_eq!(w.files().len(), 1, "{slug}");
+            assert_eq!(verilog::trouble(&m), None);
+            // The same module in a schematic.
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join("parts")).unwrap();
+            std::fs::write(dir.path().join("parts").join(&w.source.0), &w.source.1).unwrap();
+            let mut e = crate::schematic::editor::Editor::new(Default::default());
+            assert_eq!(e.add_file(dir.path(), &format!("parts/{}", w.source.0)).unwrap(), [format!("va:{}", file_name(&m))]);
+        }
+    }
+
+    #[test]
+    fn mistakes_of_circuits_are_found() {
+        let said = |change: &dyn Fn(&mut Machine)| {
+            let mut m = example("traffic-chip");
+            change(&mut m);
+            let all: Vec<String> = check(&m).into_iter().filter(|f| f.severity != Severity::Hint).map(|f| f.message).collect();
+            println!("{all:?}");
+            all.first().cloned().unwrap_or_default()
+        };
+        assert_eq!(said(&|_| {}), "");
+        assert!(said(&|m| m.states[0].during = "red <= 1;".into()).contains("write red = and not <="));
+        assert!(said(&|m| m.states[0].enter = "red <= 1;".into()).contains("red is an output"));
+        assert!(said(&|m| m.states[0].during = "if (request) begin blue = 1; end".into()).contains("blue is no output"));
+        assert!(said(&|m| (m.variables, m.states[0].enter) = ("logic n = 0;".into(), "n = !n;".into())).contains("write n <="));
+        assert!(said(&|m| m.transitions[0].action = "red = 0;".into()).contains("choose Mealy"));
+        assert!(said(&|m| m.inputs.push("always".into())).contains("word of SystemVerilog"));
+        assert!(said(&|m| m.inputs.push("Red".into())).contains("same name"));
+        assert!(said(&|m| m.inputs.push("level[7:1]".into())).contains("level[7:0]"));
+        assert!(said(&|m| m.events.push("Clk".into())).contains("already means something"));
+        assert!(said(&|m| m.states.push(State { name: "red".into(), ..Default::default() })).contains("large letter"));
+        assert!(said(&|m| m.clock = 0).contains("clock"));
+        assert!(said(&|m| m.outputs.clear()).contains("no output"));
+        // What only the simulator knows, with the line where it is.
+        assert!(said(&|m| m.transitions[0].when = "speed > 3".into()).contains("speed"));
+        // Quotes of numbers and comparisons are fine.
+        assert_eq!(said(&|m| (m.states[0].during, m.inputs) = ("red = level == 8'd5 || level <= 8'd2; // all = 1".into(), vec!["level[7:0]".into()])), "");
+    }
+
+    #[test]
+    fn a_module_goes_to_the_parts_and_leads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::create(dir.path(), "chip", crate::project::Template::Blink, crate::board::by_id("esp32-devkit-v1").unwrap()).unwrap();
+        let path = files::create(&files::folder(&p), example("traffic-chip"), Clock::Arduino).unwrap();
+        let made = p.root.join("parts/traffic_chip.sv");
+        let text = std::fs::read_to_string(&made).unwrap();
+        assert!(text.starts_with("// Made by Solder from ../src/traffic_chip.fsm. "), "{text}");
+        assert_eq!(files::source_of(&made, &text).map(|f| std::fs::canonicalize(f).unwrap()), Some(std::fs::canonicalize(&path).unwrap()));
+        assert_eq!(files::update(&path, &Machine::from_text(&std::fs::read_to_string(&path).unwrap()).unwrap(), Clock::Arduino).unwrap().len(), 1);
+        assert!(crate::own::Shelf::of(&p.root).parts().iter().any(|o| o.id == "traffic_chip.sv" && o.problem.is_none()));
+        // Another one of this name gets a number, and another language takes the module away.
+        assert!(files::create(&files::folder(&p), example("traffic-chip"), Clock::Arduino).unwrap().ends_with("traffic_chip2.fsm"));
+        let mut m = Machine::from_text(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        m.language = Language::Cpp;
+        files::update(&path, &m, Clock::Arduino).unwrap();
+        assert!(!made.exists() && path.with_file_name("traffic_chip.cpp").is_file());
+        m.language = Language::SystemVerilog;
+        files::update(&path, &m, Clock::Arduino).unwrap();
+        assert!(made.is_file() && !path.with_file_name("traffic_chip.h").exists());
+        assert_eq!(files::made_from(&path).len(), 1);
+        // A hand-made part of this name stays.
+        std::fs::write(&made, "// mine\n").unwrap();
+        assert!(files::update(&path, &m, Clock::Arduino).unwrap_err().contains("not Solder's"));
     }
 }
