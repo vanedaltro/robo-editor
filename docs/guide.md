@@ -20,6 +20,7 @@ Everything Solder does, in detail. For an overview see the [README](../README.md
 - [Debugging in the simulator](#debugging-in-the-simulator)
 - [Assistants](#assistants)
 - [In the browser](#in-the-browser)
+- [Versions of a project](#versions-of-a-project)
 - [Shortcuts](#shortcuts)
 - [Circuits and SPICE](#circuits-and-spice)
 - [Code layout](#code-layout)
@@ -876,6 +877,17 @@ crates/app/web/build.sh out
 python3 -m http.server -d out
 ```
 
+## Versions of a project
+
+The **History** tab at the bottom of the desktop app keeps versions of a project, so that you can see what you changed and go back to a version that worked. It needs [git](https://git-scm.com/downloads), and the versions are ordinary git commits in the project's folder. Nothing leaves your computer.
+
+- **Begin** with **Keep versions of this project**. A project that is in a git repository already shows its versions at once.
+- **See what changed:** click a file, and its lines are at the right. Green ones are new, red ones are gone. A double click opens the file.
+- **Keep a version:** say in a few words what you changed, and press **Keep version**. Solder saves your open files first. A file without its tick stays out of the version, and is still there as a change.
+- **Go back:** the arrow beside a version makes the files as they were then. Later versions stay in the list. Solder refuses while you have changes that are in no version, since they would be lost.
+
+In a project that is a folder of a larger repository, only the files of the project count. Branches, conflicts and sending versions to a server such as GitHub are for a terminal or another git program. The browser demo has no History tab.
+
 ## Shortcuts
 
 In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. [State machines](#state-machines) and [schematics](#circuits-and-spice) have keys of their own. The terminal app's keys are [here](#in-the-terminal).
@@ -1111,7 +1123,7 @@ The mouse chooses, moves parts, scrolls and zooms.
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
-  - `edit.rs` has what both apps share when editing a circuit, `find.rs` the search in all files, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
+  - `edit.rs` has what both apps share when editing a circuit, `find.rs` the search in all files, `versions.rs` the versions that git keeps, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
   - `motor.rs` is the DC motor, and `reality.rs` compares the simulation with a recording and finds the motors that match.
   - `mishap.rs` has what breaks on purpose: the words for it, and `Wear`, which changes the circuit while it runs.

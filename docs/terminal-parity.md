@@ -10,6 +10,7 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Several cursors | No | No | | Neither editor component has them |
 | Search in all files | Cmd/Ctrl+Shift+F | Ctrl+L, also replaces | | The desktop does not replace yet |
 | All commands by name | Cmd/Ctrl+Shift+P or F1 | Ctrl+P | | |
+| Versions with git | History tab: changes, keep a version, go back | No; use `git` beside it | | Small |
 | Several open files | Tabs | F4 and Ctrl+O; Ctrl+W closes | | |
 | Completion, definition | Yes | Yes | | |
 | Explain a name | Hover | Hint in the status line, Alt+H for all of it | | |
