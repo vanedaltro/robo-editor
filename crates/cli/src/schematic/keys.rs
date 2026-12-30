@@ -7,12 +7,14 @@ use crate::app::{App, Prompt, Tone};
 use crate::picker::{Item, Pick};
 use anyhow::Result;
 use solder_core::pins::Severity;
+use solder_core::schematic::block::{self, Block};
 use solder_core::schematic::draw::{self, Drawn};
 use solder_core::schematic::edit::{self, Dot, Hit};
 use solder_core::schematic::route::Router;
 use solder_core::schematic::typed::Thing;
 use solder_core::schematic::{Finding, Label, LabelKind, Part, Point, Setup, Sheet, Wire, pt};
 use solder_core::spice::Analysis;
+use solder_core::syntax::Language;
 use std::sync::Arc;
 use termite::widget_api::WidgetInput;
 use termite::{KeySymbol, Modifiers, PointerButton, PointerKind, Session};
@@ -372,7 +374,7 @@ impl App {
                     None => return self.ask(Prompt::NetName, session),
                 }
             }
-            'i' => self.enter_sheet(),
+            'i' => return self.enter_part(session),
             'o' => self.leave_sheet(),
             'f' => self.next_finding(),
             'F' => return self.list_findings(session),
@@ -678,6 +680,18 @@ impl App {
         self.fit_drawing();
     }
 
+    /// Into the sheet of a part, or to the file with its code.
+    fn enter_part(&mut self, session: &mut Session) -> Result<()> {
+        let file = self.desk.doc().and_then(|d| Some(d.folder().join(d.ed.file_of(*d.ed.selection.first()?)?)));
+        match file {
+            Some(f) => self.open(&f, None, session),
+            None => {
+                self.enter_sheet();
+                Ok(())
+            }
+        }
+    }
+
     fn enter_sheet(&mut self) {
         let Some(doc) = self.desk.doc() else { return };
         let part = doc.ed.selection.first().and_then(|id| doc.ed.sheet().part(*id)).map(|p| (p.id, p.symbol.clone()));
@@ -727,6 +741,44 @@ impl App {
         self.start_placing(Thing::Part { symbol: format!("sheet:{name}"), value: String::new(), params: Default::default() });
         self.say(format!("Enter places the sheet {name}, then i goes inside. Its names of the kinds input, output and port are its pins."), Tone::Hint);
         true
+    }
+
+    pub fn choose_block(&mut self, session: &mut Session) -> Result<()> {
+        let items = block::LANGUAGES.into_iter().map(|l| Item::new(block::title(l), block::about(l), Pick::Block(l))).collect();
+        self.pick("New block", items, session)
+    }
+    /// Writes a new module, and hangs it at the cursor.
+    pub fn add_block(&mut self, language: Language, line: &str) -> bool {
+        if self.view != crate::app::View::Schematic {
+            let folder = self.project.root.join(solder_core::own::FOLDER);
+            return match Block::read(line, language).and_then(|b| b.create(&folder, language)) {
+                Ok(id) => {
+                    self.sync_parts();
+                    if let Some(own) = self.sheet.shelf.parts().into_iter().find(|o| o.id == id) {
+                        self.sheet.tool = crate::canvas::Tool::Place { kind: own.spec.kind, turns: 0 };
+                    }
+                    self.say(format!("Enter places it. Its code is in {}.", solder_core::own::path(&id)), Tone::Hint);
+                    true
+                }
+                Err(e) => {
+                    self.say(e, Tone::Error);
+                    false
+                }
+            };
+        }
+        let Some(doc) = self.desk.doc() else { return true };
+        let folder = doc.folder().to_path_buf();
+        match Block::read(line, language).and_then(|b| b.create(&folder, language)) {
+            Ok(file) => {
+                self.add_part_file(&file);
+                self.say(format!("Enter places it, then i opens its code in {file}."), Tone::Hint);
+                true
+            }
+            Err(e) => {
+                self.say(e, Tone::Error);
+                false
+            }
+        }
     }
 
     pub fn choose_part_file(&mut self, session: &mut Session) -> Result<()> {
@@ -956,6 +1008,7 @@ pub fn question(app: &App, prompt: Prompt) -> Option<(String, String)> {
         Prompt::NetName => (" Name of this net: ".into(), "such as out. The same name twice connects both places".into()),
         Prompt::AddCurve => (" Curve: ".into(), "such as v(out)-v(in), db(v(out)) or i(V1)".into()),
         Prompt::ExportCurves => (" Write the curves to: ".into(), format!("Enter for {}, or type another name", app.curves_file())),
+        Prompt::NewBlock(l) => (format!(" New {} block: ", block::title(l)), format!("such as {}; Esc cancels", block::example(l))),
         Prompt::NewSheet => (" New sheet: ".into(), "a name such as filter; Esc cancels".into()),
         _ => return None,
     })

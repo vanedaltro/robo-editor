@@ -210,6 +210,8 @@ pub enum Prompt {
     /// The file for the points of the curves.
     ExportCurves,
     NewSheet,
+    /// The name and pins of a new block in this language.
+    NewBlock(solder_core::syntax::Language),
     /// Numbers of what is chosen in the world.
     World,
 }
@@ -784,8 +786,8 @@ impl App {
             .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path))
             // A part of one's own begins with an example that explains itself, and a machine with a state.
             .and_then(|mut f| {
-                let text = if solder_core::own::id_of(relative).is_some() {
-                    solder_core::own::EXAMPLE.to_string()
+                let text = if let Some(id) = solder_core::own::id_of(relative) {
+                    solder_core::own::first_text(&id)
                 } else if machine::is_file(relative) {
                     let mut m = machine::examples::start();
                     let wish = machine::tidy_name(&relative.file_stem().unwrap_or_default().to_string_lossy());
@@ -930,6 +932,8 @@ impl App {
             actions::NEW_SCHEMATIC => self.choose_schematic(session)?,
             actions::IMPORT_SCHEMATIC => self.import_schematic(session)?,
             actions::NEXT_PIN | actions::LAST_PIN => self.schematic_action(action),
+            actions::NEW_BLOCK if matches!(self.view, View::Schematic | View::Circuit) => self.choose_block(session)?,
+            actions::NEW_BLOCK => self.say("Open the circuit or a schematic first: Alt+C.", Tone::Hint),
             actions::PART_FILE if self.view == View::Schematic => self.choose_part_file(session)?,
             actions::PART_FILE => self.say("Open a schematic first: Alt+C.", Tone::Hint),
             actions::BESIDE if self.view == View::Schematic => self.switch_beside(),
@@ -1163,6 +1167,15 @@ impl App {
                             } else {
                                 let why = self.status.take();
                                 self.ask(if export { Prompt::ExportCurves } else { Prompt::AddCurve }, session)?;
+                                self.status = why;
+                            }
+                        }
+                        Some(Prompt::NewBlock(language)) => {
+                            if self.add_block(language, &text) {
+                                self.focus_editor(session)?;
+                            } else {
+                                let why = self.status.take();
+                                self.ask(Prompt::NewBlock(language), session)?;
                                 self.status = why;
                             }
                         }

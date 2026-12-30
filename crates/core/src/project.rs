@@ -361,10 +361,11 @@ pub enum Template {
     RustBlink,
     Robot,
     Circuit,
+    Verilog,
 }
 
 impl Template {
-    pub const ALL: [Template; 11] = [
+    pub const ALL: [Template; 12] = [
         Template::Robot,
         Template::Blink,
         Template::MotorPid,
@@ -375,6 +376,7 @@ impl Template {
         Template::Web,
         Template::Level,
         Template::Circuit,
+        Template::Verilog,
         Template::RustBlink,
     ];
 
@@ -410,6 +412,7 @@ impl Template {
             Template::RustBlink => "Blink in Rust",
             Template::Robot => "Robot builder",
             Template::Circuit => "Program and circuit",
+            Template::Verilog => "Verilog block",
         }
     }
 
@@ -426,6 +429,7 @@ impl Template {
             Template::RustBlink => "Bare-metal Rust with esp-hal.",
             Template::Robot => "Choose wheels, motors and sensors. Solder wires them and writes the first code.",
             Template::Circuit => "Holds a voltage steady in a schematic that runs with the program.",
+            Template::Verilog => "A counter in Verilog as a chip on the breadboard, with four LEDs.",
         }
     }
 
@@ -446,6 +450,7 @@ impl Template {
             Template::RustBlink => "rust-blink",
             Template::Robot => "robot",
             Template::Circuit => "program-and-circuit",
+            Template::Verilog => "verilog-block",
         }
     }
 
@@ -461,6 +466,7 @@ impl Template {
             Template::Level => include_str!("../templates/level.cpp"),
             Template::RustBlink => include_str!("../templates/blink.rs"),
             Template::Circuit => include_str!("../templates/program_and_circuit.cpp"),
+            Template::Verilog => include_str!("../templates/verilog_block.cpp"),
             Template::Robot => return crate::robot::build::starter(&Plan::default(), b),
         };
         let s = b.suggested;
@@ -631,6 +637,9 @@ pub fn create(parent: &Path, name: &str, template: Template, board: &'static Boa
             t.values = ["kp", "ki", "kd"].map(String::from).to_vec();
         }
         files.push((Suite::FILE, suite.to_text()));
+    }
+    if template == Template::Verilog {
+        files.push(("parts/counter.v", crate::own::first_text("counter.v")));
     }
     if template == Template::Circuit {
         let s = board.suggested;

@@ -1,0 +1,428 @@
+use crate::board::{Board, by_id};
+use crate::circuit::{Circuit, End, Kind};
+use crate::engine::{Engine, Frame, Pin, Sensed};
+use crate::own::{self, Own};
+use crate::solve::World;
+use std::collections::BTreeMap;
+
+const COUNTER: &str = "module counter #(parameter STEP = 1) (input clk, output reg [3:0] q);\n initial q = 0;\n always @(posedge clk) q <= q + STEP;\nendmodule\n";
+const DT: f64 = 0.002;
+
+struct Bench {
+    c: Circuit,
+    b: &'static Board,
+    esp: u32,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let b = by_id("esp32-devkit-v1").unwrap();
+        let c = Circuit::new(b);
+        let esp = c.board_part().unwrap().id;
+        Self { c, b, esp }
+    }
+    fn add(&mut self, kind: Kind, value: f64) -> u32 {
+        let id = self.c.add(kind, 40, 40 + 20 * self.c.parts.len() as i32);
+        if value > 0. {
+            self.c.part_mut(id).unwrap().value = value;
+        }
+        id
+    }
+    /// A block, with its supply on 3.3 V if it has one.
+    fn block(&mut self, file: &str, text: &str) -> u32 {
+        let own = block(file, text);
+        let id = self.add(Kind::Own(own), 0.);
+        if own.power.is_some() {
+            self.wire((id, "VCC"), (self.esp, "3V3"));
+            self.wire((id, "GND"), (self.esp, "GND"));
+        }
+        id
+    }
+    fn wire(&mut self, a: (u32, &str), b: (u32, &str)) {
+        let e = |(part, n): (u32, &str)| End { part, terminal: self.c.part(part).unwrap().terminal(n, self.b).unwrap_or_else(|| panic!("{n}")) };
+        let (a, b) = (e(a), e(b));
+        assert!(self.c.connect(a, b, 0));
+    }
+    fn resistor(&mut self, ohms: f64, a: (u32, &str), b: (u32, &str)) -> u32 {
+        let r = self.add(Kind::Resistor, ohms);
+        self.wire((r, "1"), a);
+        self.wire((r, "2"), b);
+        r
+    }
+    fn start(&self) -> Running {
+        Running { w: World::new(self.c.clone(), self.b), pins: BTreeMap::new(), at: 0. }
+    }
+}
+
+fn block(file: &str, text: &str) -> Own {
+    let own = own::read(file, text, &[]);
+    assert_eq!(own.problem, None);
+    own
+}
+
+struct Running {
+    w: World,
+    pins: BTreeMap<u8, Pin>,
+    at: f64,
+}
+
+const fn level(high: bool) -> Pin {
+    Pin::Drive { duty: if high { 1. } else { 0. }, hz: 1000. }
+}
+
+impl Running {
+    /// The sketch changes pins at these seconds within the step.
+    fn step(&mut self, changes: &[(f64, u8, Pin)]) -> (Frame, Sensed) {
+        let ours: Vec<_> = changes.iter().filter(|c| self.w.listens() >> c.1 & 1 == 1).copied().collect();
+        Engine::follow(&mut self.w, &ours, DT);
+        self.pins.extend(changes.iter().map(|c| (c.1, c.2)));
+        self.at += DT;
+        self.w.step(&self.pins, DT)
+    }
+    fn run(&mut self, seconds: f64) -> Frame {
+        (0..(seconds / DT).round() as usize).map(|_| self.step(&[]).0).last().unwrap()
+    }
+    /// A clock on a pin for some milliseconds, from the first of these seconds on.
+    fn clock(&mut self, pin: u8, hz: f64, seconds: f64) -> Vec<(Frame, Sensed)> {
+        let half = 0.5 / hz;
+        let (mut k, begin) = (0u64, self.at);
+        (0..(seconds / DT).round() as usize).map(|n| {
+            let mut changes = Vec::new();
+            let from = n as f64 * DT;
+            while (k as f64) * half < from + DT - 1e-9 && self.at >= begin {
+                changes.push((k as f64 * half - from, pin, level(k % 2 == 0)));
+                k += 1;
+            }
+            self.step(&changes)
+        }).collect()
+    }
+}
+
+fn volts(f: &Frame, part: u32, own: Own, leg: &str) -> f64 {
+    f.own[&part].volts[own.spec.terminals.iter().position(|t| t.0 == leg).unwrap()]
+}
+fn of(t: &Bench, part: u32) -> Own {
+    let Kind::Own(own) = t.c.part(part).unwrap().kind else { panic!() };
+    own
+}
+
+#[test]
+fn a_counter_counts_every_edge_of_a_pin() {
+    for (file, text) in [("counter.v", COUNTER.to_string()), ("counter.sv", COUNTER.replace("output reg", "output logic").replace("always @", "always_ff @").replace(" initial q = 0;\n", "").replace("[3:0] q", "[3:0] q = 0"))] {
+        let mut t = Bench::new();
+        let n = t.block(file, &text);
+        t.wire((n, "clk"), (t.esp, "GPIO25"));
+        t.wire((n, "q[0]"), (t.esp, "GPIO34"));
+        let own = of(&t, n);
+        let mut r = t.start();
+        r.step(&[(0., 25, level(false))]);
+        r.run(0.02);
+        // 13 rising edges at 5 kHz, and then rest.
+        r.clock(25, 5000., 0.0026 / 1.3);
+        r.clock(25, 5000., 0.0006 / 0.3);
+        let f = r.run(0.02);
+        let high: Vec<bool> = ["q[3]", "q[2]", "q[1]", "q[0]"].iter().map(|l| volts(&f, n, own, l) > 1.6).collect();
+        // 20 edges make 4.
+        assert_eq!(high, [false, true, false, false], "{file}: {:?}", f.own[&n].volts);
+        assert!((volts(&f, n, own, "q[2]") - 3.3).abs() < 0.05, "{:?}", f.own[&n].volts);
+        assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+        assert_eq!(f.reading(t.c.part(n).unwrap()).as_deref(), Some("q 4"));
+    }
+}
+
+#[test]
+fn a_program_sees_each_edge_of_an_output() {
+    let mut t = Bench::new();
+    let n = t.block("counter.v", COUNTER);
+    t.wire((n, "clk"), (t.esp, "GPIO25"));
+    t.wire((n, "q[0]"), (t.esp, "GPIO34"));
+    let r1 = t.add(Kind::Led, 0.);
+    t.resistor(220., (n, "q[0]"), (r1, "A"));
+    t.wire((r1, "K"), (t.esp, "GND"));
+    let mut r = t.start();
+    r.step(&[(0., 25, level(false))]);
+    r.run(0.02);
+    let all = r.clock(25, 2000., 0.1);
+    // The lowest bit halves the clock: 100 rising edges in this time, but for those on the way.
+    let rising: usize = all.iter().flat_map(|(_, s)| s.waves.iter().filter(|w| w.gpio == 34)).map(|w| w.edges[1..].iter().filter(|e| e.1).count()).sum();
+    assert!((96..=100).contains(&rising), "{rising}");
+    // An LED that is on for half of the time has half of the current.
+    let mean = |id: u32| all[25..].iter().map(|(f, _)| f.parts[&id].amps as f64).sum::<f64>() / (all.len() - 25) as f64;
+    let half = mean(r1);
+    let f = r.run(0.04);
+    assert!(f.alerts.is_empty(), "{:?}", f.alerts);
+    r.clock(25, 500., 0.002);
+    let f = r.run(0.04);
+    let (own, on) = (of(&t, n), f.parts[&r1].amps as f64);
+    assert!(volts(&f, n, own, "q[0]") > 2.8 && on > 0.004, "{on} {:?}", f.own[&n].volts);
+    assert!((half / on - 0.5).abs() < 0.03, "{half} {on}");
+}
+
+#[test]
+fn an_analog_block_amplifies_and_loads() {
+    let mut t = Bench::new();
+    let n = t.block("amp.va", "`include \"disciplines.vams\"\nmodule amp(in, out);\n input in; output out; electrical in, out;\n parameter real gain = 2.0 from [0:100];\n analog V(out) <+ gain * V(in);\nendmodule\n");
+    let own = of(&t, n);
+    assert!(own.power.is_none() && own.dials[0].max == 100.);
+    // A quarter of 3.3 V.
+    t.resistor(30_000., (t.esp, "3V3"), (n, "in"));
+    t.resistor(10_000., (n, "in"), (t.esp, "GND"));
+    t.resistor(1000., (n, "out"), (t.esp, "GND"));
+    let mut r = t.start();
+    let f = r.run(0.05);
+    assert!((volts(&f, n, own, "in") - 0.825).abs() < 0.002 && (volts(&f, n, own, "out") - 1.65).abs() < 0.005, "{:?} {:?}", f.own[&n].volts, f.alerts);
+    // Its dial is the parameter.
+    let mut c = t.c.clone();
+    c.part_mut(n).unwrap().set_dial(0, 3.);
+    r.w.set_circuit(c);
+    let f = r.run(0.05);
+    assert!((volts(&f, n, own, "out") - 2.475).abs() < 0.005, "{:?}", f.own[&n].volts);
+}
+
+#[test]
+fn a_block_can_be_a_resistor_or_a_source_of_current() {
+    let mut t = Bench::new();
+    let n = t.block("load.va", "`include \"disciplines.vams\"\nmodule load(a, b);\n inout a, b; electrical a, b;\n analog I(a, b) <+ V(a, b) / 1000.0;\nendmodule\n");
+    let own = of(&t, n);
+    t.resistor(1000., (t.esp, "3V3"), (n, "a"));
+    t.resistor(1000., (n, "b"), (t.esp, "GND"));
+    let source = t.block("source.va", "`include \"disciplines.vams\"\nmodule source(out);\n output out; electrical out;\n analog I(out) <+ -0.001;\nendmodule\n");
+    t.resistor(470., (source, "out"), (t.esp, "GND"));
+    let f = t.start().run(0.1);
+    assert!((volts(&f, n, own, "a") - 2.2).abs() < 0.01 && (volts(&f, n, own, "b") - 1.1).abs() < 0.01, "{:?} {:?}", f.own[&n].volts, f.alerts);
+    assert!((volts(&f, source, of(&t, source), "out") - 0.47).abs() < 0.005, "{:?}", f.own[&source].volts);
+}
+
+#[test]
+fn a_mixed_block_compares_a_voltage() {
+    let mut t = Bench::new();
+    let n = t.block("compare.vams", "`include \"disciplines.vams\"\nmodule compare(in, high);\n input in; electrical in; output high; reg high;\n parameter real level = 1.5;\n initial high = 0;\n always @(above(V(in) - level)) high = 1;\n always @(above(level - V(in))) high = 0;\nendmodule\n");
+    let own = of(&t, n);
+    let ports = &own.verilog.as_ref().unwrap().ports;
+    assert!(ports[0].analog && !ports[1].analog && own.power.is_some());
+    // The converter of the board gives the voltage.
+    t.wire((n, "in"), (t.esp, "GPIO25"));
+    let mut r = t.start();
+    for (v, high) in [(1., false), (2., true), (1.2, false)] {
+        r.step(&[(0., 25, Pin::Volts(v))]);
+        let f = r.run(0.03);
+        assert_eq!(volts(&f, n, own, "high") > 1.6, high, "{v}: {:?} {:?}", f.own[&n].volts, f.alerts);
+        assert!((volts(&f, n, own, "in") - v).abs() < 0.01);
+    }
+}
+
+#[test]
+fn an_output_lets_go_and_a_resistor_pulls_it_up() {
+    let mut t = Bench::new();
+    let n = t.block("drain.v", "module drain(input on, output pad);\n assign pad = on ? 1'b0 : 1'bz;\nendmodule\n");
+    let own = of(&t, n);
+    t.wire((n, "on"), (t.esp, "GPIO25"));
+    t.resistor(10_000., (n, "pad"), (t.esp, "3V3"));
+    let mut r = t.start();
+    for on in [false, true, false] {
+        r.step(&[(0., 25, level(on))]);
+        let v = volts(&r.run(0.03), n, own, "pad");
+        assert!(if on { v < 0.1 } else { v > 3.2 }, "{on}: {v}");
+    }
+}
+
+#[test]
+fn a_block_without_power_forgets_and_does_nothing() {
+    let mut t = Bench::new();
+    let own = block("counter.v", COUNTER);
+    let n = t.add(Kind::Own(own), 0.);
+    let b = t.add(Kind::Battery, 5.);
+    t.wire((n, "GND"), (t.esp, "GND"));
+    t.wire((b, "-"), (t.esp, "GND"));
+    t.wire((n, "clk"), (t.esp, "GPIO25"));
+    t.resistor(1000., (n, "q[0]"), (t.esp, "GND"));
+    let mut r = t.start();
+    r.clock(25, 1000., 0.01);
+    let f = r.run(0.02);
+    assert_eq!(f.reading(t.c.part(n).unwrap()).as_deref(), Some("no power"));
+    assert!(volts(&f, n, own, "q[0]").abs() < 0.01);
+    // With 5 V its ones have 5 V, and what a pin gives is still enough.
+    let without = t.c.clone();
+    t.wire((n, "VCC"), (b, "+"));
+    r.w.set_circuit(t.c.clone());
+    r.run(0.02);
+    r.clock(25, 1000., 0.003 / 1.5);
+    r.clock(25, 1000., 0.002);
+    r.clock(25, 1000., 0.002);
+    let f = r.run(0.02);
+    assert_eq!(f.reading(t.c.part(n).unwrap()).as_deref(), Some("q 6"));
+    r.clock(25, 500., 0.002);
+    let f = r.run(0.02);
+    assert!(volts(&f, n, own, "q[0]") > 4.7, "{:?}", f.own[&n].volts);
+    r.w.set_circuit(without);
+    r.run(0.02);
+    r.w.set_circuit(t.c.clone());
+    assert_eq!(r.run(0.03).reading(t.c.part(n).unwrap()).as_deref(), Some("q 0"));
+}
+
+#[test]
+fn blocks_hear_each_other_at_once() {
+    let mut t = Bench::new();
+    let a = t.block("counter.v", COUNTER);
+    let b = t.block("second.v", &COUNTER.replace("module counter", "module second"));
+    t.wire((a, "clk"), (t.esp, "GPIO25"));
+    // The last carry of one is the clock of the other.
+    let inv = t.block("inv.v", "module inv(input a, output y); assign y = ~a; endmodule\n");
+    t.wire((a, "q[3]"), (inv, "a"));
+    t.wire((inv, "y"), (b, "clk"));
+    let mut r = t.start();
+    r.step(&[(0., 25, level(false))]);
+    r.run(0.02);
+    r.clock(25, 20_000., 0.01);
+    let f = r.run(0.03);
+    // 200 edges are 12 times 16 and 8, and the inverter begins with one that rises.
+    let says = |id: u32| f.reading(t.c.part(id).unwrap()).unwrap();
+    assert_eq!(says(a), "q 8", "{:?}", f.alerts);
+    assert!(["q 12", "q 13"].contains(&says(b).as_str()), "{}", says(b));
+    // Another wire elsewhere does not disturb them.
+    let mut c = t.c.clone();
+    let led = c.add(Kind::Led, 90, 90);
+    c.connect(End { part: led, terminal: 0 }, End { part: t.esp, terminal: 3 }, 0);
+    r.w.set_circuit(c.clone());
+    assert_eq!(r.run(0.02).reading(c.part(a).unwrap()).as_deref(), Some("q 8"));
+}
+
+#[test]
+fn the_scope_sees_an_output_change_right_after_its_clock() {
+    let mut t = Bench::new();
+    let n = t.block("counter.v", COUNTER);
+    t.wire((n, "clk"), (t.esp, "GPIO25"));
+    t.resistor(1000., (n, "q[0]"), (t.esp, "GND"));
+    let end = |leg: &str| End { part: n, terminal: t.c.part(n).unwrap().terminal(leg, t.b).unwrap() };
+    let mut r = t.start();
+    r.w.set_probes(&[end("clk"), end("q[0]")]);
+    r.step(&[(0., 25, level(false))]);
+    r.run(0.02);
+    let before = r.pins.clone();
+    let changes = [(0.0005, 25, level(true)), (0.001, 25, level(false)), (0.0015, 25, level(true))];
+    r.step(&changes);
+    let seen = r.w.trace(&before, &changes, DT);
+    let at = |i: usize, t: f64| seen.iter().rev().find(|x| x.at <= t).and_then(|x| x.volts[i]).unwrap();
+    for (time, clk, q) in [(0.0004, false, false), (0.0006, true, true), (0.0011, false, true), (0.0014, false, true), (0.0016, true, false)] {
+        assert_eq!((at(0, time) > 1.6, at(1, time) > 1.6), (clk, q), "{time}: {seen:?}");
+    }
+}
+
+#[test]
+fn files_become_parts_or_say_why_not() {
+    let own = block("counter.v", COUNTER);
+    assert_eq!(own.names(), ["clk", "GND", "q[3]", "q[2]", "q[1]", "q[0]", "VCC"]);
+    assert_eq!((own.dials[0].label, own.dials[0].default), ("STEP", 1.));
+    assert_eq!(own::path("counter.v"), "parts/counter.v");
+    for (path, id) in [("parts/counter.v", Some("counter.v")), ("parts/A-1.vams", Some("A-1.vams")), ("parts/soil.toml", Some("soil")), ("parts/counter.v.toml", None), ("parts/a b.v", None), ("other/x.v", None), ("parts/notes.txt", None)] {
+        assert_eq!(own::id_of(std::path::Path::new(path)).as_deref(), id, "{path}");
+    }
+    let why = |id: &str, text: &str| own::mistake(id, text).unwrap();
+    assert_eq!(why("x.v", "module x;\nendmodule\n").0, 0);
+    let (line, said) = why("counter.v", &COUNTER.replace("q <= q", "q <= r"));
+    assert!(line == 2 && !said.contains("solder-blocks"), "{line} {said}");
+    let (line, said) = why("counter.v", &COUNTER.replace("posedge clk)", "posedge clk"));
+    assert!(line == 2, "{line} {said}");
+    // The module that is not inside another one.
+    let two = "module half(input a, b, output s, c); assign s = a ^ b; assign c = a & b; endmodule\nmodule full(input a, b, ci, output s, co);\n wire x, y, z; half h1(a, b, x, y); half h2(x, ci, s, z); assign co = y | z;\nendmodule\n";
+    assert_eq!(block("adder.v", two).spec.name, "full");
+    for id in ["my-block.v", "thing.sv", "sensor.va", "both.vams", "module.v"] {
+        assert_eq!(own::mistake(id, &own::first_text(id)), None, "{id}: {}", own::first_text(id));
+    }
+}
+
+#[test]
+fn a_block_that_fails_is_told_and_the_rest_goes_on() {
+    let mut t = Bench::new();
+    let n = t.block("stuck.v", "module stuck(input clk, output reg q);\n initial q = 0;\n always @(posedge clk) while (1) q = ~q;\nendmodule\n");
+    t.wire((n, "clk"), (t.esp, "GPIO25"));
+    let r1 = t.resistor(1000., (t.esp, "3V3"), (t.esp, "GND"));
+    let mut r = t.start();
+    r.step(&[(0., 25, level(false))]);
+    r.run(0.02);
+    r.clock(25, 1000., 0.002);
+    let f = r.run(0.02);
+    assert!(f.alerts.iter().any(|a| a.0 == n && a.1.starts_with("This block has stopped")), "{:?}", f.alerts);
+    assert!((f.parts[&r1].amps - 0.0033).abs() < 1e-4);
+}
+
+mod programs {
+    use super::*;
+    use crate::project::{Project, Template, create};
+    use crate::sim::{Event, Simulation, inside};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// What a program says beside its circuit within so many seconds, and the last picture.
+    fn say(p: &Project, seconds: f64) -> (Vec<String>, Frame, Circuit) {
+        let circuit = Circuit::load(&p.root, p.board).unwrap();
+        let seen: Arc<Mutex<(Vec<String>, Frame)>> = Arc::default();
+        let sim = Simulation::inside(inside::compile(p).unwrap(), circuit.clone(), p.board, {
+            let seen = seen.clone();
+            move |_, e| match e {
+                Event::Line(l) => seen.lock().unwrap().0.push(l),
+                Event::Frame(f) => seen.lock().unwrap().1 = f,
+                Event::Ended(why) => panic!("{why}"),
+                _ => {}
+            }
+        });
+        (0..(seconds * 100.) as u32).for_each(|_| sim.advance(Duration::from_millis(10)));
+        let seen = seen.lock().unwrap();
+        (seen.0.clone(), seen.1.clone(), circuit)
+    }
+
+    #[test]
+    fn a_program_is_the_clock_of_a_block_and_hears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = create(dir.path(), "count", Template::Verilog, by_id("esp32-devkit-v1").unwrap()).unwrap();
+        let s = p.board.suggested;
+        let sketch = format!("#include <Arduino.h>\nvolatile int n = 0;\nvoid IRAM_ATTR up() {{ n++; }}\nvoid setup() {{ Serial.begin(115200); pinMode({0}, OUTPUT); pinMode({1}, INPUT); attachInterrupt({1}, up, RISING); delay(300); for (int i = 0; i < 320; i++) {{ digitalWrite({0}, HIGH); delayMicroseconds(200); digitalWrite({0}, LOW); delayMicroseconds(200); }} delay(50); Serial.println(n); }}\nvoid loop() {{ delay(10); }}\n", s.pwm, s.echo);
+        std::fs::write(p.main_file().unwrap(), sketch).unwrap();
+        let (lines, f, c) = say(&p, 0.8);
+        // Its highest bit rises once in 16 edges.
+        assert_eq!(lines.last().map(|l| l.trim()), Some("20"), "{lines:?} {:?}", f.alerts);
+        let n = c.parts.iter().find(|p| matches!(p.kind, Kind::Own(_))).unwrap();
+        assert_eq!(f.reading(n).as_deref(), Some("q 0"));
+    }
+
+    #[test]
+    fn the_template_counts_on_every_kind_of_board() {
+        for id in ["esp32-devkit-v1", "esp32-c3-supermini", "arduino-uno", "arduino-due"] {
+            let dir = tempfile::tempdir().unwrap();
+            let p = create(dir.path(), "count", Template::Verilog, by_id(id).unwrap()).unwrap();
+            let faults = crate::check::check(&Circuit::load(&p.root, p.board).unwrap(), p.board, &crate::pins::analyze(&p.sources(), p.board));
+            assert!(faults.is_empty(), "{id}: {faults:?}");
+            let begun = Instant::now();
+            let (lines, f, c) = say(&p, 3.);
+            println!("{id}: {:.2} s for 3 s", begun.elapsed().as_secs_f64());
+            assert!(f.alerts.is_empty(), "{id}: {:?}", f.alerts);
+            let clocks: u32 = lines.last().and_then(|l| l.split(['\t', ' ', ':']).nth(1)?.parse().ok()).unwrap_or_else(|| panic!("{id}: {lines:?}"));
+            let n = c.parts.iter().find(|p| matches!(p.kind, Kind::Own(_))).unwrap();
+            let q: u32 = f.reading(n).and_then(|r| r.strip_prefix("q ")?.parse().ok()).unwrap();
+            assert!((10..14).contains(&clocks) && (q == clocks || q == clocks + 1), "{id}: {q} {lines:?}");
+            let lit = c.parts.iter().filter(|p| p.kind == Kind::Led && f.parts[&p.id].amps > 0.004).count() as u32;
+            assert_eq!(lit, q.count_ones(), "{id}: {q}");
+        }
+    }
+}
+
+#[test]
+fn fast_clocks_are_no_burden() {
+    let mut t = Bench::new();
+    let n = t.block("counter.v", COUNTER);
+    t.wire((n, "clk"), (t.esp, "GPIO25"));
+    for leg in ["q[0]", "q[1]", "q[2]", "q[3]"] {
+        let led = t.add(Kind::Led, 0.);
+        t.resistor(220., (n, leg), (led, "A"));
+        t.wire((led, "K"), (t.esp, "GND"));
+    }
+    let mut r = t.start();
+    r.run(0.02);
+    for hz in [100., 1000., 20_000.] {
+        let begun = std::time::Instant::now();
+        let all = r.clock(25, hz, 0.5);
+        let took = begun.elapsed().as_secs_f64();
+        println!("{hz} Hz: {took:.3} s for 0.5 s");
+        assert!(all.last().unwrap().0.alerts.is_empty(), "{:?}", all.last().unwrap().0.alerts);
+    }
+}

@@ -33,7 +33,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 - **Your real libraries.** The Arduino libraries that a sketch uses are compiled too, and talk to simulated I2C and SPI parts.
 - **Arduino boards too.** Uno, Nano, Mega, Uno R4, Due, Zero and Nano ESP32, [each with its own pins, volts and limits](docs/guide.md#arduino-boards).
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
-- **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer.
+- **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer. A module in [Verilog, SystemVerilog, Verilog-A or Verilog-AMS](docs/parts.md#a-part-in-verilog) is a chip on the breadboard too, wired to your program.
 - **A robot in a minute.** [Choose wheels, motors and sensors](docs/robot.md). Solder wires them to pins that suit your board and writes `drive()`, `stop()` and `readDistance()` for you. [The tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html) takes you through it in your browser.
 - **A world to drive in.** [Build a floor](docs/world.md) with walls, ramps, lines and lamps, in 2D or 3D. The simulated motors drive the robot through it, and its distance, line, light and motion sensors see what is around it.
 - **Tests for the robot.** Write ["always robot.line < 40"](docs/tests.md) and Solder checks it on every push. It can also try a hundred settings of your code and keep the best one that passes.
@@ -65,7 +65,7 @@ Draw a schematic and its SPICE code appears beside it as you work. Click a part 
 
 - **Quick to draw.** Type `10k` for a resistor and drag from pin to pin. Wires find their way around parts, and mistakes are marked where they are.
 - **Simulated at once, with nothing to install:** operating point, sweeps, frequency response, time and noise. Voltages and currents appear on the drawing. The simulator is [Ohmic](https://github.com/CyberdyneCorp/ohmic), and [ngspice](https://ngspice.sourceforge.io) can give a second opinion.
-- **Digital and analog together.** Put a module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS on the drawing, next to resistors and transistors. A vector can be [one thick wire](docs/guide.md#buses) that shows its number.
+- **Digital and analog together.** Put a module in Verilog, SystemVerilog, Verilog-A or Verilog-AMS on the drawing, next to resistors and transistors. **New block** writes a first version of one that already simulates. A vector can be [one thick wire](docs/guide.md#buses) that shows its number.
 - **Together with your code.** Name a net `GPIO25`, and [your program drives it](docs/guide.md#together-with-your-program). It reads voltages back from the same circuit.
 - **Values you can drag.** Move the slider under a value and watch the curves follow, or run a list of values at once.
 - **Curves you can question.** Click a wire to plot it, then use cursors, measurements, FFT and expressions.

@@ -14,6 +14,7 @@ pub mod ngspice;
 pub mod ohmic;
 pub mod parse;
 pub mod raw;
+pub mod pace;
 mod runs;
 pub mod text;
 pub mod value;
@@ -114,6 +115,8 @@ pub struct Job {
     /// more memory.
     pub currents: bool,
     pub trust: Trust,
+    /// Files that are not on the disk, by their place under `folder`.
+    pub inside: Vec<(PathBuf, String)>,
 }
 
 impl Job {

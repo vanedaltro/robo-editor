@@ -225,7 +225,7 @@ fn words(s: &Spanned<String>, what: &str, most: usize) -> R<String> {
 }
 
 /// For good, as everything that a [`Spec`] holds.
-fn forever(s: String) -> &'static str {
+pub(super) fn forever(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
@@ -444,10 +444,10 @@ fn design(id: &str, x: &FileX, source: &str) -> R<Design> {
     let color = look.color.as_ref().map(color).transpose()?.unwrap_or(0x1f4f9a);
     let reading = x.reading.as_ref().map(|r| text(r, "the reading", 200)).transpose()?;
     let inner = nodes.len() - terminals.len();
-    Ok(Design { id: id.into(), spec: spec(name, terminals, body), dials, about, power, i2c, code, inner, elements, shapes, color, reading, warnings, problem: None })
+    Ok(Design { id: id.into(), spec: spec(name, terminals, body), dials, about, power, i2c, code, inner, elements, shapes, color, reading, warnings, problem: None, verilog: None })
 }
 
-fn spec(name: String, terminals: Vec<(String, i32, i32)>, body: (f32, f32, f32, f32)) -> Spec {
+pub(super) fn spec(name: String, terminals: Vec<(String, i32, i32)>, body: (f32, f32, f32, f32)) -> Spec {
     let terminals: Vec<(&'static str, i32, i32)> = terminals.into_iter().map(|(n, x, y)| (forever(n), x, y)).collect();
     // `keep` puts the right kind in.
     Spec { kind: Kind::Board, name: forever(name), group: GROUP, terminals: Box::leak(terminals.into_boxed_slice()), body, models: &[], value: None }
@@ -732,6 +732,6 @@ pub fn stand_in(id: &str, legs: &[String], why: String) -> Design {
     let body = body(&terminals);
     Design {
         id: id.into(), spec: spec(id.into(), terminals, body), dials: Vec::new(), about: String::new(), power: None, i2c: None, code: None, inner: 0, elements: Vec::new(), shapes: Vec::new(),
-        color: 0x5b4a4a, reading: None, warnings: Vec::new(), problem: Some(why),
+        color: 0x5b4a4a, reading: None, warnings: Vec::new(), problem: Some(why), verilog: None,
     }
 }

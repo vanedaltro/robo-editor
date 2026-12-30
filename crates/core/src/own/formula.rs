@@ -416,6 +416,10 @@ enum Piece {
 }
 
 impl Text {
+    /// Only words.
+    pub fn plain(words: &str) -> Self {
+        Self(vec![Piece::Plain(words.into())])
+    }
     pub fn read(text: &str, names: Names) -> R<Self> {
         let mut out = Vec::new();
         let mut left = text;

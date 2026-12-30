@@ -50,7 +50,7 @@ fn boards_tools_and_choices_are_named() {
     for word in ["length", "width", "battery", "encoders", "distance sensor", "servo", "line sensors", "bumpers", "motion sensor", "stall current", "diameter"] {
         assert!(robot.contains(word), "docs/robot.md does not mention: {word}");
     }
-    assert_eq!((FIELDS.len(), CHOICES.len(), Template::ALL.len()), (7, 6, 11), "Something is new. Describe it in docs/robot.md, docs/guide.md and on the page, then change these numbers.");
+    assert_eq!((FIELDS.len(), CHOICES.len(), Template::ALL.len()), (7, 6, 12), "Something is new. Describe it in docs/robot.md, docs/guide.md and on the page, then change these numbers.");
 }
 
 #[test]

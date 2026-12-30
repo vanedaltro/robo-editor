@@ -577,6 +577,37 @@ fn a_verilog_file_becomes_a_part() {
 }
 
 #[test]
+fn a_new_block_is_written_and_placed() {
+    use solder_core::syntax::Language;
+    let mut b = Bench::schematic("rc-low-pass", 120, 40);
+    let folder = b.doc().folder().to_path_buf();
+    assert!(!b.app.add_block(Language::VerilogA, "amp(in[3:0]) -> out"));
+    assert!(b.app.status.as_ref().is_some_and(|s| s.0.contains("Verilog-AMS")), "{:?}", b.app.status);
+    assert!(b.app.add_block(Language::Verilog, "half(clk) -> q"));
+    b.key(KeySymbol::Enter);
+    b.settle();
+    assert!(b.doc().ed.sheet().parts.iter().any(|p| p.symbol == "va:half"), "{:?}", b.app.status);
+    assert!(std::fs::read_to_string(folder.join("half.v")).unwrap().contains("always @(posedge clk)"));
+    b.keys("i");
+    b.settle();
+    assert!(b.screen().contains("posedge"), "{}", b.screen());
+}
+
+#[test]
+fn a_new_block_is_a_chip_in_the_circuit() {
+    use solder_core::syntax::Language;
+    let mut b = Bench::sized(Template::Blink, 120, 40);
+    b.key(KeySymbol::Function(2));
+    assert!(!b.app.add_block(Language::VerilogA, "amp(in[3:0]) -> out"));
+    assert!(b.app.add_block(Language::SystemVerilog, "half(clk) -> q"));
+    b.go("c30");
+    b.key(KeySymbol::Enter);
+    let part = b.circuit().part(b.app.sheet.selected.unwrap()).unwrap();
+    assert_eq!((part.kind.spec().name, part.legs.join(" ")), ("half", "clk GND q VCC".into()));
+    assert!(b.app.project.root.join("parts/half.sv").is_file());
+}
+
+#[test]
 fn a_bus_is_thick_and_has_a_number() {
     let mut b = Bench::schematic("rc-low-pass", 120, 40);
     let folder = b.doc().folder().to_path_buf();

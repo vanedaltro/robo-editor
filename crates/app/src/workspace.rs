@@ -316,7 +316,7 @@ impl Workspace {
                         self.open_world(window, cx);
                         self.start_builder(window, cx);
                     }
-                    // The breadboard is empty, and the browser demo has no list of files.
+                    // The breadboard is empty, and the list of files is not in view.
                     Template::Circuit => {
                         let drawing = self.project.as_ref().map(|p| p.root.join("filter.schem"));
                         drawing.into_iter().for_each(|d| self.open_file(&d, None, window, cx));
@@ -579,6 +579,16 @@ impl Workspace {
             if let Happened::Export { name, text } = event {
                 if let Some(text) = text.take() {
                     this.export(name, text, window, cx);
+                }
+                return;
+            }
+            if let Happened::Made = event {
+                return this.refresh_tree(cx);
+            }
+            if let Happened::Source(file) = event {
+                let folder = this.tabs.iter().find(|t| t.schematic.as_ref() == Some(schem)).and_then(|t| t.path.parent()).map(Path::to_path_buf);
+                if let Some(folder) = folder {
+                    this.open_file(&folder.join(file), None, window, cx);
                 }
                 return;
             }

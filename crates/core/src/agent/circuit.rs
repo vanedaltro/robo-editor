@@ -25,7 +25,8 @@ pub fn label(p: &Part) -> String {
     match p.kind {
         Kind::Board => "board".into(),
         Kind::Breadboard | Kind::LongBreadboard => format!("breadboard{}", p.id),
-        k => format!("{}{}", slug(k), p.id),
+        // A dot would lead to a leg.
+        k => format!("{}{}", slug(k).replace('.', "_"), p.id),
     }
 }
 
@@ -535,7 +536,7 @@ fn joined(c: &Circuit, nets: &Nets, net: usize, board: &Board) -> Vec<String> {
 
 /// How a file of one's own describes a part.
 pub fn part_format(_: &mut Session, _: &Value) -> Result<String> {
-    Ok(format!("{}\n\nAn example, as a whole file:\n\n{}", own::FORMAT, own::EXAMPLE))
+    Ok(format!("{}\n\nAn example with a description, as a whole file:\n\n{}", own::FORMAT, own::EXAMPLE))
 }
 
 /// How a file describes a state machine.

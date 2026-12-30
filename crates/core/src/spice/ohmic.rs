@@ -65,7 +65,7 @@ impl Simulator for Ohmic {
             return Ok(ready.results);
         }
         let root = disk::canonicalize(&job.folder).unwrap_or_else(|_| job.folder.clone());
-        let files = Arc::new(Files::new(root.clone(), job.trust));
+        let files = Arc::new(Files::new(root.clone(), job));
         let context = LoadContext { files: files.clone(), ..LoadContext::default() };
         let mut results = ready.run(progress, stop, |_, run, part| {
             let one = || one(run, &root, &context, job.currents, stop, part);
@@ -87,13 +87,15 @@ impl Simulator for Ohmic {
 pub(super) struct Files {
     root: PathBuf,
     trust: Trust,
+    inside: Vec<(PathBuf, String)>,
     /// What was asked for and is not allowed. Ohmic only says that it is not there.
     refused: Mutex<Vec<PathBuf>>,
 }
 
 impl Files {
-    pub fn new(root: PathBuf, trust: Trust) -> Self {
-        Self { root, trust, refused: Mutex::default() }
+    pub fn new(root: PathBuf, job: &Job) -> Self {
+        let inside = job.inside.iter().map(|(p, text)| (root.join(p), text.clone())).collect();
+        Self { root, trust: job.trust, inside, refused: Mutex::default() }
     }
 
     /// What the user would have to allow, once.
@@ -111,6 +113,9 @@ impl Files {
 
 impl NetlistFiles for Files {
     fn locate(&self, path: &Path) -> std::io::Result<PathBuf> {
+        if self.inside.iter().any(|f| f.0 == path) {
+            return Ok(path.into());
+        }
         let full = disk::canonicalize(path)?;
         if !full.starts_with(&self.root) && !self.trust.files {
             self.refused.lock().unwrap_or_else(|e| e.into_inner()).push(full);
@@ -123,7 +128,10 @@ impl NetlistFiles for Files {
         Ok(full)
     }
     fn read(&self, identity: &Path) -> std::io::Result<Vec<u8>> {
-        disk::read(identity)
+        match self.inside.iter().find(|f| f.0 == identity) {
+            Some(f) => Ok(f.1.clone().into_bytes()),
+            None => disk::read(identity),
+        }
     }
 }
 

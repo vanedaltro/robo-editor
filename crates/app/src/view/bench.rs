@@ -11,6 +11,7 @@ use gpui::{
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
+use solder_core::schematic::block;
 use solder_core::board::{Board, Led as BoardLed, Pad};
 use solder_core::circuit::{Circuit, Device, HOLE_ROWS, Kind, Part, WIRE_COLORS, board_pad, board_width};
 use solder_core::generator::Generator;
@@ -751,7 +752,9 @@ fn draw_own(pen: &mut Pen, part: &Part, own: Own, live: &Live) {
         let step = |v: f32, lo: f32, hi: f32| if v < (lo + hi) / 2. { v.max(lo) + 0.55 } else { v.min(hi) - 0.55 };
         let sideways = !(l..=r).contains(&x);
         let at = if sideways { (step(x, l, r) + if x < l { 0.3 } else { -0.3 }, y) } else { (x, step(y, t, b)) };
-        pen.text(at, 0.42, ink, *name);
+        // Long names get smaller, so that they do not run into the next leg.
+        let room = if sideways { 1. } else { (3.4 / name.chars().count() as f32).clamp(0.45, 1.) };
+        pen.text(at, 0.42 * room, ink, *name);
     }
     if own.problem.is_some() {
         pen.outline(l, t, r, b, 0.2, 2., hex(0xe5534b));
@@ -1342,6 +1345,22 @@ impl Workspace {
         if own.is_empty() {
             rows.push(div().px_3().pt_3().pb_1().text_xs().text_color(theme.muted_foreground).child(own::GROUP).into_any_element());
         }
+        let this = cx.weak_entity();
+        rows.push(
+            div().px_3().pt_1().child(
+                Button::new("new-block").ghost().xsmall().icon(IconName::Plus).label("New block").dropdown_caret(true)
+                    .tooltip("A chip of your own in Verilog, SystemVerilog, Verilog-A or Verilog-AMS")
+                    .dropdown_menu(move |menu, _, _| {
+                        block::LANGUAGES.into_iter().fold(menu, |menu, l| {
+                            let this = this.clone();
+                            menu.item(PopupMenuItem::new(format!("{}: {}", block::title(l), block::about(l))).on_click(move |_, window, cx| {
+                                let this = this.clone();
+                                crate::schematic::ask_block(l, window, cx, move |line, window, cx| this.update(cx, |w, cx| w.new_block(l, line, window, cx)).unwrap_or(Ok(())));
+                            }))
+                        })
+                    }),
+            ).into_any_element(),
+        );
         rows.push(
             div().px_3().pt_1().child(
                 Button::new("new-part").ghost().xsmall().icon(IconName::Plus).label("New part")

@@ -1040,6 +1040,25 @@ impl Circuit {
                 pad(&mut c, r1, "2", &g(s.echo), green);
                 join(&mut c, (r2, "2"), (bat, "-"), black);
             }
+            Template::Verilog => {
+                let n = c.add(Kind::Own(crate::own::read("counter.v", &crate::own::first_text("counter.v"), &[])), 36, 11);
+                pad(&mut c, n, "VCC", rail, red);
+                pad(&mut c, n, "GND", "GND", black);
+                pad(&mut c, n, "clk", &g(s.pwm), yellow);
+                pad(&mut c, n, "q[3]", &g(s.echo), blue);
+                let mut last = None;
+                for (i, leg) in ["q[3]", "q[2]", "q[1]", "q[0]"].into_iter().enumerate() {
+                    let y = 3 + 4 * i as i32;
+                    let (r, led) = (c.add(Kind::Resistor, 46, y), c.add(Kind::Led, 53, y));
+                    join(&mut c, (n, leg), (r, "1"), green);
+                    join(&mut c, (r, "2"), (led, "A"), green);
+                    match last {
+                        None => pad(&mut c, led, "K", "GND", black),
+                        Some(before) => join(&mut c, (before, "K"), (led, "K"), black),
+                    }
+                    last = Some(led);
+                }
+            }
             Template::Sensor => {
                 let p = c.add(Kind::Potentiometer, 36, 8);
                 pad(&mut c, p, "1", "GND", black);

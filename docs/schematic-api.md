@@ -125,4 +125,6 @@ ngspice is looked for in `SOLDER_NGSPICE`, on the PATH and in the usual places. 
 
 ## Parts from files
 
+`block::Block::read` makes a new module of a line such as `counter(clk) -> q[3:0]`, and `create` writes its file. `Editor::file_of` gives the file of a part.
+
 `files_with_parts(folder)` lists the files that can have parts, and `Editor::add_file` offers those of one file: each `.subckt`, and each module in Verilog or Verilog-A. Calling it again reads the file again. `va:counter` has a pin for each bit of a vector, and `bus:counter` one for the whole vector. The field `symbols::VECTORS` changes one into the other. The net of a bus lists those of its bits in `Net::bits`, and SPICE has only these. `Ink::Bus` is for its thick wires.

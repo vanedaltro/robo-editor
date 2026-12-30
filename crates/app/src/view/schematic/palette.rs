@@ -1,7 +1,7 @@
 //! The list of parts beside the drawing.
 
 use super::paint::{Brush, Inks};
-use crate::schematic::Schem;
+use crate::schematic::{Schem, ask_block};
 use crate::schematic::quick::{Thing, choices, label_name};
 use crate::schematic::stage::{Ghost, Tool};
 use crate::theme::MONO;
@@ -13,6 +13,7 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
+use solder_core::schematic::block::{self, LANGUAGES};
 use solder_core::schematic::draw::{self, Drawn, Side, What};
 use solder_core::schematic::{Label, LabelKind, Library, Part};
 
@@ -109,9 +110,21 @@ impl Render for Palette {
                     .into_any_element(),
             );
             let schem = self.schem.downgrade();
-            let file = Button::new("part-file").ghost().w_full().h(px(32.)).px_2().child(
-                h_flex().w_full().gap_2().child(div().w(px(34.)).flex().justify_center().child(Icon::new(IconName::Plus).small().text_color(muted))).child("Part from a file"),
-            ).tooltip("A module in Verilog or Verilog-A, or a .subckt, from a file beside this schematic");
+            let plus = |text: &'static str| h_flex().w_full().gap_2().child(div().w(px(34.)).flex().justify_center().child(Icon::new(IconName::Plus).small().text_color(muted))).child(text);
+            let new = Button::new("new-block").ghost().w_full().h(px(32.)).px_2().child(plus("New block")).tooltip("A module of your own in Verilog or a relative of it");
+            rows.push(div().mx_1().child(new.dropdown_menu({
+                let schem = schem.clone();
+                move |menu, _, _| {
+                    LANGUAGES.into_iter().fold(menu, |menu, l| {
+                        let schem = schem.clone();
+                        menu.item(PopupMenuItem::new(format!("{}: {}", block::title(l), block::about(l))).on_click(move |_, window, cx| {
+                            let schem = schem.clone();
+                            ask_block(l, window, cx, move |line, window, cx| schem.update(cx, |s, cx| s.new_block(l, line, window, cx)).unwrap_or(Ok(())));
+                        }))
+                    })
+                }
+            })).into_any_element());
+            let file = Button::new("part-file").ghost().w_full().h(px(32.)).px_2().child(plus("Part from a file")).tooltip("A module in Verilog or Verilog-A, or a .subckt, from a file beside this schematic");
             rows.push(div().mx_1().child(file.dropdown_menu(move |menu, _, cx| {
                 let files = schem.upgrade().map(|s| s.read(cx).part_files()).unwrap_or_default();
                 if files.is_empty() {

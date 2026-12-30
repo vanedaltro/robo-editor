@@ -237,6 +237,9 @@ impl Engine for World {
         self.play(&mut frame, dt);
         (frame, sensed)
     }
+    fn pace(&self) -> std::time::Duration {
+        self.inner.pace()
+    }
     fn listens(&self) -> crate::board::PinSet {
         self.inner.listens()
     }
