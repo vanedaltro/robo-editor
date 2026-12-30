@@ -68,6 +68,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::show_outline))
+            .on_action(cx.listener(Self::search_files))
+            .on_action(cx.listener(Self::go_to_file))
+            .on_action(cx.listener(Self::show_commands))
             .on_action(cx.listener(Self::toggle_comment))
             .on_action(cx.listener(Self::debug))
             .on_action(cx.listener(Self::stop_debugging))
@@ -127,7 +130,12 @@ impl Workspace {
                 let weak = weak.clone();
                 move |menu, _, _| {
                     let (weak, clean) = (weak.clone(), weak.clone());
-                    let menu = menu.menu("New file…", Box::new(NewFile));
+                    let menu = menu
+                        .menu("All commands…", Box::new(crate::finder::Commands))
+                        .menu("Search in all files…", Box::new(crate::finder::Search))
+                        .menu("Go to file…", Box::new(crate::finder::GoToFile))
+                        .separator()
+                        .menu("New file…", Box::new(NewFile));
                     let drawing = weak.clone();
                     let states = weak.clone();
                     let menu = menu.item(PopupMenuItem::new("New state machine").on_click(move |_, window, cx| {

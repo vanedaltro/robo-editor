@@ -4,7 +4,7 @@
 use crate::app::{App, Prompt, Tone};
 use crate::canvas::queue;
 use crate::view::{self, COPPER, DIM, SILK};
-use crate::{actions, projects, search};
+use crate::{actions, projects};
 use anyhow::Result;
 use solder_core::board::Board;
 use solder_core::project::Template;
@@ -293,7 +293,7 @@ impl App {
 
     /// Ctrl+O: the project's files by name.
     pub fn pick_file(&mut self, session: &mut Session) -> Result<()> {
-        let files = search::files(&self.project);
+        let files = solder_core::find::files(&self.project);
         let items = files.into_iter().map(|p| Item::new(self.relative(&p).replace('\\', "/"), "", Pick::File(p))).collect();
         self.pick("Open", items, session)
     }

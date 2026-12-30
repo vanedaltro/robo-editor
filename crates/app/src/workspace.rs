@@ -184,6 +184,8 @@ impl Workspace {
                     }
                 }
             }),
+            // What had the keyboard is gone, such as a menu. Shortcuts need somebody to have it.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.sync_from_disk(window, cx);

@@ -13,6 +13,7 @@ mod bench;
 mod builder;
 mod colours;
 mod debugger;
+mod finder;
 mod instrument;
 mod language;
 mod live;
@@ -84,6 +85,7 @@ fn main() {
                 KeyBinding::new(shortcut!("m"), ToggleConnection, None),
                 KeyBinding::new(shortcut!("r"), Simulate, None),
                 KeyBinding::new(shortcut!("q"), Quit, None),
+                KeyBinding::new(shortcut!("p"), finder::GoToFile, None),
                 KeyBinding::new("f12", language::Definition, None),
                 KeyBinding::new(shortcut!("shift-o"), outline::Outline, None),
                 KeyBinding::new("f5", debugger::Debug, None),
@@ -99,6 +101,9 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new(shortcut!("s"), Save, None),
                 KeyBinding::new(shortcut!("/"), language::Comment, None),
+                KeyBinding::new(shortcut!("shift-f"), finder::Search, None),
+                KeyBinding::new(shortcut!("shift-p"), finder::Commands, None),
+                KeyBinding::new("f1", finder::Commands, None),
                 KeyBinding::new("ctrl-space", gpui_component::input::ShowCompletions, Some("Input")),
                 // macOS may keep Ctrl+Space for keyboard layouts.
                 KeyBinding::new("alt-escape", gpui_component::input::ShowCompletions, Some("Input")),

@@ -25,6 +25,7 @@ pub mod disk;
 pub mod door;
 pub mod edit;
 pub mod engine;
+pub mod find;
 mod font;
 pub mod generator;
 pub mod i2c;

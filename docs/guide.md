@@ -891,6 +891,9 @@ In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. [St
 | Ctrl+Space or Alt+Esc | Complete |
 | F12 | Go to definition |
 | Ctrl+Shift+O | Go to a symbol in a Verilog or SPICE file |
+| Ctrl+Shift+P, F1 | All commands by name, with their keys |
+| Ctrl+Shift+F | Search in all files, also in changes that are not saved yet |
+| Ctrl+P | Go to a file by name |
 | Ctrl+/ | Make lines a comment, or code again |
 | F5 / Shift+F5 | Debug or continue / stop debugging |
 | F6 | Pause the program |
@@ -1108,7 +1111,7 @@ The mouse chooses, moves parts, scrolls and zooms.
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
-  - `edit.rs` has what both apps share when editing a circuit, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
+  - `edit.rs` has what both apps share when editing a circuit, `find.rs` the search in all files, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
   - `motor.rs` is the DC motor, and `reality.rs` compares the simulation with a recording and finds the motors that match.
   - `mishap.rs` has what breaks on purpose: the words for it, and `Wear`, which changes the circuit while it runs.
