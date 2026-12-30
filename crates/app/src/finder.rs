@@ -220,6 +220,7 @@ fn entries() -> Vec<Entry> {
         entry("Show the plotter", "curves values", project, |w, _, cx| tab(w, BottomTab::Plotter, cx)),
         entry("Show the scope", "signals logic analyser analyzer oscilloscope", project, |w, _, cx| tab(w, BottomTab::Scope, cx)),
         entry("Show the robot tests", "tune find best values", project, |w, window, cx| w.open_tests(window, cx)),
+        entry("Show the history: changes and versions", "git commit diff go back undo keep", desktop, |w, window, cx| w.show_history(window, cx)),
         entry("Assistant", "ask ai agent", desktop, |w, window, cx| w.toggle_assistant(window, cx)),
         entry("Open folder", "project", |_| !DEMO, |w, window, cx| w.open_folder(&OpenFolder, window, cx)).key(OpenFolder),
         entry("Close project", "welcome templates", project, |w, window, cx| w.close_project(window, cx)),

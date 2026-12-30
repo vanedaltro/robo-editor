@@ -52,6 +52,7 @@ pub enum BottomTab {
     Plotter,
     Scope,
     Tests,
+    History,
     Debug,
 }
 
@@ -153,6 +154,7 @@ pub struct Workspace {
     /// It is the robot's world then, and not the circuit itself.
     pub show_world: bool,
     pub trials: crate::trial::Trials,
+    pub history: crate::versions::History,
     pub rewind: crate::rewind::Rewind,
     pub reality: crate::reality::Reality,
     pub arena: Entity<Arena>,
@@ -189,6 +191,7 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.sync_from_disk(window, cx);
+                    this.refresh_history(window, cx);
                 }
                 this.window_came_or_went(window, cx);
             }),
@@ -226,6 +229,7 @@ impl Workspace {
             show_circuit: false,
             show_world: false,
             trials: Default::default(),
+            history: Default::default(),
             rewind: Default::default(),
             reality: Default::default(),
             arena,
@@ -286,6 +290,7 @@ impl Workspace {
         self.scope.second.joined.clear();
         self.new_probe_settings(cx);
         self.bottom = BottomTab::Problems;
+        self.history = Default::default();
         let main = project.main_file();
         self.debug.restore(&project.root);
         self.project = Some(project);
@@ -867,6 +872,7 @@ impl Workspace {
     pub fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
         if !self.show_circuit && self.active < self.tabs.len() {
             self.save_tab(self.active, window, cx);
+            self.refresh_history(window, cx);
         }
     }
 
@@ -894,6 +900,13 @@ impl Workspace {
                 this.remove_tab(ix, window, cx);
             }
         });
+    }
+
+    /// Closes unchanged files that are no longer on disk.
+    pub fn close_missing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(ix) = self.tabs.iter().position(|t| !t.dirty && !t.path.exists()) {
+            self.remove_tab(ix, window, cx);
+        }
     }
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {

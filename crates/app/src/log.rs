@@ -30,6 +30,12 @@ impl Log {
         Self { lines: Vec::new(), list, begun: 0 }
     }
 
+    /// Whole texts, read from their first line.
+    pub fn from_top() -> Self {
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        Self { lines: Vec::new(), list, begun: 0 }
+    }
+
     pub fn push(&mut self, text: impl Into<SharedString>, tone: Tone) {
         if self.lines.len() >= CAPACITY {
             let drop = CAPACITY / 5;

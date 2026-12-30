@@ -17,6 +17,7 @@ impl Workspace {
             BottomTab::Plotter => self.render_plotter(cx).into_any_element(),
             BottomTab::Scope => self.render_scope(cx).into_any_element(),
             BottomTab::Tests => self.render_trials(cx).into_any_element(),
+            BottomTab::History => self.render_history(cx),
             BottomTab::Debug => self.render_debugger(cx).into_any_element(),
         };
         let count = if problems.is_empty() { String::new() } else { format!(" ({})", problems.len()) };
@@ -27,9 +28,10 @@ impl Workspace {
             (BottomTab::Plotter, "Plotter".into()),
             (BottomTab::Scope, "Scope".into()),
             (BottomTab::Tests, "Tests".into()),
+            (BottomTab::History, "History".into()),
             (BottomTab::Debug, "Debug".into()),
         ];
-        let tabs = tabs.into_iter().filter(|t| !DEMO || !matches!(t.0, BottomTab::Output | BottomTab::Debug));
+        let tabs = tabs.into_iter().filter(|t| !DEMO || !matches!(t.0, BottomTab::Output | BottomTab::History | BottomTab::Debug));
         let tools = self.render_tools(cx);
         let time = self.render_time_bar(cx);
         let theme = cx.theme();
@@ -57,7 +59,10 @@ impl Workspace {
                             .text_color(if selected { theme.foreground } else { theme.muted_foreground })
                             .hover(|d| d.text_color(theme.foreground))
                             .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if tab == BottomTab::History {
+                                    return this.show_history(window, cx);
+                                }
                                 this.bottom = tab;
                                 this.refresh_scope(cx);
                                 cx.notify();
@@ -86,7 +91,7 @@ impl Workspace {
                 cx.notify();
             }));
         match self.bottom {
-            BottomTab::Problems => row,
+            BottomTab::Problems | BottomTab::History => row,
             BottomTab::Output => row.child(
                 tool("copy-output", IconName::Copy, "Copy output")
                     .on_click(cx.listener(|this, _, window, cx| this.copy_log(false, window, cx))),
@@ -240,7 +245,7 @@ pub(super) fn empty(text: &'static str, cx: &Context<Workspace>) -> AnyElement {
     div().p_4().max_w(px(520.)).text_color(cx.theme().muted_foreground).child(text).into_any_element()
 }
 
-fn render_log(log: &Log, get: fn(&Workspace) -> &Log, cx: &mut Context<Workspace>) -> AnyElement {
+pub(super) fn render_log(log: &Log, get: fn(&Workspace) -> &Log, cx: &mut Context<Workspace>) -> AnyElement {
     let row = cx.processor(move |this: &mut Workspace, ix: usize, _, cx| {
         let theme = cx.theme();
         let Some((text, tone)) = get(this).lines.get(ix).cloned() else { return div().into_any_element() };

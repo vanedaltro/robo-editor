@@ -15,6 +15,7 @@ mod rewind;
 mod schematic;
 mod scope;
 mod trial;
+mod versions;
 mod welcome;
 mod wiring;
 
