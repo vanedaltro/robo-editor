@@ -1,12 +1,12 @@
 Write ESP32 or Arduino code, draw the circuit, and run both together before you touch a wire.
 
-**New in 0.11.0**
+**New in 0.12.0**
 
-- **Your program and a schematic in one simulation.** Name a net after a pin, such as `GPIO25`, and press the button with the chip over the drawing. The program then drives the circuit and reads its voltages, also through a module in Verilog. Start from the new example "Program and circuit". [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#together-with-your-program)
-- **Buses:** a Verilog vector such as `q[7:0]` can be one thick wire that shows its number, such as `0x2A`. A click with the probe plots it. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#buses)
-- **Fixed:** a net between two digital modules showed 0 to 1 V. It shows the volts of the modules now.
+- **Write a chip and wire it to your program.** A file in Verilog, SystemVerilog, Verilog-A or Verilog-AMS is now a part on the breadboard: its ports are legs, and its parameters are dials. Your program can be its clock and read what it does, also with interrupts. Start from the new example "Verilog block". [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/parts.md#a-part-in-verilog)
+- **New block:** describe a module in one line, such as `counter(clk) -> q[3:0]`, and Solder writes a first version that works. The button is in the parts list of the breadboard and over a schematic, and the terminal app has it in its command list. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#verilog-in-a-circuit)
+- **In the browser too:** a program and a schematic run together in the [browser demo](https://vanedaltro.github.io/robo-editor/demo/).
 
-Good to know: the program sees what the circuit did about 4 to 8 ms later, so a faster reaction belongs into the circuit. The two do not run together in the browser demo yet. An older Solder cannot open a schematic with buses. Automatic tests cover both new features, and buses were also tried in the browser build. Neither was tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+Good to know: a chip in Verilog with a clock of 20 kHz or more can run slower than real time. Stepper motor drivers, LED strips and text displays listen only to pins of the board, not to such a chip. When a schematic goes back onto the breadboard, your own parts are left out, and Solder says so. Automatic tests cover the new features, and they were tried in a browser build. They were not tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |
