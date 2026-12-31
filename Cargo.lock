@@ -6033,7 +6033,7 @@ dependencies = [
 
 [[package]]
 name = "solder"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -6056,7 +6056,7 @@ dependencies = [
 
 [[package]]
 name = "solder-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "keyring",
