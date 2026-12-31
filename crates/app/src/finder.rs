@@ -5,16 +5,23 @@ use crate::parameters::Parameters;
 use crate::workspace::*;
 use crate::{DEMO, language, outline};
 use gpui::prelude::*;
-use gpui::{Action, Context, Entity, FontWeight, SharedString, Task, WeakEntity, Window, actions, div, px};
+use gpui::{Action, App, Context, Focusable as _, Entity, FontWeight, SharedString, Task, WeakEntity, Window, actions, div, px};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::command::{Command, CommandItem, CommandState};
+use gpui_component::input::{Input, InputState};
 use gpui_component::kbd::Kbd;
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex};
-use solder_core::find::{self, MAX_FILE};
-use solder_core::{disk, toolchain};
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use solder_core::circuit::Circuit;
+use solder_core::find::{self, MAX_FILE, Wanted};
+use solder_core::world::Scene;
+use solder_core::{disk, machine, toolchain};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-actions!(solder, [Search, GoToFile, Commands]);
+actions!(solder, [Search, Replace, GoToFile, Commands]);
 
 /// More rows than anybody looks through. The list asks for more letters instead.
 const MOST: usize = 200;
@@ -28,6 +35,22 @@ struct Text {
     path: PathBuf,
     name: SharedString,
     text: String,
+    /// Why nothing is replaced in it.
+    kept: Option<&'static str>,
+}
+
+/// Why a text stays as it is when others are replaced.
+fn kept(path: &Path, text: &str) -> Option<&'static str> {
+    if crate::schematic::is_file(path) || machine::is_file(path) {
+        return Some("a drawing");
+    }
+    machine::files::source_of(path, text).map(|_| "made from a state machine")
+}
+
+/// The words in these have a meaning of their own, such as the kinds of parts and `monitor_speed`,
+/// so they change only when asked for.
+fn left_out_at_first(name: &str) -> bool {
+    [Circuit::FILE, Scene::FILE, "solder.json", "platformio.ini"].contains(&name)
 }
 
 #[derive(Clone)]
@@ -39,16 +62,28 @@ struct Row {
 }
 
 /// The places with `needle`, at most `MOST`, and whether there are more.
-fn rows(texts: &[Text], needle: &str) -> (Vec<Row>, bool) {
-    if needle.trim().is_empty() {
+fn rows(texts: &[Text], wanted: &Wanted) -> (Vec<Row>, bool) {
+    if wanted.text.trim().is_empty() {
         return (Vec::new(), false);
     }
-    let length = needle.chars().count();
+    let length = wanted.text.chars().count();
     let mut all = texts.iter().enumerate().flat_map(|(file, t)| {
-        find::places(&t.text, needle).map(move |(line, column, l)| Row { file, line, column, parts: find::excerpt(l, column, length).map(Into::into) })
+        wanted.clone().places(&t.text).map(move |(line, column, l)| Row { file, line, column, parts: find::excerpt(l, column, length).map(Into::into) })
     });
     let rows = all.by_ref().take(MOST).collect();
     (rows, all.next().is_some())
+}
+
+/// How often each file has it, by the file's place in `texts`.
+fn counts(texts: &[Text], wanted: &Wanted) -> Vec<(usize, usize)> {
+    if wanted.text.trim().is_empty() {
+        return Vec::new();
+    }
+    texts.iter().enumerate().map(|(ix, t)| (ix, wanted.spans(&t.text).len())).filter(|(_, n)| *n > 0).collect()
+}
+
+fn several(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
 /// The search in all files, as long as its dialog is open.
@@ -59,14 +94,112 @@ struct Finder {
     texts: Option<Vec<Text>>,
     rows: Vec<Row>,
     more: bool,
+    exact: bool,
+    words: bool,
+    /// What to put there instead.
+    with: Entity<InputState>,
+    replacing: bool,
+    /// Files with places, and how many.
+    counts: Vec<(usize, usize)>,
+    /// Files whose tick is gone.
+    left_out: HashSet<usize>,
     _reading: Task<()>,
 }
 
 impl Finder {
     fn look(&mut self, cx: &mut Context<Self>) {
-        let needle = self.state.read(cx).query(cx);
-        (self.rows, self.more) = rows(self.texts.as_deref().unwrap_or_default(), &needle);
+        let (wanted, texts) = (self.wanted(cx), self.texts.as_deref().unwrap_or_default());
+        (self.rows, self.more) = rows(texts, &wanted);
+        self.counts = if self.replacing { counts(texts, &wanted) } else { Vec::new() };
         cx.notify();
+    }
+
+    fn wanted(&self, cx: &App) -> Wanted {
+        Wanted { text: self.state.read(cx).query(cx).to_string(), exact: self.exact, words: self.words }
+    }
+
+    fn begin_replacing(&mut self, cx: &mut Context<Self>) {
+        self.replacing = true;
+        // `LED` and `led` are two names in a program.
+        self.exact = true;
+        self.look(cx);
+    }
+
+    /// The files to change and the number of places in them.
+    fn chosen(&self) -> (Vec<usize>, usize) {
+        let texts = self.texts.as_deref().unwrap_or_default();
+        let chosen: Vec<_> = self.counts.iter().filter(|(ix, _)| texts[*ix].kept.is_none() && !self.left_out.contains(ix)).collect();
+        (chosen.iter().map(|c| c.0).collect(), chosen.iter().map(|c| c.1).sum())
+    }
+
+    /// Returns whether there was something to replace.
+    fn replace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (chosen, _) = self.chosen();
+        if chosen.is_empty() {
+            return false;
+        }
+        let texts = self.texts.as_deref().unwrap_or_default();
+        let paths: Vec<PathBuf> = chosen.into_iter().map(|ix| texts[ix].path.clone()).collect();
+        let (wanted, with) = (self.wanted(cx), self.with.read(cx).value().to_string());
+        let _ = self.owner.update(cx, |this, cx| this.replace_everywhere(&wanted, &with, &paths, window, cx));
+        true
+    }
+
+    /// How closely to look, and what to put there instead.
+    fn render_below(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let options = h_flex()
+            .gap_4()
+            .child(Checkbox::new("exact").small().label("Match case").checked(self.exact).on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.exact = *on;
+                this.look(cx);
+            })))
+            .child(Checkbox::new("words").small().label("Whole words").checked(self.words).on_click(cx.listener(|this, on: &bool, _, cx| {
+                this.words = *on;
+                this.look(cx);
+            })))
+            .child(div().flex_1())
+            .when(!self.replacing, |d| {
+                d.child(Button::new("replace").small().ghost().label("Replace…").on_click(cx.listener(|this, _, window, cx| {
+                    this.begin_replacing(cx);
+                    this.with.update(cx, |i, cx| i.focus(window, cx));
+                })))
+            });
+        let below = v_flex().px_3().pt_2().gap_2().border_t_1().border_color(cx.theme().border).child(options);
+        if !self.replacing {
+            return below;
+        }
+        let (chosen, places) = self.chosen();
+        let label = match places {
+            0 => "Replace".into(),
+            n => format!("Replace {n} in {}", several(chosen.len(), "file", "files")),
+        };
+        let texts = self.texts.as_deref().unwrap_or_default();
+        let files = self.counts.iter().map(|&(ix, n)| {
+            let t = &texts[ix];
+            let name = match t.kept {
+                Some(why) => format!("{} ({why}, stays)", t.name),
+                None => format!("{} ({n})", t.name),
+            };
+            Checkbox::new(("file", ix)).small().label(name).disabled(t.kept.is_some()).checked(t.kept.is_none() && !self.left_out.contains(&ix)).on_click(cx.listener(
+                move |this, on: &bool, _, cx| {
+                    if *on { this.left_out.remove(&ix) } else { this.left_out.insert(ix) };
+                    cx.notify();
+                },
+            ))
+        });
+        below
+            .child(
+                h_flex().gap_2().child(div().flex_1().child(Input::new(&self.with).small())).child(
+                    Button::new("replace-all").small().primary().label(label).disabled(places == 0).on_click(cx.listener(|this, _, window, cx| {
+                        if this.replace(window, cx) {
+                            window.close_dialog(cx);
+                        }
+                    })),
+                ),
+            )
+            .child(div().id("files").max_h(px(110.)).overflow_y_scroll().child(h_flex().flex_wrap().gap_x_4().gap_y_1().children(files)))
+            .child(div().text_xs().text_color(muted).child("Nothing is saved yet after this, and each file can be undone."))
     }
 }
 
@@ -98,15 +231,15 @@ impl Render for Finder {
         });
         let hint: SharedString = match (&self.texts, self.state.read(cx).query(cx).trim().is_empty()) {
             (None, _) => "Reading the files…".into(),
-            (_, true) => "Capital and small letters are the same. Files with unsaved changes count as you see them.".into(),
+            (_, true) => "Files with unsaved changes count as you see them.".into(),
             _ => "No file of the project has this text.".into(),
         };
         let count = self.rows.len();
         let more = self.more;
-        Command::new(&self.state)
+        let list = Command::new(&self.state)
             .bordered(false)
             .filterable(false)
-            .max_h(px(440.))
+            .max_h(px(if self.replacing { 320. } else { 440. }))
             .placeholder("Text to find in all files")
             .items(items)
             .empty(move |_, _, cx| div().p_4().text_color(cx.theme().muted_foreground).child(hint.clone()))
@@ -126,7 +259,8 @@ impl Render for Finder {
                 window.close_dialog(cx);
                 let Some((path, at)) = places.get(chosen.row).cloned() else { return };
                 let _ = owner.update(cx, |this, cx| this.open_file(&path, Some(at), window, cx));
-            })
+            });
+        v_flex().child(list).child(self.render_below(cx))
     }
 }
 
@@ -192,6 +326,7 @@ fn entries() -> Vec<Entry> {
         entry("New part of your own", "component breadboard toml", project, |w, window, cx| w.new_part(window, cx)),
         entry("Go to file", "open name", project, |w, window, cx| w.go_to_file(&GoToFile, window, cx)).key(GoToFile),
         entry("Search in all files", "find text grep", project, |w, window, cx| w.search_files(&Search, window, cx)).key(Search),
+        entry("Replace in all files", "rename text change", project, |w, window, cx| w.replace_files(&Replace, window, cx)).key(Replace),
         entry("Go to symbol", "outline module function", code, |w, window, cx| w.show_outline(&outline::Outline, window, cx)).key(outline::Outline),
         entry("Go to the definition", "jump", code, |w, window, cx| w.go_to_definition(&language::Definition, window, cx)).key(language::Definition),
         entry("Comment the lines, or not", "toggle", code, |w, window, cx| w.toggle_comment(&language::Comment, window, cx)).key(language::Comment),
@@ -242,11 +377,22 @@ impl Workspace {
                 Some((_, text)) => Some(text.clone()),
                 None => disk::read_to_string(p).ok().filter(|t| t.len() as u64 <= MAX_FILE),
             };
-            find::files(&project).into_iter().filter_map(|path| Some(Text { name: name_in(&project.root, &path).into(), text: read(&path)?, path })).collect()
+            find::files(&project).into_iter().filter_map(|path| {
+                let text = read(&path)?;
+                Some(Text { name: name_in(&project.root, &path).into(), kept: kept(&path, &text), text, path })
+            }).collect()
         })
     }
 
     pub fn search_files(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_in_files(false, window, cx);
+    }
+
+    pub fn replace_files(&mut self, _: &Replace, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_in_files(true, window, cx);
+    }
+
+    fn find_in_files(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.is_none() {
             return;
         }
@@ -256,22 +402,73 @@ impl Workspace {
         let (texts, owner) = (self.texts(cx), cx.weak_entity());
         let finder = cx.new(|cx| {
             let state = cx.new(|cx| CommandState::new(window, cx));
+            let with = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with, or nothing to remove it"));
+            let to_with = replacing && seed.is_some();
             state.update(cx, |s, cx| {
                 if let Some(seed) = seed {
                     s.set_query(seed, window, cx);
                 }
                 s.focus(window, cx);
             });
+            if to_with {
+                with.update(cx, |i, cx| i.focus(window, cx));
+            }
             let reading = cx.spawn(async move |this: WeakEntity<Finder>, cx| {
                 let texts = texts.await;
                 let _ = this.update(cx, |this, cx| {
+                    this.left_out = texts.iter().enumerate().filter(|(_, t)| left_out_at_first(&t.name)).map(|(ix, _)| ix).collect();
                     this.texts = Some(texts);
                     this.look(cx);
                 });
             });
-            Finder { state, owner, texts: None, rows: Vec::new(), more: false, _reading: reading }
+            Finder { state, owner, texts: None, rows: Vec::new(), more: false, exact: replacing, words: false, with, replacing, counts: Vec::new(), left_out: HashSet::new(), _reading: reading }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("Search in all files").w(px(820.)).child(finder.clone()));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let enter = finder.clone();
+            dialog.title("Search in all files").w(px(820.)).child(finder.clone()).on_ok(move |_, window, cx| {
+                // Enter counts where the new text is typed, and not on a tick.
+                enter.update(cx, |f, cx| f.replacing && f.with.focus_handle(cx).is_focused(window) && f.replace(window, cx))
+            })
+        });
+    }
+
+    /// Changes the files in the editor and saves none, so each can be looked at and undone.
+    fn replace_everywhere(&mut self, wanted: &Wanted, with: &str, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let (mut places, mut changed, mut left) = (0, 0, Vec::new());
+        for path in files {
+            let Some(ix) = self.load_file(path, window, cx) else { continue };
+            let tab = &self.tabs[ix];
+            if tab.read_only || tab.is_drawn() {
+                left.push(tab.name());
+                continue;
+            }
+            let editor = tab.editor.clone();
+            let (text, n) = wanted.replace(&editor.read(cx).value(), with);
+            if n > 0 {
+                put_text(&editor, &text, window, cx);
+                (places, changed) = (places + n, changed + 1);
+            }
+        }
+        let mut message = format!("Replaced {} in {}. Nothing is saved yet.", several(places, "place", "places"), several(changed, "file", "files"));
+        if !left.is_empty() {
+            message += &format!(" Not changed: {}.", left.join(", "));
+        }
+        let weak = cx.weak_entity();
+        let notice = if left.is_empty() { Notification::success(message) } else { Notification::warning(message) };
+        window.push_notification(
+            notice.action(move |_, _, cx| {
+                let weak = weak.clone();
+                Button::new("save-replaced").small().primary().label("Save all").on_click(cx.listener(move |notice, _, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.save_all(window, cx);
+                        this.refresh_history(window, cx);
+                    });
+                    notice.dismiss(window, cx);
+                }))
+            }),
+            cx,
+        );
+        cx.notify();
     }
 
     pub fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,24 +534,49 @@ mod tests {
     use super::*;
 
     fn text(name: &str, text: &str) -> Text {
-        Text { path: Path::new("/p").join(name), name: name.to_string().into(), text: text.into() }
+        Text { path: Path::new("/p").join(name), name: name.to_string().into(), text: text.into(), kept: None }
+    }
+
+    fn wanted(text: &str) -> Wanted {
+        Wanted { text: text.into(), ..Wanted::default() }
+    }
+
+    fn led() -> Wanted {
+        wanted("led")
+    }
+
+    #[test]
+    fn every_place_counts_also_those_the_list_leaves_out() {
+        let texts = [text("a.cpp", &"led led\n".repeat(MOST)), text("b.cpp", "no"), text("c.cpp", "LED")];
+        assert_eq!(counts(&texts, &led()), [(0, 2 * MOST), (2, 1)]);
+        assert_eq!(counts(&texts, &Wanted { exact: true, ..led() }), [(0, 2 * MOST)]);
+        assert!(counts(&texts, &wanted(" ")).is_empty());
+    }
+
+    #[test]
+    fn drawings_and_made_code_stay_and_the_circuit_waits_for_a_tick() {
+        assert_eq!(kept(Path::new("/p/a.schem"), "led"), Some("a drawing"));
+        assert_eq!(kept(Path::new("/p/a.fsm"), "led"), Some("a drawing"));
+        assert_eq!(kept(Path::new("/p/src/main.cpp"), "int led;"), None);
+        assert!(["circuit.json", "world.json", "solder.json", "platformio.ini"].into_iter().all(left_out_at_first));
+        assert!(!left_out_at_first("src/main.cpp") && !left_out_at_first("tests.json"));
     }
 
     #[test]
     fn a_search_names_file_line_and_the_words_around() {
         let texts = [text("a.cpp", "int led = 2;\n"), text("b.cpp", "\n  // The LED\n")];
-        let (found, more) = rows(&texts, "led");
+        let (found, more) = rows(&texts, &led());
         assert!(!more);
         let found: Vec<_> = found.iter().map(|r| (r.file, r.line, r.column, r.parts.clone().map(|p| p.to_string()))).collect();
         assert_eq!(found, [(0, 0, 4, ["int ", "led", " = 2;"].map(String::from)), (1, 1, 9, ["// The ", "LED", ""].map(String::from))]);
-        assert!(rows(&texts, "").0.is_empty() && rows(&texts, "  ").0.is_empty());
+        assert!(rows(&texts, &wanted("")).0.is_empty() && rows(&texts, &wanted("  ")).0.is_empty());
     }
 
     #[test]
     fn a_long_list_says_that_there_is_more() {
         let lines = |n: usize| [text("a.cpp", &"led\n".repeat(n))];
-        assert_eq!({ let (r, more) = rows(&lines(MOST), "led"); (r.len(), more) }, (MOST, false));
-        assert_eq!({ let (r, more) = rows(&lines(MOST + 1), "led"); (r.len(), more) }, (MOST, true));
+        assert_eq!({ let (r, more) = rows(&lines(MOST), &led()); (r.len(), more) }, (MOST, false));
+        assert_eq!({ let (r, more) = rows(&lines(MOST + 1), &led()); (r.len(), more) }, (MOST, true));
     }
 
     #[test]

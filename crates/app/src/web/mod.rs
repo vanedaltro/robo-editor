@@ -71,6 +71,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-s", crate::workspace::Save, None),
         KeyBinding::new("cmd-shift-f", crate::finder::Search, None),
+        KeyBinding::new("cmd-shift-h", crate::finder::Replace, None),
         KeyBinding::new("cmd-z", crate::bench::Undo, Some("Solder")),
         KeyBinding::new("cmd-shift-z", crate::bench::Redo, Some("Solder")),
         KeyBinding::new("cmd-c", input::Copy, INPUT),

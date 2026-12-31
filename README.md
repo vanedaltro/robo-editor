@@ -81,7 +81,7 @@ New to it? Choose **New schematic** and start from an example, such as the ampli
 | | |
 | --- | --- |
 | **Code editor** | Completion, definitions, live mistakes, and a function's parameters while you type, for C++ and Rust, with clangd and rust-analyzer. Verilog, SystemVerilog, Verilog-A, Verilog-AMS and SPICE too |
-| **Quick hands** | [Several cursors](docs/guide.md#several-cursors), search in all files, any file or command by a few letters of its name |
+| **Quick hands** | [Several cursors](docs/guide.md#several-cursors), search and [replace in all files](docs/guide.md#replace-in-all-files), any file or command by a few letters of its name |
 | **History** | [What changed since the last version](docs/guide.md#versions-of-a-project), new versions with a sentence of yours, and the way back. It is plain git underneath |
 | **Tuning sliders** | `float kp = 1.2; // @tune 0..10` becomes a slider. Move it while the robot runs, then write the value back to the code |
 | **Plotter** | `Serial.printf("target:%.1f,rpm:%.1f\n", ...)` becomes two curves. Teleplot and plain numbers work too |

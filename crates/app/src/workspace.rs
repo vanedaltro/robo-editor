@@ -493,14 +493,33 @@ impl Workspace {
     }
 
     pub fn open_file(&mut self, path: &Path, at: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = match self.tabs.iter().position(|t| t.path == path) {
-            Some(ix) => ix,
+        let Some(ix) = self.load_file(path, window, cx) else { return };
+        self.active = ix;
+        self.show_circuit = false;
+        self.focus_schematic(window, cx);
+        if self.tabs[ix].is_drawn() {
+            return cx.notify();
+        }
+        let editor = self.tabs[ix].editor.clone();
+        editor.update(cx, |e, cx| match at {
+            Some((line, column)) => e.set_cursor_position(Position::new(line, column), window, cx),
+            None => e.focus(window, cx),
+        });
+        self.show_diagnostics(cx);
+        cx.notify();
+    }
+
+    /// The tab of a file, which is made without being shown if there is none yet.
+    pub fn load_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        match self.tabs.iter().position(|t| t.path == path) {
+            Some(ix) => Some(ix),
             None => {
                 let text = match disk::read_to_string(path) {
                     Ok(t) => t,
                     Err(e) => {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        return self.notify_error(format!("Cannot open {name}: {e}"), window, cx);
+                        self.notify_error(format!("Cannot open {name}: {e}"), window, cx);
+                        return None;
                     }
                 };
                 let tab = if crate::schematic::is_file(path) {
@@ -525,22 +544,9 @@ impl Workspace {
                 };
                 self.tabs.push(tab);
                 self.sync_language(self.tabs.len() - 1, cx);
-                self.tabs.len() - 1
+                Some(self.tabs.len() - 1)
             }
-        };
-        self.active = ix;
-        self.show_circuit = false;
-        self.focus_schematic(window, cx);
-        if self.tabs[ix].is_drawn() {
-            return cx.notify();
         }
-        let editor = self.tabs[ix].editor.clone();
-        editor.update(cx, |e, cx| match at {
-            Some((line, column)) => e.set_cursor_position(Position::new(line, column), window, cx),
-            None => e.focus(window, cx),
-        });
-        self.show_diagnostics(cx);
-        cx.notify();
     }
 
     fn new_tab(&self, path: PathBuf, text: String, window: &mut Window, cx: &mut Context<Self>) -> Tab {
