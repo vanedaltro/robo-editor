@@ -35,6 +35,21 @@ Next are the points below, in this order.
 16. **Mixed simulation:** begun, in version 0.10.0. [Ohmic](https://github.com/CyberdyneCorp/ohmic) simulates schematics with nothing to install, also in the browser demo, and [modules in Verilog, SystemVerilog, Verilog-A and Verilog-AMS](docs/guide.md#verilog-in-a-circuit) run beside the parts. Since version 0.11.0, [the program and a schematic run in one simulation](docs/guide.md#together-with-your-program), and [a vector of a Verilog module is one thick wire](docs/guide.md#buses). The delay between program and circuit is about 4 to 8 ms. Since version 0.12.0, both run together in the browser demo too. [A new block](docs/guide.md#verilog-in-a-circuit) comes from a button on the schematic. Blocks are [chips on the breadboard](docs/parts.md#a-part-in-verilog) too. Since version 0.13.0, [motors, sensors and batteries in Verilog-A](docs/parts.md#motors-sensors-and-batteries-in-verilog-a) work with the robot and its world, and a drawn state machine can be a chip.
 17. **Editor comforts:** begun, in version 0.14.0. [Search in all files, go to a file, and all commands by name](docs/guide.md#shortcuts) are in the desktop app too, and a [History tab](docs/guide.md#versions-of-a-project) shows what changed, keeps versions with git and goes back to them. The [parameters of a function](docs/guide.md#completion-definitions-and-live-mistakes) show while you type its call, and there can be [several cursors](docs/guide.md#several-cursors). [Replacing in all files](docs/guide.md#replace-in-all-files) is done too, and comes with the next version. Next for it: a try in the real window.
 
+## New ideas
+
+Not begun yet, the most useful first:
+
+18. **Crash explainer:** turns the crash dump of a real ESP32 into the line of code that caused it, with the likely reason.
+19. **Gamepad and remote control:** drive the simulated robot with a gamepad or the keyboard, and then the real one with the same controls.
+20. **Upload over WiFi:** new code for a robot without a USB cable.
+21. **Several boards in one simulation:** a robot and its remote control, or two robots, that talk over ESP-NOW, serial or I2C.
+22. **Tasks and memory:** FreeRTOS tasks, their stacks and the free memory over time, to see a problem before the crash.
+23. **More common parts:** keypad, joystick, infrared remote control, GPS, load cell, and microphone and speaker over I2S.
+24. **CAN bus and ROS 2:** for larger robots with smart motor controllers.
+25. **Files and partitions in flash:** edit the partition table, and upload web pages and settings to the file system of the board.
+26. **Lessons in the app:** short exercises that the robot tests check, for schools and beginners.
+27. **The app in other languages:** the project page has four, the app only English.
+
 ## Later
 
 - Bluetooth, and WiFi that gets weak or lost
