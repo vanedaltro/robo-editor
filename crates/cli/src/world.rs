@@ -58,7 +58,7 @@ pub struct Arena {
     follow: bool,
     /// For the view and for the plan. Without one, the whole room is shown.
     cameras: [Option<Camera>; 2],
-    trail: Vec<(f64, f64)>,
+    pub trail: Vec<(f64, f64)>,
     adding: bool,
     help: bool,
     /// Where the pointer was, and whether it moves the chosen thing.
@@ -239,8 +239,23 @@ impl App {
     /// Hears where the robot is now.
     pub fn robot_moved(&mut self) {
         let Some(at) = self.placed().map(|p| p.motion.robot.at) else { return };
+        self.walk_trail(at.x, at.y);
+        self.follow_robot(at.x, at.y);
+    }
+
+    /// The way the robot took until a moment of the simulation.
+    pub fn recall_trail(&mut self, until: f64) {
+        self.arena.trail.clear();
+        let way = self.rewind.tape.trail(until);
+        way.iter().for_each(|&(x, y)| self.walk_trail(x, y));
+        if let Some(&(x, y)) = way.last() {
+            self.follow_robot(x, y);
+        }
+    }
+
+    fn walk_trail(&mut self, x: f64, y: f64) {
         let t = &mut self.arena.trail;
-        match t.last().map(|l| (l.0 - at.x).hypot(l.1 - at.y)) {
+        match t.last().map(|l| (l.0 - x).hypot(l.1 - y)) {
             Some(d) if d < 0.004 => {}
             d => {
                 // A robot that was put somewhere leaves no way between.
@@ -250,11 +265,14 @@ impl App {
                 if t.len() >= TRAIL {
                     t.drain(..TRAIL / 4);
                 }
-                t.push((at.x, at.y));
+                t.push((x, y));
             }
         }
+    }
+
+    fn follow_robot(&mut self, x: f64, y: f64) {
         if self.arena.follow && let Some(c) = &mut self.arena.cameras[usize::from(self.arena.plan)] {
-            (c.target.x, c.target.y) = (at.x, at.y);
+            (c.target.x, c.target.y) = (x, y);
         }
     }
 

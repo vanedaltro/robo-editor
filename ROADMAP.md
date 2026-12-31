@@ -26,7 +26,7 @@ Next are the points below, in this order.
 9. **Networking:** done, in version 0.7.0. [Web requests, secure connections and MQTT](docs/guide.md#the-network) from a simulated sketch to real servers.
 
 10. **Weak spots:** done, in version 0.8.0. [Each wire, sensor and motor fails once](docs/tests.md#find-the-weak-spots), and the robot tests tell which failures matter.
-11. **Rewind the simulation:** begun, in version 0.8.0. [Go back to the moment the robot left the line](docs/guide.md#rewind), and see the pins, voltages, curves and variables as they were then. Next for it: variables inside functions, and the terminal app.
+11. **Rewind the simulation:** begun, in version 0.8.0. [Go back to the moment the robot left the line](docs/guide.md#rewind), and see the pins, voltages, curves and variables as they were then. The terminal app can do it too, from the next version on. Next for it: variables inside functions.
 12. **Guided wiring:** begun, in version 0.8.0. [One wire at a time to plug in on the real breadboard](docs/guide.md#build-it-for-real). Next for it: the connected ESP32 checks what it can.
 13. **Live twin:** begun, in version 0.8.0. [The real robot moves in the 3D world next to the simulated one](docs/world.md#the-real-robot-beside-it). Next for it: a try with a real robot, and without the USB cable.
 14. **ESP32-CAM:** begun, in version 0.8.0. [A simulated camera sees the 3D world](docs/world.md#a-camera-on-the-robot), and an example robot follows the line with it. Next for it: a try on a real board, and the web server that streams its picture.

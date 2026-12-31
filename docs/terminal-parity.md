@@ -26,6 +26,7 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Robot builder | A panel beside the robot in 3D | Alt+W, `b`: a list | `robot` | Small |
 | The robot's world | Plan and 3D, both to build in; sensors' beams, the way driven | Alt+W: the same with keys and mouse; lines get their points from the file or an assistant | `world`, `simulate` | Small |
 | Compare with a recording, match the motors | Plotter: dashed curves, buttons | Command list; the measured curves are dimmed | `monitor --record`, `compare` | |
+| Go back in a simulation | Time bar, with the variables beside the plot | Alt+Z: the same, with the variables in a panel | | |
 | Break things on purpose | Menu beside the circuit | `x`, `X` in the circuit | `simulate --break` | |
 | Robot tests (`tests.json`) | Tests tab | Alt+T | `test` | |
 | Finding the best values | Tests tab, with a chart of the tries; writes all values at once | Command list; moves the sliders, each is written by itself | `tune --write` | Small |

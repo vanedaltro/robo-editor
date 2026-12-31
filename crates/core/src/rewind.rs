@@ -94,6 +94,15 @@ impl Tape {
     }
 }
 
+/// The value of a variable, with as many places as say something.
+pub fn number(v: f64) -> String {
+    if v == v.trunc() && v.abs() < 1e15 {
+        return format!("{v}");
+    }
+    let places = if (100. ..1e15).contains(&v.abs()) { 2 } else if (0.01..100.).contains(&v.abs()) { 4 } else { return format!("{v:.3e}") };
+    format!("{v:.places$}").trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +116,11 @@ mod tests {
         let mut t = Tape::new(most);
         times.into_iter().for_each(|at| t.push(at, Frame::default()));
         t
+    }
+
+    #[test]
+    fn variables_are_short_and_not_wrong() {
+        assert_eq!([3., -2.25, 0.1, 1234.5678, 0.00012, 1e20, -0.5].map(number), ["3", "-2.25", "0.1", "1234.57", "1.200e-4", "1.000e20", "-0.5"].map(String::from));
     }
 
     #[test]

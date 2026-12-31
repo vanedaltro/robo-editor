@@ -76,6 +76,7 @@ pub const WEAK: u64 = 84;
 pub const KEEP: u64 = 82;
 pub const MATCH: u64 = 83;
 pub const SHOW_WORLD: u64 = 79;
+pub const REWIND: u64 = 89;
 
 type Key = (KeySymbol, Modifiers);
 
@@ -148,6 +149,7 @@ pub fn all() -> Vec<Action> {
         a(SHOW_CIRCUIT, "Circuit, or back to the code", "F2", &[function(2)]),
         a(SHOW_SCREENS, "Displays and live pins, or back to the code", "Alt+D", &[alt('d')]),
         a(SHOW_WORLD, "The robot's world, or back to the code", "Alt+W", &[alt('w')]),
+        a(REWIND, "Go back in the simulation", "Alt+Z", &[alt('z')]),
         a(SHOW_SCHEMATIC, "Schematic, or back to the code", "Alt+C", &[alt('c')]),
         a(NEW_SCHEMATIC, "New schematic, empty or from an example", "", &[]),
         a(IMPORT_SCHEMATIC, "Schematic: make one from this SPICE or KiCad file", "", &[]),

@@ -78,6 +78,7 @@ This needs only Rust and, on Linux, `pkg-config` and `libudev-dev`. The editor h
 | Alt+A, Alt+S | Ask the assistant or answer its question, stop it |
 | Alt+D | Displays and live pins |
 | Alt+W | The robot's world |
+| Alt+Z | [Go back in the simulation](#rewind) |
 | Alt+T | Run [the robot's tests](tests.md), or stop them |
 
 Replacing in all files changes the open text only. Nothing is written until you save, so look at it first.
@@ -467,8 +468,19 @@ Good to know:
 The robot left the line, and you looked away? Drag the time bar above the lower panel back to that moment. The circuit, the displays, the pins, the plot and the robot in its world show what was there then. The arrows go one moment at a time, and **Now** returns to the present.
 
 - The simulation runs on while you look back. After it ends, you can still go through all of it until the next one starts.
-- **Variables:** beside the plot stands what your sketch's global variables held at that moment. Those that had just changed are in colour. This works for sketches that the quick simulator can read, in the desktop app too. It does not for Rust programs, or for sketches with libraries that Solder does not know.
-- Variables inside functions, objects and arrays of more than 16 numbers are not shown. Neither are those in header files, in the desktop app. The scope and the Monitor stay in the present.
+- **Variables:** beside the plot stands what your sketch's global variables held at that moment. Those that had just changed are in colour. This works for sketches that the quick simulator can read, in the desktop and the terminal app too. It does not for Rust programs, or for sketches with libraries that Solder does not know.
+- Variables inside functions, objects and arrays of more than 16 numbers are not shown. Neither are those in header files, in the desktop and the terminal app. The scope and the Monitor stay in the present.
+- **In the terminal app,** the time bar appears above the panel once a simulation has run for a moment. Alt+Z goes to it, and the mouse can drag it. The circuit, the displays, the pins, the world, and the Bench and Plot panels show that moment. The Tune panel becomes **Values** then, with the variables.
+
+  | Key | On the time bar |
+  | --- | --- |
+  | Left, Right | One moment back or on |
+  | Shift+Left, Shift+Right | One second |
+  | Page Up, Page Down | Ten seconds |
+  | Home, End | The start, the last moment |
+  | `n` | Back to the present |
+  | Esc | Leave the bar and keep the moment on screen |
+
 - About the last minute is kept in steps of 30 ms. What lies further back gets coarser, so even a long run stays from its start.
 
 ### Break it on purpose
@@ -1166,7 +1178,7 @@ The mouse chooses, moves parts, scrolls and zooms.
   - `schematic/` has schematics: symbols, editing, nets, checks, and SPICE code in both directions. `spice/` simulates and measures; with `ohmic.rs` or `ngspice.rs` behind the trait `Simulator` in `spice.rs`. [schematic-api.md](schematic-api.md) shows how a front end uses them. The comparison with ngspice is skipped without it; `SOLDER_NGSPICE` can name the program.
 - `crates/app`: the GPUI application. `workspace.rs` holds project state, `schematic/` what the schematic editor does and `view/schematic/` how it looks, `session.rs` builds and serial, `language.rs` completion, `colours.rs` Verilog and SPICE in the editor, `debugger.rs` debugging, `assistant.rs` the assistant and its questions, `plugged.rs` the boards that are plugged in, `view/` the rendering.
 - `crates/app/web` and `crates/app/src/web`: the browser demo. In the core, `sketch/` interprets the sketch there, `clock.rs` and `disk.rs` stand in for the time and files of the computer. `.github/workflows/pages.yml` publishes it with the page in `site/`.
-- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs`, `live.rs` and `machine.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, `schematic.rs` and its folder the schematics (`pen.rs` and `scene.rs` draw, `keys.rs` edits, `text.rs` is the SPICE code, `simulate.rs` runs it, `graph.rs` and `waves.rs` show the curves), and `terminal.rs` colours and crashes. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`. `tests/screen.rs` runs the editor in a terminal of its own.
+- `crates/cli`: the terminal app. It is its own workspace, because termite and GPUI's components need different versions of tree-sitter. Test it with `cargo test` in that folder. `circuit.rs` edits the circuit, `canvas.rs` draws it, `knobs.rs` has the sliders, `rewind.rs` the time bar, `panel.rs` the Scope panel; `scope.rs`, `instrument.rs`, `live.rs` and `machine.rs` are commands. `actions.rs` lists all commands and keys, `picker.rs` is the list to choose from, `marks.rs` the margin, `stepping.rs` debugging, `assistant.rs` the Ask panel, `screens.rs` the displays, `schematic.rs` and its folder the schematics (`pen.rs` and `scene.rs` draw, `keys.rs` edits, `text.rs` is the SPICE code, `simulate.rs` runs it, `graph.rs` and `waves.rs` show the curves), and `terminal.rs` colours and crashes. termite takes colours only from tree-sitter grammars, so `grammar/` is one without rules, whose scanner in `colours.rs` asks `syntax/lex.rs`. `tests/screen.rs` runs the editor in a terminal of its own.
   - **Add a command:** a number and a line in `actions.rs`, and what it does in `App::act`. The key and the command list follow from that.
   - **Add a full-screen view:** copy `screens.rs`, the smallest one. It is a `CustomWidget` that the app fills before each frame and that queues its input. Then add a variant to `View` in `app.rs`, a key number in `view.rs`, and one line each in `view::submit` (what is drawn), `view::keys` (the hints), `App::focus_editor` (what gets the keys) and `App::on_widget` (its input). The panel below stays, so a view can have a pane beside it: `submit` takes a list of nodes for the row.
   - **Add a panel:** a variant in `Panel` and `Panel::ALL`, and one line each in `view::panel`, `view::panel_focus`, `view::keys` and `App::on_widget`. `stepping.rs` is an example. The tabs just fit 80 columns, so choose a short name or shorten another.

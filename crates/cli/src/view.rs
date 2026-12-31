@@ -39,6 +39,9 @@ pub const SCHEMATIC: u64 = 214;
 pub const SPICE: u64 = 215;
 pub const GRAPH: u64 = 216;
 pub const STACK: u64 = 217;
+/// The time bar of a simulation, and the variables of an earlier moment.
+pub const TIME: u64 = 218;
+const VALUES: u64 = 219;
 pub const OFFERS: u64 = 240;
 pub const SYMBOLS: u64 = 241;
 pub const ITEMS: u64 = 1_000;
@@ -88,6 +91,7 @@ const CSS: &str = "
     .fill { width: 1fr; height: 1fr; }
     .field { width: 1fr; height: 1; background: #10201a; color: #e8efe6; placeholder-color: #8aa396; }
     .ask { width: auto; height: 1; color: #e3b062; }
+    #time { height: 1; background: #10201a; }
     #status { height: 1; }
     #keys { height: 1; background: #10201a; }
 ";
@@ -196,6 +200,7 @@ pub fn panel_focus(app: &App) -> Option<u64> {
         Panel::Bench if app.circuit.as_ref().is_some_and(|c| bench_parts(c).next().is_some()) => Some(BENCH),
         Panel::Monitor => Some(app.input),
         Panel::Scope => Some(SCOPE),
+        Panel::Tune if app.rewind.back.is_some() => (!app.rewind.values().is_empty()).then_some(VALUES),
         Panel::Tune if !app.knobs.is_empty() => Some(SLIDERS),
         Panel::Debug => Some(DEBUGGER),
         Panel::Ask => Some(app.assistant.field),
@@ -235,6 +240,7 @@ pub fn submit(app: &mut App, session: &mut Session) -> Result<(), Error> {
     let mut parts = vec![title(app), work];
     // A schematic has the whole height, because its panes stand beside it.
     if app.view != View::Schematic {
+        parts.extend(time_bar(app));
         parts.extend([tabs(app), panel(app)]);
     }
     parts.extend([status(app, caret), keys(app, session.focused_key())]);
@@ -365,11 +371,18 @@ fn drawing(app: &App) -> Node {
     app.sheet.canvas.node(CIRCUIT).with_id("code").with_border_title(RichText::plain(name))
 }
 
+fn time_bar(app: &App) -> Option<Node> {
+    let span = app.rewind.span().filter(|_| app.has_time_bar())?;
+    app.rewind.bar.update(|b| (b.span, b.back) = (span, app.rewind.back));
+    Some(app.rewind.bar.node(TIME).with_id("time"))
+}
+
 fn tabs(app: &App) -> Node {
     let row = Panel::ALL.iter().enumerate().map(|(i, p)| {
         let label = match p {
             Panel::Problems if app.problems.is_empty() => "Problems".into(),
             Panel::Problems => format!("Problems {}", app.problems.len()),
+            Panel::Tune if app.rewind.back.is_some() => "Values".into(),
             Panel::Ask if app.assistant.waits() => "Ask !".into(),
             p => format!("{p:?}"),
         };
@@ -397,9 +410,9 @@ fn low(app: &App) -> bool {
     app.view != View::Code && app.height < 36
 }
 
-/// Rows inside the frames above it. Title, tabs, status, keys and the frame take six.
+/// Rows inside the frames above it. Title, tabs, status, keys and the frame take six, and the time bar one.
 fn work_rows(app: &App) -> u16 {
-    app.height.saturating_sub(rows(app) + 6).max(1)
+    app.height.saturating_sub(rows(app) + 6 + u16::from(app.has_time_bar())).max(1)
 }
 
 /// The cells of the text editor and its margin: right of the file tree, inside its frame.
@@ -464,6 +477,7 @@ fn panel(app: &App) -> Node {
             app.show_debugger();
             app.debug.panel.0.node(DEBUGGER).with_class("fill")
         }
+        Panel::Tune if app.rewind.back.is_some() => values(app),
         Panel::Tune if app.knobs.is_empty() => {
             note("Values marked in the code get a slider here, for example: float kp = 1.2; // @tune 0..10")
         }
@@ -475,9 +489,35 @@ fn panel(app: &App) -> Node {
     Node::column(8, vec![content]).with_id(if low(app) { "low" } else { "panel" })
 }
 
+/// The sketch's variables at an earlier moment, as many beside each other as there is room for.
+fn values(app: &App) -> Node {
+    const CELL: usize = 30;
+    let values = app.rewind.values();
+    if values.is_empty() && app.present().is_some_and(|f| !f.values.is_empty()) {
+        return note("The program had not started yet.");
+    }
+    if values.is_empty() {
+        return note("The variables of this program cannot be shown: it is in Rust, has no global ones, or uses a library that Solder does not know.");
+    }
+    let across = (app.width as usize / CELL).max(1);
+    let rows_of = values.chunks(across).enumerate().map(|(i, row)| {
+        let spans = row.iter().flat_map(|(name, v, new)| {
+            let value = solder_core::rewind::number(*v);
+            let room = CELL.saturating_sub(value.chars().count() + 3);
+            let name: String = if name.chars().count() > room { name.chars().take(room.saturating_sub(1)).chain(['…']).collect() } else { name.clone() };
+            let gap = " ".repeat(CELL.saturating_sub(name.chars().count() + value.chars().count() + 1));
+            // What changed in this moment stands out.
+            [span(format!("{name} "), DIM), span(value, if *new { COPPER } else { SILK }), span(gap, DIM)]
+        });
+        (ITEMS + i as u64, RichText::new(spans.collect()))
+    });
+    list(rows(app), VALUES, rows_of.collect())
+}
+
 fn plot(app: &App) -> Node {
     const SECONDS: f64 = 20.;
-    let end = app.telemetry.latest_time().max(1.);
+    let until = app.rewind.back.unwrap_or(f64::INFINITY);
+    let end = app.telemetry.latest_time().min(until).max(1.);
     let from = (end - SECONDS).max(0.);
     let Some((lo, hi)) = app.telemetry.range(from) else {
         return note("Numbers your sketch prints appear here, for example Serial.printf(\"rpm:%d\\n\", rpm).");
@@ -495,7 +535,7 @@ fn plot(app: &App) -> Node {
         );
     let curves = app.telemetry.channels.iter().filter(|c| c.visible).enumerate();
     let chart = curves.fold(chart, |chart, (i, c)| {
-        let points = c.points.iter().filter(|p| p.0 >= from).copied();
+        let points = c.points.iter().filter(|p| p.0 >= from && p.0 <= until).copied();
         let color = CURVES[i % CURVES.len()];
         chart.with_dataset(
             ChartDataset::new(ChartDatasetKind::Line, points).with_name(RichText::plain(&c.name)).with_style(ink(color)),
@@ -627,6 +667,7 @@ fn keys(app: &App, focus: Option<u64>) -> Node {
         Some(CIRCUIT) => app.circuit_hints(),
         Some(WORLD) => app.world_hints(),
         Some(SCREENS) => app.screens_hints(),
+        Some(TIME) => app.time_hints(),
         Some(SCHEMATIC | SPICE | GRAPH) => app.schematic_hints(),
         Some(SCOPE) => app.scope_hints(),
         Some(SLIDERS) => vec![
