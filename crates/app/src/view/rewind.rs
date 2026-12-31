@@ -51,26 +51,7 @@ impl Workspace {
                 let new = earlier.as_ref().and_then(|e| e.get(i)).is_some_and(|e| e.1 != *v);
                 h_flex().flex_none().px_3().py_0p5().justify_between().gap_3()
                     .child(mono().text_xs().text_color(muted).child(name.to_string()))
-                    .child(mono().text_xs().when(new, |d| d.text_color(changed)).child(shown(*v)))
+                    .child(mono().text_xs().when(new, |d| d.text_color(changed)).child(solder_core::rewind::number(*v)))
             }))))
-    }
-}
-
-/// As many places as say something.
-fn shown(v: f64) -> String {
-    if v == v.trunc() && v.abs() < 1e15 {
-        return format!("{v}");
-    }
-    let places = if (100. ..1e15).contains(&v.abs()) { 2 } else if (0.01..100.).contains(&v.abs()) { 4 } else { return format!("{v:.3e}") };
-    format!("{v:.places$}").trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::shown;
-
-    #[test]
-    fn variables_are_short_and_not_wrong() {
-        assert_eq!([3., -2.25, 0.1, 1234.5678, 0.00012, 1e20, -0.5].map(shown), ["3", "-2.25", "0.1", "1234.57", "1.200e-4", "1.000e20", "-0.5"].map(String::from));
     }
 }

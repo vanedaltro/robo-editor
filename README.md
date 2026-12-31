@@ -40,7 +40,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 - **Your motors, not just any.** Record what the real robot does, see it behind the simulated curves, and let Solder [find the motor settings that match](docs/guide.md#compare-with-the-real-robot).
 - **Failures on purpose.** [Shake a wire loose, drain the battery, make a sensor noisy or hold a motor](docs/guide.md#break-it-on-purpose), and see whether your program copes.
 - **Weak spots.** Solder [fails each wire, sensor and motor once](docs/tests.md#find-the-weak-spots) and tells you which failures your robot does not survive.
-- **Rewind.** [Drag the time bar back](docs/guide.md#rewind) to the moment it went wrong, and see the pins, curves and variables as they were.
+- **Rewind.** [Drag the time bar back](docs/guide.md#rewind) to the moment it went wrong, and see the pins, curves and variables as they were. In the terminal, too.
 - **Battery life.** [See how long your battery lasts](docs/guide.md#batteries-and-sleep), and what `esp_deep_sleep_start()` saves.
 - **On the network.** [Simulated sketches talk to real servers](docs/guide.md#the-network): web requests, secure connections and MQTT.
 - **From the breadboard to paper.** [Draw your circuit as a schematic](docs/guide.md#as-a-schematic) with one click, [take it to KiCad](docs/guide.md#schematics-for-kicad), and [list the parts to buy](docs/guide.md#parts-list).
@@ -105,7 +105,7 @@ claude mcp add solder -- solder-cli mcp /path/to/robot
 
 ![The terminal app with C++ code and the readings of every simulated part](docs/terminal.png)
 
-The terminal app has the editor, the circuit, the robot builder and its world, schematics, state machines as text, step debugging, the assistant, the sliders and the scope. Each tool is also a command, for scripts and CI:
+The terminal app has the editor, the circuit, the robot builder and its world, schematics, state machines as text, step debugging, rewinding, the assistant, the sliders and the scope. Each tool is also a command, for scripts and CI:
 
 ```sh
 solder-cli check                      # fails on wiring mistakes

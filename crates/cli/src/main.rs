@@ -29,6 +29,7 @@ mod screens;
 mod search;
 mod stepping;
 mod terminal;
+mod rewind;
 mod traces;
 mod trial;
 mod view;

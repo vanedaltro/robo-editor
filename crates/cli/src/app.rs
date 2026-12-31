@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result, bail};
 use solder_core::circuit::{Circuit, Kind};
 use solder_core::diagnostics::{self, Diagnostic, Severity};
 use solder_core::engine::Frame;
-use solder_core::live::{self, Pins};
+use solder_core::live::Pins;
 use solder_core::machine::{self, Machine};
 use solder_core::lsp::{Position, Span, is_foreign};
 use solder_core::pins::{self, Report};
@@ -264,7 +264,9 @@ pub struct App {
     pub knob: usize,
     pub sliders: WidgetHandle<Sliders>,
     pub pressed: HashSet<u32>,
+    /// The moment of the simulation on screen: the present one, or an earlier one.
     pub frame: Option<Frame>,
+    pub rewind: crate::rewind::Rewind,
     /// The state of the board's pins now, simulated or reported. Empty if unknown.
     pub pins: Pins,
     pub scope: Scope,
@@ -410,6 +412,7 @@ impl App {
             sliders: WidgetHandle::new(Sliders::default()),
             pressed: HashSet::new(),
             frame: None,
+            rewind: Default::default(),
             trials: None,
             measured: None,
             pins: Pins::new(),
@@ -531,6 +534,10 @@ impl App {
         changed |= std::mem::replace(&mut self.focused, session.focused_key()) != session.focused_key();
         if changed {
             self.show(session)?;
+            // A new simulation has no past yet, so its bar is gone, and the focus with it.
+            if self.focused == Some(view::TIME) && !self.has_time_bar() {
+                self.focus_editor(session)?;
+            }
         }
         Ok(changed || touched)
     }
@@ -928,6 +935,7 @@ impl App {
             actions::WEAK => self.try_robot(Aim::Weak, session)?,
             actions::SHOW_WORLD => self.toggle_world(session)?,
             actions::SHOW_SCREENS => self.toggle_screens(session)?,
+            actions::REWIND => self.go_to_time(session)?,
             actions::SHOW_SCHEMATIC => self.toggle_schematic(session)?,
             actions::NEW_SCHEMATIC => self.choose_schematic(session)?,
             actions::IMPORT_SCHEMATIC => self.import_schematic(session)?,
@@ -1255,6 +1263,7 @@ impl App {
             WidgetOutcome::CustomMessage { .. } if key == view::SPICE => self.code_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::GRAPH => self.curves_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::WORLD => self.world_input(session)?,
+            WidgetOutcome::CustomMessage { .. } if key == view::TIME => self.time_input(),
             WidgetOutcome::CustomMessage { .. } if key == view::SCREENS => self.screens_input(),
             WidgetOutcome::CustomMessage { .. } if key == view::DEBUGGER => self.debug_input(session)?,
             WidgetOutcome::CustomMessage { .. } if key == view::CIRCUIT => self.circuit_input(session)?,
@@ -1551,6 +1560,7 @@ impl App {
 
     pub fn attach(&mut self) {
         self.telemetry.clear();
+        self.rewind.clear();
         self.frame = None;
         self.pins.clear();
         self.warned.clear();
@@ -1566,6 +1576,7 @@ impl App {
         if self.link.take().is_some() {
             self.monitor.push("Disconnected.", Tone::Hint);
         }
+        self.leave_past();
         self.frame = None;
         self.pins.clear();
         self.beside_over();
@@ -1655,6 +1666,7 @@ impl App {
             Incoming::Serial(serial::Event::Lost(why)) | Incoming::Simulation(sim::Event::Ended(why)) => {
                 self.monitor.push(why, Tone::Error);
                 self.link = None;
+                self.leave_past();
                 self.frame = None;
                 self.pins.clear();
                 self.beside_over();
@@ -1667,12 +1679,10 @@ impl App {
                         self.monitor.push(format!("{name}: {}", a.1), Tone::Warning);
                     }
                 }
-                self.pins = live::from_simulation(&f, self.project.board);
                 if let Some(b) = &f.beside {
                     self.show_beside(b);
                 }
-                self.frame = Some(f);
-                self.robot_moved();
+                self.on_frame(at.saturating_duration_since(self.opened_at).as_secs_f64(), f);
             }
             // Events of a newer serial module.
             #[allow(unreachable_patterns)]
