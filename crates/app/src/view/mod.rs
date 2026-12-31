@@ -70,6 +70,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::show_outline))
             .on_action(cx.listener(Self::search_files))
+            .on_action(cx.listener(Self::replace_files))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::show_commands))
             .on_action(cx.listener(Self::toggle_comment))
@@ -137,6 +138,7 @@ impl Workspace {
                     let menu = menu
                         .menu("All commands…", Box::new(crate::finder::Commands))
                         .menu("Search in all files…", Box::new(crate::finder::Search))
+                        .menu("Replace in all files…", Box::new(crate::finder::Replace))
                         .menu("Go to file…", Box::new(crate::finder::GoToFile))
                         .separator()
                         .menu("New file…", Box::new(NewFile));

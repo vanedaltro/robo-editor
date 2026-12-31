@@ -8,7 +8,8 @@ What each app can do, checked in the code and in the terminal app's tests in Dec
 | Replace in a file | Yes, in the find bar | Only in all files at once | | Small |
 | Files over 2,500 lines | With colours | Without colours, since termite needs seconds for each key otherwise | | Belongs in termite |
 | Several cursors | Yes | No | | Belongs in termite |
-| Search in all files | Cmd/Ctrl+Shift+F | Ctrl+L, also replaces | | The desktop does not replace yet |
+| Search in all files | Cmd/Ctrl+Shift+F, with case and whole words | Ctrl+L | | Small: case and whole words in the terminal |
+| Replace in all files | Cmd/Ctrl+Shift+H, with a tick for each file | Ctrl+P, "replace in all files"; every file at once | | Small: choosing the files |
 | All commands by name | Cmd/Ctrl+Shift+P or F1 | Ctrl+P | | |
 | Versions with git | History tab: changes, keep a version, go back | No; use `git` beside it | | Small |
 | Several open files | Tabs | F4 and Ctrl+O; Ctrl+W closes | | |

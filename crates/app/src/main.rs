@@ -107,6 +107,7 @@ fn main() {
                 KeyBinding::new(shortcut!("shift-l"), language::SelectEvery, Some("Input")),
                 KeyBinding::new(shortcut!("shift-space"), parameters::Parameters, Some("Input")),
                 KeyBinding::new(shortcut!("shift-f"), finder::Search, None),
+                KeyBinding::new(shortcut!("shift-h"), finder::Replace, None),
                 KeyBinding::new(shortcut!("shift-p"), finder::Commands, None),
                 KeyBinding::new("f1", finder::Commands, None),
                 KeyBinding::new("ctrl-space", gpui_component::input::ShowCompletions, Some("Input")),

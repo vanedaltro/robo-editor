@@ -908,6 +908,7 @@ In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. [St
 | Ctrl+Shift+O | Go to a symbol in a Verilog or SPICE file |
 | Ctrl+Shift+P, F1 | All commands by name, with their keys |
 | Ctrl+Shift+F | Search in all files, also in changes that are not saved yet |
+| Ctrl+Shift+H | [Replace in all files](#replace-in-all-files) |
 | Ctrl+P | Go to a file by name |
 | Ctrl+/ | Make lines a comment, or code again, at every cursor |
 | Ctrl+Shift+Space | Show the parameters of the call at the cursor |
@@ -918,6 +919,8 @@ In the desktop app. Use Cmd instead of Ctrl on macOS, except for Ctrl+Space. [St
 | F9 / Shift+F9 | Set or remove a breakpoint / give it a rule |
 | F10 / F11 / Shift+F11 | Step over / into / out |
 | Shift+F10 | Run to the cursor |
+
+On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
 
 ### Several cursors
 
@@ -931,7 +934,15 @@ A letter made of two keys, such as `´` and then `e`, or one from an input metho
 
 The terminal app has one cursor. There, Ctrl+L finds a text in all files and can replace it.
 
-On macOS, F11 may show the desktop instead. Use fn+F11 or the button.
+### Replace in all files
+
+Press Ctrl+Shift+H (Cmd+Shift+H on a Mac), or **Replace…** in the search. Type the text to find and the new one, and press Enter or the button, which says how many places and files change. Without a new text, the old one is removed.
+
+- **Look first:** the list shows each line with the text. **Match case** is on, so that `LED` and `led` stay two names. **Whole words** leaves `oled` alone when you replace `led`. Both work for searching too.
+- **Choose the files** with the ticks. `circuit.json`, `world.json`, `solder.json` and `platformio.ini` have none at first, because words such as `monitor_speed` have a meaning there.
+- **Nothing is saved yet:** each changed file is open in a tab. Undo takes back all changes of one file at once. **Save all** in the message saves every open file.
+
+Schematics, state machines and the code made from them stay as they are. Change those in their drawing. A name in a comment or a text counts like one in the program, since this compares text only.
 
 ## Circuits and SPICE
 
@@ -1141,7 +1152,7 @@ The mouse chooses, moves parts, scrolls and zooms.
 
 - `crates/core`: boards, pin checker, circuits, simulator, projects, toolchains, serial, telemetry. No GUI. `cargo test -p solder-core` runs simulations in real time and takes a few minutes.
   - Add a board in `board.rs`. The tests check its pins and every template against it.
-  - `edit.rs` has what both apps share when editing a circuit, `find.rs` the search in all files, `call.rs` the parameters of a call, `versions.rs` the versions that git keeps, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
+  - `edit.rs` has what both apps share when editing a circuit, `find.rs` searching and replacing in all files, `call.rs` the parameters of a call, `versions.rs` the versions that git keeps, `i2c.rs` and `spi.rs` the displays and sensors, `libraries.rs` finds Arduino libraries for the simulator, `rustsim.rs` the simulation of Rust programs, `lsp.rs` the language servers (`lsp/clients.rs` runs one for each language) and `debug.rs` the debugger. `debug/dap.rs` debugs simulated sketches and `sim/tether.rs` stops the circuit with them.
   - `own.rs` has the parts that people describe in files: `own/file.rs` reads them, `own/formula.rs` the formulas, `own/chip.rs` is their I2C side, and `sketch/part.rs` runs their code. `examples/parts` has some to try, which the tests read too.
   - `motor.rs` is the DC motor, and `reality.rs` compares the simulation with a recording and finds the motors that match.
   - `mishap.rs` has what breaks on purpose: the words for it, and `Wear`, which changes the circuit while it runs.

@@ -33,7 +33,7 @@
  "From the first line to the real board": "De la première ligne à la vraie carte",
  "Write": "Écrire",
  "Completion, go to definition, a function's parameters and mistakes as you type, from clangd and rust-analyzer, with your own libraries.": "Complétion, accès aux définitions, paramètres des fonctions et erreurs pendant la frappe, avec clangd et rust-analyzer, et vos propres bibliothèques.",
- "Edit in several places at once and search in all files. The History tab shows what you changed and goes back to an earlier version.": "Modifiez plusieurs endroits à la fois et cherchez dans tous les fichiers. L'onglet History montre ce que vous avez changé et revient à une version antérieure.",
+ "Edit in several places at once, and search and replace in all files. The History tab shows what you changed and goes back to an earlier version.": "Modifiez plusieurs endroits à la fois, cherchez et remplacez dans tous les fichiers. L'onglet History montre ce que vous avez changé et revient à une version antérieure.",
  "Upload": "Téléverser",
  "Opens PlatformIO, Arduino, ESP-IDF and Rust projects and uses their own build tools. No PlatformIO yet? Solder offers to install it.": "Ouvre les projets PlatformIO, Arduino, ESP-IDF et Rust et utilise leurs propres outils. Pas encore de PlatformIO ? Solder propose de l'installer.",
  "Plot and tune": "Tracer et régler",
