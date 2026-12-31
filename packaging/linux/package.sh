@@ -28,8 +28,8 @@ cat > "$work/deb/DEBIAN/control" <<EOF
 Package: solder-ide
 Version: $version
 Architecture: $arch
-Maintainer: Solder <https://github.com/vanedaltro/robo-editor>
-Homepage: https://vanedaltro.github.io/robo-editor/
+Maintainer: Solder <https://github.com/vanedaltro/solder>
+Homepage: https://vanedaltro.github.io/solder/
 Section: devel
 Priority: optional
 Depends: $linked, libvulkan1, libwayland-client0, libxkbcommon-x11-0

@@ -3,19 +3,19 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vanedaltro/robo-editor/actions/workflows/tests.yml"><img src="https://github.com/vanedaltro/robo-editor/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
-  <a href="https://github.com/vanedaltro/robo-editor/releases/latest"><img src="https://img.shields.io/github/v/release/vanedaltro/robo-editor?label=release&amp;color=e8a33d" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/vanedaltro/robo-editor?color=blue" alt="MIT license"></a>
+  <a href="https://github.com/vanedaltro/solder/actions/workflows/tests.yml"><img src="https://github.com/vanedaltro/solder/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://github.com/vanedaltro/solder/releases/latest"><img src="https://img.shields.io/github/v/release/vanedaltro/solder?label=release&amp;color=e8a33d" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/vanedaltro/solder?color=blue" alt="MIT license"></a>
   <a href="#install"><img src="https://img.shields.io/badge/runs%20on-macOS%20%7C%20Windows%20%7C%20Linux-555" alt="Runs on macOS, Windows and Linux"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/written%20in-Rust-b7410e?logo=rust&amp;logoColor=white" alt="Written in Rust"></a>
   <a href="https://www.espressif.com/en/products/socs"><img src="https://img.shields.io/badge/for-ESP32-e7352c?logo=espressif&amp;logoColor=white" alt="For the ESP32"></a>
   <a href="docs/guide.md#arduino-boards"><img src="https://img.shields.io/badge/and-Arduino-00878f?logo=arduino&amp;logoColor=white" alt="And Arduino boards"></a>
-  <a href="https://vanedaltro.github.io/robo-editor/demo/"><img src="https://img.shields.io/badge/try%20it-in%20your%20browser-654ff0?logo=webassembly&amp;logoColor=white" alt="Try it in your browser"></a>
+  <a href="https://vanedaltro.github.io/solder/demo/"><img src="https://img.shields.io/badge/try%20it-in%20your%20browser-654ff0?logo=webassembly&amp;logoColor=white" alt="Try it in your browser"></a>
 </p>
 
 <p align="center">
-  <a href="https://vanedaltro.github.io/robo-editor/demo/"><b>Try it in your browser</b></a> &nbsp;·&nbsp;
-  <a href="https://vanedaltro.github.io/robo-editor/">Website</a> &nbsp;·&nbsp;
+  <a href="https://vanedaltro.github.io/solder/demo/"><b>Try it in your browser</b></a> &nbsp;·&nbsp;
+  <a href="https://vanedaltro.github.io/solder/">Website</a> &nbsp;·&nbsp;
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="docs/guide.md">Guide</a> &nbsp;·&nbsp;
   <a href="ROADMAP.md">Roadmap</a>
@@ -25,7 +25,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 
 ![A simulated motor circuit on a breadboard, with live pins and the encoder and PWM signals on the scope](docs/scope.png)
 
-**[Try it in your browser](https://vanedaltro.github.io/robo-editor/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 8 MB and needs a computer. State machines run there too, and so do schematics, also together with your program. Uploading, debugging, real boards and the assistant need the desktop app.
+**[Try it in your browser](https://vanedaltro.github.io/solder/demo/)** is this same app, compiled to WebAssembly. Edit the code, change the circuit, drag the sliders and watch the motor respond. It downloads about 8 MB and needs a computer. State machines run there too, and so do schematics, also together with your program. Uploading, debugging, real boards and the assistant need the desktop app.
 
 ## Simulate the whole robot
 
@@ -34,7 +34,7 @@ Write code for an ESP32 or Arduino, draw the circuit, and run both together befo
 - **Arduino boards too.** Uno, Nano, Mega, Uno R4, Due, Zero and Nano ESP32, [each with its own pins, volts and limits](docs/guide.md#arduino-boards).
 - **Real electronics.** Motors have back-EMF, capacitors charge, and an LED without a resistor burns out.
 - **Your own parts.** Describe a missing sensor or module in one small file, with I2C registers or some C++ if it needs them, and [share it](docs/parts.md). Nothing in such a file can reach your computer. A module in [Verilog, SystemVerilog, Verilog-A or Verilog-AMS](docs/parts.md#a-part-in-verilog) is a chip on the breadboard too, wired to your program. A [motor or a sensor in Verilog-A](docs/parts.md#motors-sensors-and-batteries-in-verilog-a) can drive the simulated robot and see its world.
-- **A robot in a minute.** [Choose wheels, motors and sensors](docs/robot.md). Solder wires them to pins that suit your board and writes `drive()`, `stop()` and `readDistance()` for you. [The tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html) takes you through it in your browser.
+- **A robot in a minute.** [Choose wheels, motors and sensors](docs/robot.md). Solder wires them to pins that suit your board and writes `drive()`, `stop()` and `readDistance()` for you. [The tutorial](https://vanedaltro.github.io/solder/robot-builder.html) takes you through it in your browser.
 - **A world to drive in.** [Build a floor](docs/world.md) with walls, ramps, lines and lamps, in 2D or 3D. The simulated motors drive the robot through it, and its distance, line, light and motion sensors see what is around it.
 - **Tests for the robot.** Write ["always robot.line < 40"](docs/tests.md) and Solder checks it on every push. It can also try a hundred settings of your code and keep the best one that passes.
 - **Your motors, not just any.** Record what the real robot does, see it behind the simulated curves, and let Solder [find the motor settings that match](docs/guide.md#compare-with-the-real-robot).
@@ -120,7 +120,7 @@ solder-cli machine generate door.fsm  # writes the code of a state machine
 
 ## Install
 
-**[Download Solder](https://github.com/vanedaltro/robo-editor/releases/latest)** for Mac, Windows, Linux or a 64-bit Raspberry Pi. The desktop app and the terminal app, `solder-cli`, come together.
+**[Download Solder](https://github.com/vanedaltro/solder/releases/latest)** for Mac, Windows, Linux or a 64-bit Raspberry Pi. The desktop app and the terminal app, `solder-cli`, come together.
 
 | | File | The first start |
 | --- | --- | --- |
@@ -133,7 +133,7 @@ The warnings come because the programs are not signed with a paid certificate.
 
 To simulate, Solder needs a C++ compiler: `xcode-select --install` on a Mac, `sudo apt install clang` on Linux, and MinGW-w64 on Windows (`winget install BrechtSanders.WinLibs.POSIX.UCRT`). Schematics need nothing more. To upload, it offers to install PlatformIO. For serial ports on Linux, run `sudo usermod -aG dialout $USER` and log in again.
 
-**First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders. Or [build a robot](https://vanedaltro.github.io/robo-editor/robot-builder.html).
+**First steps, no board needed:** create a "Motor speed control" project, press Ctrl+R (Cmd+R on a Mac), open the Plotter and move the sliders. Or [build a robot](https://vanedaltro.github.io/solder/robot-builder.html).
 
 <details>
 <summary><b>Build it yourself</b></summary>
@@ -141,8 +141,8 @@ To simulate, Solder needs a C++ compiler: `xcode-select --install` on a Mac, `su
 You need Rust 1.101 or newer.
 
 ```sh
-git clone https://github.com/vanedaltro/robo-editor
-cd robo-editor
+git clone https://github.com/vanedaltro/solder
+cd solder
 cargo run --release                 # the desktop app
 cargo install --path crates/cli     # the terminal app
 ```

@@ -72,7 +72,7 @@ fn anchors(markdown: &str) -> Vec<String> {
 
 #[test]
 fn links_lead_somewhere() {
-    let ours = "https://github.com/vanedaltro/robo-editor/blob/main/";
+    let ours = "https://github.com/vanedaltro/solder/blob/main/";
     let mut wrong = Vec::new();
     let mut check = |from: &str, link: &str, base: &Path| {
         let (file, place) = link.split_once('#').unwrap_or((link, ""));

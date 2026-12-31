@@ -130,7 +130,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: gh release download --repo vanedaltro/robo-editor --pattern '*linux-amd64.deb'
+      - run: gh release download --repo vanedaltro/solder --pattern '*linux-amd64.deb'
         env:
           GH_TOKEN: ${{ github.token }}
       - run: sudo apt-get install -y ./solder-*.deb

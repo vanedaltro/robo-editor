@@ -2,14 +2,14 @@ Write ESP32 or Arduino code, draw the circuit, and run both together before you 
 
 **New in 0.14.0**: writing code in the desktop app is quicker.
 
-- **Search and commands.** Search in all files with Ctrl+Shift+F, and find every command by its name with Ctrl+Shift+P. Ctrl+P goes to a file by part of its name. [All keys](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#shortcuts)
-- **Parameters while you type.** After the `(` of a call, Solder shows what the function takes, and marks the parameter you are at. The terminal app shows it in its bottom line. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#completion-definitions-and-live-mistakes)
-- **Several cursors.** Ctrl+D selects a word, then also the next place with it, and Ctrl+Shift+L selects all of them. What you type then changes every one. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#several-cursors)
-- **History.** A new tab shows what you changed, keeps versions of a project, and goes back to one that worked. It uses git on your computer, and nothing is sent anywhere. [How to](https://github.com/vanedaltro/robo-editor/blob/main/docs/guide.md#versions-of-a-project)
+- **Search and commands.** Search in all files with Ctrl+Shift+F, and find every command by its name with Ctrl+Shift+P. Ctrl+P goes to a file by part of its name. [All keys](https://github.com/vanedaltro/solder/blob/main/docs/guide.md#shortcuts)
+- **Parameters while you type.** After the `(` of a call, Solder shows what the function takes, and marks the parameter you are at. The terminal app shows it in its bottom line. [How to](https://github.com/vanedaltro/solder/blob/main/docs/guide.md#completion-definitions-and-live-mistakes)
+- **Several cursors.** Ctrl+D selects a word, then also the next place with it, and Ctrl+Shift+L selects all of them. What you type then changes every one. [How to](https://github.com/vanedaltro/solder/blob/main/docs/guide.md#several-cursors)
+- **History.** A new tab shows what you changed, keeps versions of a project, and goes back to one that worked. It uses git on your computer, and nothing is sent anywhere. [How to](https://github.com/vanedaltro/solder/blob/main/docs/guide.md#versions-of-a-project)
 
 On a Mac, press Cmd instead of Ctrl.
 
-Good to know: the desktop app cannot replace a text in all files yet; the terminal app can. Accents typed with a separate key go to one cursor only. Automatic tests cover the new features. Search, parameters and cursors were also tried in a browser build, but none of this was tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/robo-editor/issues) what goes wrong.
+Good to know: the desktop app cannot replace a text in all files yet; the terminal app can. Accents typed with a separate key go to one cursor only. Automatic tests cover the new features. Search, parameters and cursors were also tried in a browser build, but none of this was tried by hand in the desktop window yet. Please [report](https://github.com/vanedaltro/solder/issues) what goes wrong.
 
 | Your computer | Download |
 | --- | --- |

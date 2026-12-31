@@ -864,7 +864,7 @@ The key is kept in the system's keychain, never in the project or a settings fil
 
 ## In the browser
 
-The [demo](https://vanedaltro.github.io/robo-editor/demo/) is the desktop app compiled to WebAssembly. The circuit, the solver, the live pins, the plotter, the scope and the editors for state machines and schematics are the same code. Schematics are simulated there with Ohmic, also [together with your program](#together-with-your-program). It needs WebGPU or WebGL 2.
+The [demo](https://vanedaltro.github.io/solder/demo/) is the desktop app compiled to WebAssembly. The circuit, the solver, the live pins, the plotter, the scope and the editors for state machines and schematics are the same code. Schematics are simulated there with Ohmic, also [together with your program](#together-with-your-program). It needs WebGPU or WebGL 2.
 
 A web page has no C++ compiler, so there a small interpreter in `crates/core/src/sketch.rs` runs the sketch. The desktop app uses it only for the [code in your own parts](parts.md#code).
 

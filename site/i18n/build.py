@@ -8,7 +8,7 @@ translation belongs to text that is gone."""
 import html.parser, json, re, sys
 from pathlib import Path
 
-HOME = "https://vanedaltro.github.io/robo-editor/"
+HOME = "https://vanedaltro.github.io/solder/"
 LANGUAGES = {"fr": "fr", "pt-br": "pt-BR", "es": "es"}
 # Names and code, which are the same everywhere.
 SAME = {"Solder", "Solder:", "GitHub", "ESP32", "GPIO4", "GPIO25", "GND", "GPIO4, 3 s", "GPIO25, 2 ms", "1 µs",

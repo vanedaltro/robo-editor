@@ -4,7 +4,7 @@
 
 Choose wheels, motors and sensors, and see the robot stand on the floor. Solder puts its parts on the breadboard, wires them to pins that suit your board, and writes the functions that drive it. Press **Simulate** and it drives.
 
-New to it? [The tutorial](https://vanedaltro.github.io/robo-editor/robot-builder.html) builds one step by step in your browser.
+New to it? [The tutorial](https://vanedaltro.github.io/solder/robot-builder.html) builds one step by step in your browser.
 
 Start with the **Robot builder** template. For a project you have, open the **World** tab and press **Robot builder**.
 

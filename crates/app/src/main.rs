@@ -46,7 +46,7 @@ use workspace::*;
 const DEMO: bool = cfg!(target_family = "wasm");
 
 /// Where to get the program that the demo shows.
-const DESKTOP: &str = "https://github.com/vanedaltro/robo-editor";
+const DESKTOP: &str = "https://github.com/vanedaltro/solder";
 
 /// The platform's main shortcut modifier.
 #[cfg(target_os = "macos")]

@@ -39,7 +39,7 @@
 <script type="module">
   // Filled in by build.sh. The server may compress the file, so what it says does not help.
   const SIZE = Number("__SIZE__") || 0;
-  const DESKTOP = 'Get the <a href="https://github.com/vanedaltro/robo-editor">desktop app</a> instead.';
+  const DESKTOP = 'Get the <a href="https://github.com/vanedaltro/solder">desktop app</a> instead.';
   const [cover, title, text, bar, action] = ["cover", "title", "text", "bar", "action"].map(id => document.getElementById(id));
 
   function say(heading, html, label, act) {
@@ -62,7 +62,7 @@
   // A failure inside the app stops it for good, and the page would only look frozen.
   addEventListener("error", e => {
     if (e.error instanceof WebAssembly.RuntimeError) {
-      say("The demo has stopped", `Something went wrong inside it. Start again, or get the <a href="https://github.com/vanedaltro/robo-editor">desktop app</a>.`, "Start again", () => location.reload());
+      say("The demo has stopped", `Something went wrong inside it. Start again, or get the <a href="https://github.com/vanedaltro/solder">desktop app</a>.`, "Start again", () => location.reload());
     }
   });
 

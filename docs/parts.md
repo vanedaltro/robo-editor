@@ -4,7 +4,7 @@ A part of your own is one text file in the `parts` folder of a project, such as 
 
 A file describes a part. Nothing in it can open files, use the network or start programs, not even [code](#code), so a part from someone else is safe to try.
 
-Ready-made parts to copy or to learn from are in [`examples/parts`](https://github.com/vanedaltro/robo-editor/tree/main/examples/parts): soil moisture, ADS1115, SHT31, AHT20, BH1750, MCP4725, PCF8574, TMP102, DS3231 and a fan with a speed signal.
+Ready-made parts to copy or to learn from are in [`examples/parts`](https://github.com/vanedaltro/solder/tree/main/examples/parts): soil moisture, ADS1115, SHT31, AHT20, BH1750, MCP4725, PCF8574, TMP102, DS3231 and a fan with a speed signal.
 
 The name of the file has small letters, digits, `-` and `_`. `circuit.json` refers to the part by it. You can change the file at any time, also while the simulation runs: wires stay on the legs with the same name.
 
